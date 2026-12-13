@@ -564,10 +564,8 @@ pub fn convolve(ctx: &Ctx, req: ConvolveRequest) -> Result<OpOutput> {
     if let Value::Object(m) = &mut meta {
         m.insert("convolution".into(), serde_json::to_value(&info).unwrap());
         m.insert("psf_artifact_id".into(), json!(req.psf.artifact_id));
-        if let Some(ref p) = req.image.plane {
-            m.insert("plane".into(), json!(p));
-        } else if src.kind == "observation" && !m.contains_key("plane") {
-            m.insert("plane".into(), json!("image"));
+        if src.kind == "observation" {
+            m.insert("plane".into(), json!(req.image.plane.as_deref().unwrap_or("image")));
         }
         m.insert("unit".into(), json!(unit));
         m.insert("width".into(), json!(out.width));
@@ -1180,7 +1178,9 @@ impl RgbBandCalibration {
     pub fn from_fits_cards(cards: &[String]) -> Self {
         let plane = parse_fits_card_value(cards, "PLANE").filter(|s| !s.is_empty()).map(String::from);
         let unit = parse_fits_card_value(cards, "BUNIT").filter(|s| !s.is_empty()).map(String::from);
-        let zpt = parse_fits_card_value(cards, "ZPT").and_then(|s| s.parse::<f64>().ok()).filter(|v| v.is_finite());
+        let zpt = parse_fits_card_value(cards, "ZPT")
+            .and_then(|s| s.replace(['D', 'd'], "e").parse::<f64>().ok())
+            .filter(|v| v.is_finite());
         let magnitude_system = parse_fits_card_value(cards, "MAGSYS").filter(|s| !s.is_empty()).map(String::from);
         Self { plane, unit, zpt, magnitude_system }
     }
@@ -1227,8 +1227,14 @@ impl RgbBandCalibration {
             return true;
         }
         if let Some(ref u) = self.unit {
-            let lower = u.to_ascii_lowercase();
-            if lower.contains("^2") || lower.contains("variance") {
+            let lower = u.trim().to_ascii_lowercase();
+            // Match only explicit variance / squared-flux / squared-count units — NEVER valid
+            // surface-brightness or flux-density units like `Jy/arcsec^2` or `erg/s/cm^2/Angstrom`.
+            if lower == "counts^2"
+                || lower.starts_with("counts^2 ")
+                || (lower.starts_with("(flux") && lower.ends_with(")^2"))
+                || lower.contains("variance")
+            {
                 return true;
             }
         }

@@ -2473,4 +2473,71 @@ fn rgb_calibration_warnings_across_observations_convolved_fits_and_wb() {
         json!({ "bands": [{ "image": imp_raw, "bandpass": "LSST_g" }, { "image": imp_g, "bandpass": "LSST_i" }], "preset": "galaxy" }),
     );
     assert!(fits_raw_warn["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "UNCALIBRATED_RGB_INPUTS"));
+
+    // 5. Re-convolving a calibrated `image` artifact with an ignored `plane: "raw_counts"` must NOT corrupt
+    //    its plane metadata into `UNCALIBRATED_RGB_INPUTS`; genuine `MIXED_BAND_ZEROPOINTS` must still fire.
+    let reconv_z25 = id(
+        &e.ok("image.convolve", json!({ "image": { "artifact_id": conv_z25, "plane": "raw_counts" }, "psf": { "artifact_id": psf_id } })),
+        "image_artifact_id",
+    );
+    let reconv_warn = e.ok(
+        "image.rgb",
+        json!({
+            "bands": [
+                { "image": obs_ids[0], "bandpass": "LSST_g" },
+                { "image": obs_ids[1], "bandpass": "LSST_r" },
+                { "image": reconv_z25, "bandpass": "LSST_i" }
+            ],
+            "preset": "galaxy"
+        }),
+    );
+    let reconv_codes: Vec<&str> = reconv_warn["warnings"].as_array().unwrap().iter().filter_map(|w| w["code"].as_str()).collect();
+    assert!(reconv_codes.contains(&"MIXED_BAND_ZEROPOINTS"), "codes={reconv_codes:?}");
+    assert!(!reconv_codes.contains(&"UNCALIBRATED_RGB_INPUTS"), "ignored plane on non-observation must not mark flux as raw_counts: {reconv_codes:?}");
+
+    // 6. Valid flux-density/surface-brightness units with `^2` (`Jy/arcsec^2`, `erg/s/cm^2/Angstrom`) must NOT
+    //    trigger `NON_FLUX_RGB_INPUTS`, and FITS `D`-exponent `ZPT = 2.70D+01` must parse cleanly.
+    use artpop_service::ops::image::{RgbBandCalibration, collect_rgb_warnings};
+    let card_flux_a = RgbBandCalibration::from_fits_cards(&[
+        "BUNIT   = 'Jy/arcsec^2'        / surface brightness".into(),
+        "ZPT     =             2.70D+01 / FITS Fortran D exponent".into(),
+        "MAGSYS  = 'AB'                 / magnitude system".into(),
+    ]);
+    let card_flux_b = RgbBandCalibration::from_fits_cards(&[
+        "BUNIT   = 'erg/s/cm^2/Angstrom' / flux density".into(),
+        "ZPT     =                 25.0 / zero point".into(),
+        "MAGSYS  = 'AB'                 / magnitude system".into(),
+    ]);
+    assert_eq!(card_flux_a.zpt, Some(27.0));
+    let dummy_diag = artpop_io::preview::RgbDiagnostics {
+        width: 10,
+        height: 10,
+        block_factor: 1,
+        num_bands: 2,
+        bit_depth: 8,
+        band_rgb_weights: vec![[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]],
+        effective_scales: vec![1.0, 1.0],
+        sky_levels: vec![0.0, 0.0],
+        sky_sigmas: vec![1.0, 1.0],
+        white_balance_applied: false,
+        psf_match_applied: false,
+        psf_sigmas_px: None,
+        tamed_halo_count: 0,
+        resolved_stretch: 5.0,
+        auto_stretch_applied: false,
+        luma_percentiles: [0.0; 4],
+        black_fraction: 0.0,
+        zero_fraction: 0.0,
+        saturated_fraction: 0.0,
+        display_sky_rms_dn: 0.0,
+    };
+    let card_warns = collect_rgb_warnings(
+        &[card_flux_a, card_flux_b],
+        &[1.0, 1.0],
+        &artpop_io::preview::RgbAdvancedOptions::default(),
+        &dummy_diag,
+    );
+    let card_codes: Vec<&str> = card_warns.iter().map(|(c, _)| *c).collect();
+    assert!(!card_codes.contains(&"NON_FLUX_RGB_INPUTS"), "valid flux units with ^2 must not warn as variance: {card_warns:?}");
+    assert!(card_codes.contains(&"MIXED_BAND_ZEROPOINTS"), "FITS ZPT=2.70D+01 vs 25.0 must warn: {card_warns:?}");
 }
