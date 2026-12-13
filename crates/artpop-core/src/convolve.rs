@@ -571,7 +571,7 @@ pub fn next_fast_len(n: usize) -> usize {
 
 /// Parallel 2D FFT: rows, then columns via a blocked transpose. Each 1D
 /// transform is independent, so results do not depend on thread count.
-fn fft2(data: &mut [Complex<f64>], w: usize, h: usize, inverse: bool, planner: &mut FftPlanner<f64>) {
+pub(crate) fn fft2(data: &mut [Complex<f64>], w: usize, h: usize, inverse: bool, planner: &mut FftPlanner<f64>) {
     use rayon::prelude::*;
     let row = if inverse { planner.plan_fft_inverse(w) } else { planner.plan_fft_forward(w) };
     data.par_chunks_exact_mut(w).for_each(|r| row.process(r));

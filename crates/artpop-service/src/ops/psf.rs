@@ -6,17 +6,11 @@ use crate::types::{ArtifactInput, Quantity};
 use crate::{Ctx, OpOutput};
 use artpop_core::error::{Error, ErrorCode, Result};
 use artpop_core::image::Image;
+use artpop_core::psf::diffraction::Pupil;
 use artpop_core::psf::{Discretization, KernelOptions, Profile, kernel};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum PsfKind {
-    Gaussian,
-    Moffat,
-}
 
 fn size41() -> usize {
     41
@@ -36,8 +30,7 @@ fn rel_tol() -> f64 {
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct BuildRequest {
-    pub kind: PsfKind,
+pub struct AnalyticRequest {
     /// FWHM in an angular unit (with pixel_scale_arcsec) or in `pixel`.
     pub fwhm: Quantity,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -58,7 +51,7 @@ pub struct BuildRequest {
     /// Relative tolerance of `integrate` quadrature (Moffat).
     #[serde(default = "rel_tol")]
     pub integration_rel_tol: f64,
-    /// Optional number of telescope spider-vane diffraction spokes (`2..=16`, e.g. `4` for Hubble, `6` for JWST/Roman).
+    /// Legacy synthetic spoke count (`2..=16`). Use kind=diffraction for physical struts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spider_vanes: Option<usize>,
     /// Fraction of total PSF flux placed in the diffraction spikes in `(0, 0.5)` (default `0.03` when `spider_vanes` is set).
@@ -69,22 +62,102 @@ pub struct BuildRequest {
     pub spider_angle_deg: f64,
 }
 
-fn apply_spider_spikes(k: &mut Image, vanes: Option<usize>, frac: Option<f64>, angle_deg: f64, pointer: &str) -> Result<Option<Value>> {
+fn default_strut_width() -> f64 {
+    0.01
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DiffractionRequest {
+    /// Clear outer aperture diameter in meters.
+    pub diameter_m: f64,
+    /// Monochromatic wavelength in nm, e.g. a measured bandpass pivot. Give this or filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wavelength_nm: Option<f64>,
+    /// Bundled filter name. Uses its effective wavelength as a monochromatic approximation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<String>,
+    /// Detector scale in arcsec/pixel. Inherited from geometry for inline PSFs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pixel_scale_arcsec: Option<f64>,
+    /// Central obscuration diameter divided by outer diameter, in [0, 1).
+    #[serde(default)]
+    pub obscuration: f64,
+    /// Up to 16 radial struts in degrees CCW from +x. Each gives a perpendicular spike pair.
+    #[serde(default)]
+    pub strut_angles_deg: Vec<f64>,
+    /// Full strut width as a fraction of outer diameter.
+    #[serde(default = "default_strut_width")]
+    pub strut_width_fraction: f64,
+    /// RMS pointing jitter per axis, in arcsec.
+    #[serde(default)]
+    pub jitter_sigma_arcsec: f64,
+    #[serde(default = "size41")]
+    pub width: usize,
+    #[serde(default = "size41")]
+    pub height: usize,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+#[schemars(transform = build_schema)]
+pub enum BuildRequest {
+    Gaussian(AnalyticRequest),
+    Moffat(AnalyticRequest),
+    /// Monochromatic pupil FFT with square-pixel integration and optional Gaussian jitter.
+    Diffraction(DiffractionRequest),
+}
+
+// The registry adds its two envelope fields and additionalProperties=false at
+// the root. Expose the variant fields there too, keeping the strict oneOf
+// branches for both top-level and inline PSFs.
+fn build_schema(schema: &mut schemars::Schema) {
+    let mut properties = serde_json::Map::new();
+    if let Some(variants) = schema.get_mut("oneOf").and_then(Value::as_array_mut) {
+        for variant in variants {
+            if let Some(fields) = variant["properties"].as_object_mut() {
+                for (key, field) in fields.iter_mut().filter(|(key, _)| *key != "kind") {
+                    properties.insert(key.clone(), std::mem::replace(field, json!({})));
+                }
+                fields.insert("schema_version".into(), json!({}));
+                fields.insert("execution".into(), json!({}));
+                if fields.contains_key("diameter_m") {
+                    variant["oneOf"] = json!([
+                        {"properties":{"wavelength_nm":{"type":"number"}},"required":["wavelength_nm"]},
+                        {"properties":{"filter":{"type":"string"}},"required":["filter"]}
+                    ]);
+                }
+            }
+        }
+    }
+    properties.insert("kind".into(), json!({"type":"string","enum":["gaussian","moffat","diffraction"]}));
+    schema.insert("type".into(), json!("object"));
+    schema.insert("required".into(), json!(["kind"]));
+    schema.insert("properties".into(), Value::Object(properties));
+    schema.insert("additionalProperties".into(), json!(false));
+}
+
+fn apply_spider_spikes(
+    k: &mut Image,
+    vanes: Option<usize>,
+    frac: Option<f64>,
+    angle_deg: f64,
+) -> Result<Option<Value>> {
     let Some(n_vanes) = vanes else {
         if frac.is_some() {
-            return Err(Error::invalid(&format!("{pointer}/spider_fraction"), "spider_fraction requires spider_vanes to be set."));
+            return Err(Error::invalid("/spider_fraction", "spider_fraction requires spider_vanes to be set."));
         }
         return Ok(None);
     };
     if !(2..=16).contains(&n_vanes) {
-        return Err(Error::invalid(&format!("{pointer}/spider_vanes"), "spider_vanes must be between 2 and 16 (e.g. 4 for Hubble, 6 for Roman/JWST)."));
+        return Err(Error::invalid("/spider_vanes", "spider_vanes must be between 2 and 16."));
     }
     let f = frac.unwrap_or(0.03);
     if !(f.is_finite() && f > 0.0 && f < 0.5) {
-        return Err(Error::invalid(&format!("{pointer}/spider_fraction"), "spider_fraction must lie strictly in (0, 0.5)."));
+        return Err(Error::invalid("/spider_fraction", "spider_fraction must lie strictly in (0, 0.5)."));
     }
     if !angle_deg.is_finite() {
-        return Err(Error::nonfinite(&format!("{pointer}/spider_angle_deg"), "spider_angle_deg must be finite."));
+        return Err(Error::nonfinite("/spider_angle_deg", "spider_angle_deg must be finite."));
     }
     let (w, h) = (k.width, k.height);
     let (cx, cy) = ((w / 2) as f64, (h / 2) as f64);
@@ -155,7 +228,7 @@ fn apply_spider_spikes(k: &mut Image, vanes: Option<usize>, frac: Option<f64>, a
     Ok(Some(json!({ "vanes": n_vanes, "fraction": f, "angle_deg": angle_deg })))
 }
 
-/// An inline analytic PSF build request OR an existing imported PSF artifact (`"sha256:..."` or `{"artifact_id": "..."}`).
+/// An inline PSF build request OR an existing imported PSF artifact (`"sha256:..."` or `{"artifact_id": "..."}`).
 /// Custom `Deserialize` branches on string / `artifact_id` so invalid fields keep exact JSON paths.
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(untagged)]
@@ -176,7 +249,7 @@ impl<'de> Deserialize<'de> for PsfSpec {
     }
 }
 
-/// Resolve an artifact or inline analytic PSF specification into `(psf_id, kernel, metadata)` and stage summary.
+/// Resolve an artifact or inline PSF specification into `(psf_id, kernel, metadata)` and stage summary.
 pub fn resolve_psf_spec(
     ctx: &Ctx,
     spec: PsfSpec,
@@ -188,7 +261,8 @@ pub fn resolve_psf_spec(
     match spec {
         PsfSpec::Artifact(a) => {
             let (k, meta) = load_psf(ctx, &a.artifact_id, &format!("{pointer}/artifact_id"))?;
-            if let (Some(psf_ps), Some(geom_ps)) = (meta.get("pixel_scale_arcsec").and_then(Value::as_f64), default_pixel_scale)
+            if let (Some(psf_ps), Some(geom_ps)) =
+                (meta.get("pixel_scale_arcsec").and_then(Value::as_f64), default_pixel_scale)
                 && psf_ps > 0.0
                 && geom_ps > 0.0
                 && ((psf_ps - geom_ps).abs() / geom_ps) > 0.02
@@ -204,83 +278,150 @@ pub fn resolve_psf_spec(
             let stage = json!({ "psf_artifact_id": a.artifact_id, "width": k.width, "height": k.height, "kind": meta.get("kind") });
             Ok(((a.artifact_id, k, meta), stage))
         }
-        PsfSpec::Build(mut p) => {
-            if p.pixel_scale_arcsec.is_none() {
-                p.pixel_scale_arcsec = default_pixel_scale;
-            }
-            let fwhm_pix = crate::units::fwhm_pixels(&p.fwhm, p.pixel_scale_arcsec, &format!("{pointer}/fwhm"))?;
-            let profile = match p.kind {
-                PsfKind::Gaussian => Profile::gaussian_from_fwhm(fwhm_pix),
-                PsfKind::Moffat => Profile::moffat_from_fwhm(fwhm_pix, p.alpha),
-            };
-            if p.width as u64 * p.height as u64 > 25_000_000 {
-                return Err(Error::new(ErrorCode::ResourceLimit, "PSF kernel is too large.").at(&format!("{pointer}/width")));
-            }
-            let opts = KernelOptions { mode: p.mode, factor: p.factor, rel_tol: p.integration_rel_tol, ..Default::default() };
-            let (mut k, info) = kernel(&profile, p.width, p.height, &opts).map_err(|e| e.under(pointer))?;
-            let spider = apply_spider_spikes(&mut k, p.spider_vanes, p.spider_fraction, p.spider_angle_deg, pointer)?;
-            let (cx, cy) = (p.width / 2, p.height / 2);
-            let meta = json!({
-                "profile": profile,
-                "kind": p.kind,
-                "fwhm_pixels": fwhm_pix,
-                "pixel_scale_arcsec": p.pixel_scale_arcsec,
-                "mode": p.mode,
-                "factor": p.factor,
-                "width": p.width,
-                "height": p.height,
-                "origin": [cx, cy],
-                "normalized": true,
-                "prenormalization_sum": info.prenormalization_sum,
-                "evaluations": info.evaluations,
-                "spider": spider,
-            });
-            let peak = k.get(cx, cy);
-            let sum = k.sum();
+        PsfSpec::Build(p) => {
+            let (k, meta, mut stage) = make_kernel(ctx, p, default_pixel_scale).map_err(|e| e.under(pointer))?;
             let pid = if retain_psf {
-                let r = ctx.put("psf", meta.clone(), vec![image_member_owned("kernel", k.clone(), "fraction")], vec![]).map_err(|e| e.under(pointer))?;
+                let r = ctx
+                    .put("psf", meta.clone(), vec![image_member("kernel", &k, "fraction")], vec![])
+                    .map_err(|e| e.under(pointer))?;
                 let id = r.artifact_id.clone();
                 artifacts.push(r);
                 id
             } else {
                 "ephemeral-psf".into()
             };
-            let stage = json!({ "psf_artifact_id": pid, "fwhm_pixels": fwhm_pix, "profile": profile, "prenormalization_sum": info.prenormalization_sum, "peak": peak, "sum": sum, "spider": spider });
+            stage["psf_artifact_id"] = json!(pid);
             Ok(((pid, k, meta), stage))
         }
     }
 }
 
-pub fn build(ctx: &Ctx, req: BuildRequest) -> Result<OpOutput> {
-    let fwhm_pix = crate::units::fwhm_pixels(&req.fwhm, req.pixel_scale_arcsec, "/fwhm")?;
-    let profile = match req.kind {
-        PsfKind::Gaussian => Profile::gaussian_from_fwhm(fwhm_pix),
-        PsfKind::Moffat => Profile::moffat_from_fwhm(fwhm_pix, req.alpha),
+fn resolve_pupil(p: &DiffractionRequest, default_pixel_scale: Option<f64>) -> Result<(Pupil, f64)> {
+    let scale = p
+        .pixel_scale_arcsec
+        .or(default_pixel_scale)
+        .ok_or_else(|| Error::invalid("/pixel_scale_arcsec", "Diffraction requires a detector pixel scale."))?;
+    let wavelength_nm = match (&p.filter, p.wavelength_nm) {
+        (None, Some(w)) => w,
+        (Some(name), None) => {
+            let cat = artpop_core::filters::catalog();
+            let f = cat.get(name).ok_or_else(|| {
+                Error::unknown_filter("/filter", name, &cat.filters.iter().map(|f| f.name.clone()).collect::<Vec<_>>())
+            })?;
+            f.lam_eff_angstrom / 10.0
+        }
+        _ => {
+            return Err(Error::invalid(
+                "/wavelength_nm",
+                "Give exactly one of wavelength_nm or filter (bundled effective wavelength).",
+            ));
+        }
     };
-    if req.width as u64 * req.height as u64 > 25_000_000 {
-        return Err(Error::new(ErrorCode::ResourceLimit, "PSF kernel is too large.").at("/width"));
+    let pupil = Pupil {
+        diameter_m: p.diameter_m,
+        wavelength_nm,
+        obscuration: p.obscuration,
+        strut_angles_deg: p.strut_angles_deg.clone(),
+        strut_width_fraction: p.strut_width_fraction,
+        jitter_sigma_arcsec: p.jitter_sigma_arcsec,
+    };
+    Ok((pupil, scale))
+}
+
+pub(super) fn preflight(ctx: &Ctx, req: &BuildRequest, default_scale: Option<f64>) -> Result<()> {
+    match req {
+        BuildRequest::Diffraction(p) => {
+            let (pupil, scale) = resolve_pupil(p, default_scale)?;
+            pupil.fft_sizes(p.width, p.height, scale, ctx.exec.max_memory_bytes)?;
+        }
+        BuildRequest::Gaussian(p) | BuildRequest::Moffat(p) => {
+            crate::units::fwhm_pixels(&p.fwhm, p.pixel_scale_arcsec.or(default_scale), "/fwhm")?;
+            if matches!(req, BuildRequest::Moffat(_)) && p.alpha <= 1.0 {
+                return Err(Error::invalid("/alpha", "Moffat alpha must exceed 1 for a normalizable profile."));
+            }
+            if p.width.is_multiple_of(2) || p.height.is_multiple_of(2) {
+                return Err(Error::invalid("/width", "PSF dimensions must be positive odd integers."));
+            }
+            if p.width.saturating_mul(p.height) > 25_000_000 {
+                return Err(Error::new(ErrorCode::ResourceLimit, "PSF kernel is too large.").at("/width"));
+            }
+            if p.mode == Discretization::Oversample && p.factor == 0 {
+                return Err(Error::invalid("/factor", "Oversampling factor must be positive."));
+            }
+        }
     }
-    let opts = KernelOptions { mode: req.mode, factor: req.factor, rel_tol: req.integration_rel_tol, ..Default::default() };
-    let (mut k, info) = kernel(&profile, req.width, req.height, &opts)?;
-    let spider = apply_spider_spikes(&mut k, req.spider_vanes, req.spider_fraction, req.spider_angle_deg, "")?;
-    let (cx, cy) = (req.width / 2, req.height / 2);
-    let meta = json!({
-        "profile": profile,
-        "kind": req.kind,
-        "fwhm_pixels": fwhm_pix,
-        "pixel_scale_arcsec": req.pixel_scale_arcsec,
-        "mode": req.mode,
-        "factor": req.factor,
-        "width": req.width,
-        "height": req.height,
-        "origin": [cx, cy],
-        "normalized": true,
-        "prenormalization_sum": info.prenormalization_sum,
-        "evaluations": info.evaluations,
-        "spider": spider,
-    });
-    let r = ctx.put("psf", meta, vec![image_member("kernel", &k, "fraction")], vec![])?;
-    Ok(OpOutput::new(json!({ "psf_artifact_id": r.artifact_id, "fwhm_pixels": fwhm_pix, "profile": profile, "prenormalization_sum": info.prenormalization_sum, "peak": k.get(cx, cy), "sum": k.sum(), "spider": spider })).with(r))
+    Ok(())
+}
+
+fn make_kernel(ctx: &Ctx, req: BuildRequest, default_pixel_scale: Option<f64>) -> Result<(Image, Value, Value)> {
+    let (k, mut meta, mut stage) = match req {
+        BuildRequest::Diffraction(p) => {
+            let (pupil, scale) = resolve_pupil(&p, default_pixel_scale)?;
+            let (k, info) = pupil.kernel(p.width, p.height, scale, ctx.exec.max_memory_bytes)?;
+            if info.prenormalization_sum < 0.95 {
+                ctx.warn("PSF_TRUNCATED", format!("The diffraction kernel contains {:.1}% of the modeled flux before normalization. Increase width and height to retain more of the wings.", 100.0 * info.prenormalization_sum));
+            }
+            let mut profile = json!(pupil);
+            profile["kind"] = json!("diffraction");
+            profile["filter"] = json!(p.filter);
+            let mut meta = json!(info);
+            meta["profile"] = profile;
+            meta["kind"] = json!("diffraction");
+            meta["pixel_scale_arcsec"] = json!(scale);
+            meta["mode"] = json!("integrate");
+            (k, meta.clone(), meta)
+        }
+        BuildRequest::Gaussian(ref p) | BuildRequest::Moffat(ref p) => {
+            let ps = p.pixel_scale_arcsec.or(default_pixel_scale);
+            let fwhm = crate::units::fwhm_pixels(&p.fwhm, ps, "/fwhm")?;
+            let profile = if matches!(req, BuildRequest::Gaussian(_)) {
+                Profile::gaussian_from_fwhm(fwhm)
+            } else {
+                Profile::moffat_from_fwhm(fwhm, p.alpha)
+            };
+            if p.width.saturating_mul(p.height) > 25_000_000 {
+                return Err(Error::new(ErrorCode::ResourceLimit, "PSF kernel is too large.").at("/width"));
+            }
+            let opts =
+                KernelOptions { mode: p.mode, factor: p.factor, rel_tol: p.integration_rel_tol, ..Default::default() };
+            let (mut k, info) = kernel(&profile, p.width, p.height, &opts)?;
+            let spider = apply_spider_spikes(&mut k, p.spider_vanes, p.spider_fraction, p.spider_angle_deg)?;
+            if fwhm < 2.5 && matches!(p.mode, Discretization::Center | Discretization::LinearInterp) {
+                ctx.warn("PSF_UNDERSAMPLED", format!("PSF FWHM is {fwhm:.3} pixels. Use mode=integrate or mode=oversample with factor=10 to integrate over detector pixels."));
+            }
+            let stage = json!({ "profile": profile, "fwhm_pixels": fwhm, "prenormalization_sum": info.prenormalization_sum, "spider": spider });
+            let mut meta = stage.clone();
+            meta["kind"] = stage["profile"]["kind"].clone();
+            meta["pixel_scale_arcsec"] = json!(ps);
+            meta["mode"] = json!(p.mode);
+            meta["factor"] = json!(p.factor);
+            meta["evaluations"] = json!(info.evaluations);
+            (k, meta, stage)
+        }
+    };
+    if let (Some(ps), Some(geom)) = (meta["pixel_scale_arcsec"].as_f64(), default_pixel_scale)
+        && geom > 0.0
+        && ((ps - geom).abs() / geom) > 0.02
+    {
+        ctx.warn("PSF_PIXEL_SCALE_MISMATCH", format!(
+            "Inline PSF scale ({ps:.5} arcsec/pixel) differs from source geometry ({geom:.5} arcsec/pixel). Omit pixel_scale_arcsec to inherit the source scale."
+        ));
+    }
+    let (cx, cy) = (k.width / 2, k.height / 2);
+    meta["width"] = json!(k.width);
+    meta["height"] = json!(k.height);
+    meta["origin"] = json!([cx, cy]);
+    meta["normalized"] = json!(true);
+    stage["peak"] = json!(k.get(cx, cy));
+    stage["sum"] = json!(k.sum());
+    Ok((k, meta, stage))
+}
+
+pub fn build(ctx: &Ctx, req: BuildRequest) -> Result<OpOutput> {
+    let (k, meta, mut stage) = make_kernel(ctx, req, None)?;
+    let r = ctx.put("psf", meta, vec![image_member_owned("kernel", k, "fraction")], vec![])?;
+    stage["psf_artifact_id"] = json!(r.artifact_id);
+    Ok(OpOutput::new(stage).with(r))
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -318,7 +459,9 @@ pub struct ImportRequest {
 /// Parse a numeric FITS header card value (e.g. `PIXELSCL= 0.11 / comment`).
 fn parse_fits_card_f64(cards: &[String], key: &str) -> Option<f64> {
     for card in cards {
-        let Some((lhs, rhs)) = card.split_once('=') else { continue };
+        let Some((lhs, rhs)) = card.split_once('=') else {
+            continue;
+        };
         if lhs.trim().eq_ignore_ascii_case(key) {
             let val = rhs.split('/').next().unwrap_or("").trim();
             if let Ok(v) = val.parse::<f64>()
@@ -332,46 +475,60 @@ fn parse_fits_card_f64(cards: &[String], key: &str) -> Option<f64> {
 }
 
 pub fn import(ctx: &Ctx, req: ImportRequest) -> Result<OpOutput> {
-    let (img, source, pixel_scale_arcsec, oversamp): (Image, Value, Option<f64>, Option<f64>) = match (&req.fits, &req.image, &req.values_yx) {
-        (Some(f), None, None) => {
-            let p = ctx.read_path(&f.path, "/fits/path")?;
-            let r = artpop_io::fits::read_image(&p, f.hdu, f.extname.as_deref()).map_err(|e| e.at("/fits"))?;
-            let ps = parse_fits_card_f64(&r.cards, "PIXELSCL").filter(|&v| v > 0.0);
-            let os = parse_fits_card_f64(&r.cards, "OVERSAMP").filter(|&v| v > 0.0);
-            (r.image, json!({ "fits": p, "hdu": r.hdu_index, "image_type": r.image_type }), ps, os)
-        }
-        (None, Some(a), None) => {
-            let l = ctx.store().load(&a.artifact_id, "/image/artifact_id", &["image", "psf"])?;
-            let member = if l.manifest.kind == "psf" { "kernel" } else { "image" };
-            let ps = l.manifest.metadata.get("pixel_scale_arcsec").and_then(Value::as_f64);
-            let os = l.manifest.metadata.get("oversamp").and_then(Value::as_f64);
-            (read_image(&l, member)?, json!({ "artifact_id": a.artifact_id }), ps, os)
-        }
-        (None, None, Some(rows)) => {
-            let h = rows.len();
-            let w = rows.first().map_or(0, |r| r.len());
-            if h == 0 || w == 0 || rows.iter().any(|r| r.len() != w) {
-                return Err(Error::new(ErrorCode::ShapeMismatch, "values_yx must be a nonempty rectangular array.").at("/values_yx"));
+    let (img, source, pixel_scale_arcsec, oversamp): (Image, Value, Option<f64>, Option<f64>) =
+        match (&req.fits, &req.image, &req.values_yx) {
+            (Some(f), None, None) => {
+                let p = ctx.read_path(&f.path, "/fits/path")?;
+                let r = artpop_io::fits::read_image(&p, f.hdu, f.extname.as_deref()).map_err(|e| e.at("/fits"))?;
+                let ps = parse_fits_card_f64(&r.cards, "PIXELSCL").filter(|&v| v > 0.0);
+                let os = parse_fits_card_f64(&r.cards, "OVERSAMP").filter(|&v| v > 0.0);
+                (r.image, json!({ "fits": p, "hdu": r.hdu_index, "image_type": r.image_type }), ps, os)
             }
-            (Image::new(w, h, rows.iter().flatten().copied().collect())?, json!({ "inline": true }), None, None)
-        }
-        _ => return Err(Error::invalid("", "Give exactly one of fits, image, or values_yx.")),
-    };
+            (None, Some(a), None) => {
+                let l = ctx.store().load(&a.artifact_id, "/image/artifact_id", &["image", "psf"])?;
+                let member = if l.manifest.kind == "psf" { "kernel" } else { "image" };
+                let ps = l.manifest.metadata.get("pixel_scale_arcsec").and_then(Value::as_f64);
+                let os = l.manifest.metadata.get("oversamp").and_then(Value::as_f64);
+                (read_image(&l, member)?, json!({ "artifact_id": a.artifact_id }), ps, os)
+            }
+            (None, None, Some(rows)) => {
+                let h = rows.len();
+                let w = rows.first().map_or(0, |r| r.len());
+                if h == 0 || w == 0 || rows.iter().any(|r| r.len() != w) {
+                    return Err(Error::new(
+                        ErrorCode::ShapeMismatch,
+                        "values_yx must be a nonempty rectangular array.",
+                    )
+                    .at("/values_yx"));
+                }
+                (Image::new(w, h, rows.iter().flatten().copied().collect())?, json!({ "inline": true }), None, None)
+            }
+            _ => {
+                return Err(Error::invalid("", "Give exactly one of fits, image, or values_yx."));
+            }
+        };
     artpop_core::error::require_finite(&img.data, "/psf", "PSF")?;
     if !req.allow_signed && img.data.iter().any(|v| *v < 0.0) {
-        return Err(Error::invalid("/allow_signed", "The PSF has negative values; set allow_signed for generic (non-physical) convolution."));
+        return Err(Error::invalid(
+            "/allow_signed",
+            "The PSF has negative values; set allow_signed for generic (non-physical) convolution.",
+        ));
     }
     let sum = img.sum();
     let k = if req.normalize {
         if sum.abs() < 1.0 / 100.0 {
-            return Err(Error::invalid("/normalize", "The kernel sum is too close to zero to normalize.").with_details(json!({ "sum": sum })));
+            return Err(Error::invalid("/normalize", "The kernel sum is too close to zero to normalize.")
+                .with_details(json!({ "sum": sum })));
         }
         Image { data: img.data.iter().map(|v| v / sum).collect(), ..img }
     } else {
         img
     };
     if k.width % 2 == 0 || k.height % 2 == 0 {
-        ctx.warn("EVEN_KERNEL", "Even-sized kernels are centered at index size/2 (Astropy convention); odd sizes avoid half-pixel shifts.");
+        ctx.warn(
+            "EVEN_KERNEL",
+            "Even-sized kernels are centered at index size/2 (Astropy convention); odd sizes avoid half-pixel shifts.",
+        );
     }
     let meta = json!({
         "kind": "empirical",
@@ -385,7 +542,12 @@ pub fn import(ctx: &Ctx, req: ImportRequest) -> Result<OpOutput> {
         "signed": k.data.iter().any(|v| *v < 0.0),
         "source": source,
     });
-    let r = ctx.put("psf", meta, vec![image_member("kernel", &k, "fraction")], req.image.iter().map(|a| a.artifact_id.clone()).collect())?;
+    let r = ctx.put(
+        "psf",
+        meta,
+        vec![image_member("kernel", &k, "fraction")],
+        req.image.iter().map(|a| a.artifact_id.clone()).collect(),
+    )?;
     Ok(OpOutput::new(json!({
         "psf_artifact_id": r.artifact_id,
         "width": k.width,
@@ -393,7 +555,8 @@ pub fn import(ctx: &Ctx, req: ImportRequest) -> Result<OpOutput> {
         "pixel_scale_arcsec": pixel_scale_arcsec,
         "oversamp": oversamp,
         "prenormalization_sum": sum,
-    })).with(r))
+    }))
+    .with(r))
 }
 
 fn one_usize() -> usize {
@@ -424,7 +587,10 @@ pub struct TransformRequest {
 
 pub fn transform(ctx: &Ctx, req: TransformRequest) -> Result<OpOutput> {
     if req.gaussian_blur_sigma_pixels.is_some() && req.target_fwhm_pixels.is_some() {
-        return Err(Error::invalid("/target_fwhm_pixels", "Give at most one of gaussian_blur_sigma_pixels or target_fwhm_pixels."));
+        return Err(Error::invalid(
+            "/target_fwhm_pixels",
+            "Give at most one of gaussian_blur_sigma_pixels or target_fwhm_pixels.",
+        ));
     }
     let l = ctx.store().load(&req.psf.artifact_id, "/psf/artifact_id", &["psf"])?;
     let src = read_image(&l, "kernel")?;
@@ -451,7 +617,8 @@ pub fn transform(ctx: &Ctx, req: TransformRequest) -> Result<OpOutput> {
     let sum = k.sum();
     if req.normalize {
         if sum.abs() < 1.0 / 100.0 {
-            return Err(Error::invalid("/normalize", "Transformed kernel sum is too close to zero to normalize.").with_details(json!({ "sum": sum })));
+            return Err(Error::invalid("/normalize", "Transformed kernel sum is too close to zero to normalize.")
+                .with_details(json!({ "sum": sum })));
         }
         for v in &mut k.data {
             *v /= sum;
@@ -459,7 +626,10 @@ pub fn transform(ctx: &Ctx, req: TransformRequest) -> Result<OpOutput> {
     }
     let measured_fwhm = artpop_core::psf::measure_gaussian_fwhm_pix(&k);
     if k.width.is_multiple_of(2) || k.height.is_multiple_of(2) {
-        ctx.warn("EVEN_KERNEL", "Transformed kernel has even dimensions; crop to an odd size to avoid half-pixel shifts.");
+        ctx.warn(
+            "EVEN_KERNEL",
+            "Transformed kernel has even dimensions; crop to an odd size to avoid half-pixel shifts.",
+        );
     }
     let meta = json!({
         "kind": "transformed",
@@ -483,5 +653,6 @@ pub fn transform(ctx: &Ctx, req: TransformRequest) -> Result<OpOutput> {
         "applied_blur_sigma_pixels": applied_sigma,
         "measured_fwhm_pixels": measured_fwhm,
         "prenormalization_sum": sum,
-    })).with(r))
+    }))
+    .with(r))
 }
