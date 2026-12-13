@@ -299,6 +299,10 @@ pub fn validate(ctx: &Ctx, mut req: ValidateRequest) -> Result<OpOutput> {
     match d.id {
         "psf.build" => super::psf::preflight(&nested, &crate::parse_request(resolved.clone(), "/request")?, None)
             .map_err(|e| e.under("/request"))?,
+        "psf.transform" => {
+            super::psf::transform_input(&nested, &crate::parse_request(resolved.clone(), "/request")?)
+                .map_err(|e| e.under("/request"))?;
+        }
         "source.catalog" => {
             let catalog: super::catalog::CatalogRequest = crate::parse_request(resolved.clone(), "/request")?;
             catalog.prepare(&nested, exec.max_stars).map_err(|e| e.under("/request"))?;

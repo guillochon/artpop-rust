@@ -140,3 +140,61 @@ fn preflight_checks_pupil_and_fft_bounds_without_writing_artifacts() {
     let err = e.err("system.validate", json!({"operation":"simulate.scene","request":scene}));
     assert_eq!(err["path"], "/request/observations/0/psf/width");
 }
+
+#[test]
+fn transform_extends_after_bin_and_crop_and_records_fit() {
+    let e = Env::new("psf-extend");
+    let values: Vec<Vec<f64>> = (0..99)
+        .map(|y| {
+            (0..99)
+                .map(|x| {
+                    let r = (x as f64 - 49.).hypot(y as f64 - 49.);
+                    (1.0 + r * r / 16.).powf(-1.5)
+                })
+                .collect()
+        })
+        .collect();
+    let psf = id(&e.ok("psf.import", json!({"values_yx":values})), "psf_artifact_id");
+    let mut request = json!({"psf":psf,"bin_factor":3,"crop_size":[31,31]});
+    let native = e.ok("psf.transform", request.clone());
+    assert_eq!(native["result"]["width"], 31);
+    assert!(native["result"].get("extension").is_none());
+    assert!(!warned(&native, "PSF_WINGS_MODELED"));
+
+    request["extend"] = json!({"size":129});
+    let preflight = |v: &Value| json!({"operation":"psf.transform","request":v});
+    let check = e.ok("system.validate", preflight(&request));
+    assert_eq!(check["artifacts"], json!([]));
+    assert_eq!(check["result"]["resolved_request"]["extend"]["halo_slope"], 3.0);
+    let extended = e.ok("psf.transform", request.clone());
+    assert!(warned(&extended, "PSF_WINGS_MODELED"));
+    let result = &extended["result"];
+    assert_eq!(result["width"], 129);
+    assert_eq!(result["height"], 129);
+    let info = &result["extension"];
+    assert_eq!(info["spike_angles_deg"], json!([]));
+    assert_eq!(info["fit_radii_pixels"], json!([9, 14]));
+    assert!(info["outside_input_fraction"].as_f64().unwrap() > 0.);
+    let fwhm = |v: &Value| v["result"]["measured_fwhm_pixels"].as_f64().unwrap();
+    assert!((fwhm(&native) - fwhm(&extended)).abs() < 1e-6);
+    let manifest = e.ok("artifact.inspect", json!({"artifact_id":id(&extended,"psf_artifact_id")}));
+    let meta = &manifest["result"]["manifest"]["metadata"];
+    assert_eq!(&meta["extension"], info);
+    assert_eq!(meta["origin"], json!([64, 64]));
+    assert_eq!(meta["source_psf_artifact_id"], psf);
+    assert_eq!(meta["normalized"], true);
+
+    for (field, invalid, path) in [
+        ("extend", json!({"size":128}), "/extend/size"),
+        ("extend", json!({"size":129,"spike_slope":-1}), "/extend/spike_slope"),
+        ("extend", json!({"size":129,"spike_angles_deg":[360]}), "/extend/spike_angles_deg"),
+        ("bin_factor", json!(0), "/bin_factor"),
+        ("crop_size", json!([31, 35]), "/crop_size"),
+        ("execution", json!({"max_memory_bytes":4096}), "/extend/size"),
+    ] {
+        let mut req = request.clone();
+        req[field] = invalid;
+        assert_eq!(e.err("system.validate", preflight(&req))["path"], format!("/request{path}"));
+        assert_eq!(e.err("psf.transform", req)["path"], path);
+    }
+}

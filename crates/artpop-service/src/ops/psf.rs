@@ -580,12 +580,16 @@ pub struct TransformRequest {
     /// Optional centered crop `[width, height]` applied after binning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop_size: Option<[usize; 2]>,
+    /// Extrapolate a measured halo and fixed-width spikes after blur, binning and crop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extend: Option<artpop_core::psf::wings::Extension>,
     /// Re-normalize the transformed kernel to unit sum (default true).
     #[serde(default = "yes")]
     pub normalize: bool,
 }
 
-pub fn transform(ctx: &Ctx, req: TransformRequest) -> Result<OpOutput> {
+/// Resolve detector-space dimensions without reading or transforming the kernel.
+pub(super) fn transform_input(ctx: &Ctx, req: &TransformRequest) -> Result<crate::store::Loaded> {
     if req.gaussian_blur_sigma_pixels.is_some() && req.target_fwhm_pixels.is_some() {
         return Err(Error::invalid(
             "/target_fwhm_pixels",
@@ -593,6 +597,29 @@ pub fn transform(ctx: &Ctx, req: TransformRequest) -> Result<OpOutput> {
         ));
     }
     let l = ctx.store().load(&req.psf.artifact_id, "/psf/artifact_id", &["psf"])?;
+    if req.gaussian_blur_sigma_pixels.is_some_and(|s| s < 0.0) {
+        return Err(Error::invalid("/gaussian_blur_sigma_pixels", "Blur sigma must be nonnegative."));
+    }
+    if req.target_fwhm_pixels.is_some_and(|t| t <= 0.0) {
+        return Err(Error::invalid("/target_fwhm_pixels", "Target FWHM must be positive."));
+    }
+    let (w, h) = (l.meta::<usize>("width")?, l.meta::<usize>("height")?);
+    if req.bin_factor == 0 || req.bin_factor > w.min(h) {
+        return Err(Error::invalid("/bin_factor", "Use a positive factor that fits inside the PSF."));
+    }
+    let binned = [w / req.bin_factor, h / req.bin_factor];
+    let [cw, ch] = req.crop_size.unwrap_or(binned);
+    if cw == 0 || ch == 0 || cw > binned[0] || ch > binned[1] {
+        return Err(Error::invalid("/crop_size", "Use a positive crop within the binned PSF."));
+    }
+    if let Some(spec) = &req.extend {
+        spec.validate(cw, ch, ctx.exec.max_memory_bytes).map_err(|e| e.under("/extend"))?;
+    }
+    Ok(l)
+}
+
+pub fn transform(ctx: &Ctx, req: TransformRequest) -> Result<OpOutput> {
+    let l = transform_input(ctx, &req)?;
     let src = read_image(&l, "kernel")?;
     let src_ps = l.manifest.metadata.get("pixel_scale_arcsec").and_then(Value::as_f64);
     let out_ps = src_ps.map(|ps| ps * req.bin_factor as f64);
@@ -614,6 +641,13 @@ pub fn transform(ctx: &Ctx, req: TransformRequest) -> Result<OpOutput> {
     if let Some([cw, ch]) = req.crop_size {
         k = artpop_core::psf::center_crop(&k, cw, ch)?;
     }
+    let mut extension = None;
+    if let Some(spec) = &req.extend {
+        let (extended, fit) = spec.apply(&k, ctx.exec.max_memory_bytes).map_err(|e| e.under("/extend"))?;
+        k = extended;
+        extension = Some(fit);
+        ctx.warn("PSF_WINGS_MODELED", "The outer PSF is extrapolated. Inspect spike directions and the modeled flux before using this kernel for photometry.");
+    }
     let sum = k.sum();
     if req.normalize {
         if sum.abs() < 1.0 / 100.0 {
@@ -631,7 +665,7 @@ pub fn transform(ctx: &Ctx, req: TransformRequest) -> Result<OpOutput> {
             "Transformed kernel has even dimensions; crop to an odd size to avoid half-pixel shifts.",
         );
     }
-    let meta = json!({
+    let mut meta = json!({
         "kind": "transformed",
         "source_psf_artifact_id": req.psf.artifact_id,
         "gaussian_blur_sigma_pixels": applied_sigma,
@@ -644,15 +678,22 @@ pub fn transform(ctx: &Ctx, req: TransformRequest) -> Result<OpOutput> {
         "prenormalization_sum": sum,
         "measured_fwhm_pixels": measured_fwhm,
     });
-    let r = ctx.put("psf", meta, vec![image_member("kernel", &k, "fraction")], vec![req.psf.artifact_id.clone()])?;
-    Ok(OpOutput::new(json!({
+    if let Some(info) = &extension {
+        meta["extension"] = json!(info);
+    }
+    let (width, height) = (k.width, k.height);
+    let r = ctx.put("psf", meta, vec![image_member_owned("kernel", k, "fraction")], vec![req.psf.artifact_id.clone()])?;
+    let mut result = json!({
         "psf_artifact_id": r.artifact_id,
-        "width": k.width,
-        "height": k.height,
+        "width": width,
+        "height": height,
         "pixel_scale_arcsec": out_ps,
         "applied_blur_sigma_pixels": applied_sigma,
         "measured_fwhm_pixels": measured_fwhm,
         "prenormalization_sum": sum,
-    }))
-    .with(r))
+    });
+    if let Some(info) = extension {
+        result["extension"] = json!(info);
+    }
+    Ok(OpOutput::new(result).with(r))
 }
