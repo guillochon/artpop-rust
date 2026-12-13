@@ -57,19 +57,21 @@ Use this skill as the **primary end-to-end playbook** whenever a user asks to si
    ```
    *(Short Roman filter names `F062`/`F106`/`F184` and JWST NIRCam names `F090W`/`F150W`/`F200W` resolve transparently to MIST v2.5 `Roman_F*` / `NIRCAM_F*`. When calling `isochrone.mist` or `population.build` directly on `JWST` or `UBVRIplus` in AB mags, pass `"filters": ["F090W", "F150W", "F200W"]` so unused columns without AB zero points are skipped — `simulate.run` does this automatically. Note that `EEP_MISALIGNED` or `EXTRAPOLATED_TAIL` warnings are expected and harmless when interpolating off-grid `[Fe/H]` or `[a/Fe]` values.)*
 
-### Observatory Quick-Reference (Plug-and-Play Parameters)
+### Illustrative Observatory Parameters (Quick-Start Starting Points)
 
-| Observatory | MIST v2.5 System | 3-Band RGB (`B, G, R`) | Aperture | Typical `efficiency`* | Pixel Scale | Read Noise | Typical PSF FWHM (`B / G / R`) | Sky SB (`B / G / R`, mag/arcsec²) | Good Exp (s) |
+*Values below are illustrative starting points for realistic mock imaging. For quantitative SNR predictions (especially across strongly wavelength-dependent NIR bands), prefer `"kind": "instrumental"` with published per-band AB zero points or `filter_curves` with `transmission_kind: "effective_area_m2"`.*
+
+| Observatory | MIST v2.5 System | 3-Band RGB (`B, G, R`) | Aperture | Illustrative `efficiency`* | Pixel Scale | Read Noise | Illustrative PSF FWHM (`B / G / R`) | Sky SB (`B / G / R`, mag/arcsec²) | Good Exp (s) |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | ---: |
-| **Rubin / LSST** *(best optical default)* | `LSST` | `LSST_g`, `LSST_r`, `LSST_i` | `6.4 m` | `0.45` | `0.20″` | `5.0 e-` | `0.70″ / 0.65″ / 0.61″` Moffat | `22.2 / 21.2 / 20.4` | `900–1800` *(LSB/UDG)*; `120–300` *(bright groups)* |
-| **Roman WFI** *(wide space NIR/opt)* | `Roman` | `F062`, `F106`, `F184` | `2.36 m` | *exact AB ZPs** | `0.11″` | `5.6 e-` | `0.26″ / 0.23″ / 0.19″` coadd** | `22.8 / 22.5 / 22.2` | `600–2400` |
-| **JWST NIRCam** *(deep space IR)* | `JWST` | `F090W`, `F150W`, `F200W` | `6.5 m` | `0.38` | `0.031″` | `6.0 e-` | `0.05″ / 0.06″ / 0.07″` | `23.5 / 23.8 / 24.0` | `600–1800` |
-| **Hubble ACS/WFC** *(sharp optical)* | `HST_ACS_WFC` | `ACS_WFC_F475W`, `ACS_WFC_F606W`, `ACS_WFC_F814W` | `2.4 m` | `0.40` | `0.05″` | `4.0 e-` | `0.10″` | `22.5 / 22.2 / 22.0` | `900–2400` |
-| **Subaru HSC** *(deep ground opt)* | `HSC` | `hsc_g`, `hsc_r`, `hsc_i` | `8.2 m` | `0.45` | `0.168″` | `4.5 e-` | `0.65″ / 0.60″ / 0.56″` Moffat | `22.1 / 21.1 / 20.3` | `900–1800` |
+| **Rubin / LSST** *(best optical default)* | `LSST` | `LSST_g`, `LSST_r`, `LSST_i` | `6.4 m` | `0.55` *(g/r/i ≈ 0.51–0.65)* | `0.20″` | `5.0 e-` | `0.77″ / 0.73″ / 0.71″` Moffat *(SMTN-002)* | `22.2 / 21.2 / 20.4` | `900–1800` *(LSB/UDG)*; `120–300` *(bright groups)* |
+| **Roman WFI** *(wide space NIR/opt)* | `Roman` | `F062`, `F106`, `F184` | `2.36 m` | *exact AB ZPs** | `0.11″` | `5.6 e-` | `0.058″ / 0.087″ / 0.146″` optical** | `22.8 / 22.5 / 22.2` | `600–2400` |
+| **JWST NIRCam** *(deep space IR)* | `JWST` | `F090W`, `F150W`, `F200W` | `6.5 m` | *prefer AB ZPs* *(~0.35–0.50)* | `0.031″` | `6.0 e-` | `0.033″ / 0.050″ / 0.066″` *(STScI)* | `23.5 / 23.8 / 24.0` | `600–1800` |
+| **Hubble ACS/WFC** *(sharp optical)* | `HST_ACS_WFC` | `ACS_WFC_F475W`, `ACS_WFC_F606W`, `ACS_WFC_F814W` | `2.4 m` | `0.40` | `0.05″` | `4.0 e-` | `0.10″` *(sharp ACS)* | `22.5 / 22.2 / 22.0` | `900–2400` |
+| **Subaru HSC** *(deep ground opt)* | `HSC` | `hsc_g`, `hsc_r`, `hsc_i` | `8.2 m` | `0.45` | `0.168″` | `4.5 e-` | `0.75″ / 0.70″ / 0.60″` Moffat *(HSC SSP)* | `22.1 / 21.1 / 20.3` | `900–1800` |
 
-*\***Throughput (`efficiency`) note:** `instrument.kind: "physical"` (as well as `"bandpasses"` and dimensionless-throughput `"filter_curves"`) defaults `efficiency` to `1.0` (100% ideal lossless photon collection) for ArtPop 0.1.2 parity and emits a `DEFAULT_IDEAL_EFFICIENCY` warning when omitted. Always set a realistic end-to-end `"efficiency"` (`~0.35–0.45` for ground optical like Rubin/HSC; `~0.30–0.45` for space when parameterized by aperture diameter, folding in central obscuration/segment fill factor) — or use `kind: "instrumental"` with exact per-band AB zero points / `effective_area_m2` `filter_curves` (where `efficiency: 1.0` is physically exact) — for realistic mock telescope noise and SNR.*
+*\***Throughput (`efficiency`) & filter-curve semantics:** `instrument.kind: "physical"`, `"bandpasses"`, and dimensionless-throughput `"filter_curves"` (whose equivalent width `dlam = ∫T dλ / max(T)` divides out peak transmission) default `efficiency` to `1.0` (ideal 100% throughput) for ArtPop 0.1.2 parity and emit a `DEFAULT_IDEAL_EFFICIENCY` warning when omitted. Set `instrument.efficiency` explicitly (or pass `1.0` if ideal throughput is intended) or use `kind: "instrumental"` with published per-band AB zero points. By contrast, `effective_area_m2` `filter_curves` already integrate aperture area and end-to-end throughput into exact AB zero points, so `efficiency: 1.0` is physically exact (and any other positive value applies an optional multiplicative flux-scaling correction without triggering `EFFICIENCY_ABOVE_UNITY`).*
 
-*\*\*For Roman WFI, use `"kind": "instrumental"` with exact AB zero points (avoid `"kind": "physical"` with a single scalar efficiency):*
+*\*\*For Roman WFI, use `"kind": "instrumental"` with exact AB zero points (avoid `"kind": "physical"` with a single scalar efficiency). Native optical FWHMs are `0.058″ / 0.087″ / 0.146″` (STScI); the bundled `observatory-roman-wfi` drizzled coadd reference (`WFI02`) uses dataset-specific coadd widths `0.26″ / 0.23″ / 0.19″`:*
 ```json
 "instrument": {
   "kind": "instrumental",
@@ -125,7 +127,7 @@ Pass `outputs.rgb` with `retain: []` and omit `export_formats` to write **only**
   }
 }
 ```
-*(Supported `outputs.rgb` controls: `stretch`, `q`, `minimum`, `black_sigma`, `auto_stretch`, `saturation`, `scales`, `white_balance`, `disable_white_balance`, `hue_range`, `hdr_diffuse_strength`, `hdr_diffuse_scale`, `hdr_diffuse_ref_percentile`, `hdr_highlight_rolloff`, `chroma_sigma`, `gamma`, `neutral_shadows`, `desaturate_cores`, `psf_match_chroma`, `auto_sky`, `tame_halos`, `disable_tame_halos`, `crop`, `bit_depth`, and `origin`. Use standalone `image.rgb` if you need custom per-band `wavelength_um` or `hue_deg` overrides. `preset: "galaxy"` leaves `white_balance` off by default so calibrated flux/AB colors remain physically faithful across old dwarfs/ellipticals, blue spirals, and deep fields; opt into `white_balance: {"kind": "color", ...}` for a custom physical neutral SED or `"percentile"` / `"stars"` when compositing uncalibrated FITS counts.)*
+*(Supported `outputs.rgb` controls: `stretch`, `q`, `minimum`, `black_sigma`, `auto_stretch`, `saturation`, `scales`, `white_balance`, `disable_white_balance`, `hue_range`, `hdr_diffuse_strength`, `hdr_diffuse_scale`, `hdr_diffuse_ref_percentile`, `hdr_highlight_rolloff`, `chroma_sigma`, `gamma`, `neutral_shadows`, `desaturate_cores`, `psf_match_chroma`, `auto_sky`, `tame_halos`, `disable_tame_halos`, `crop`, `bit_depth`, and `origin`. Use standalone `image.rgb` if you need custom per-band `wavelength_um` or `hue_deg` overrides. `preset: "galaxy"` leaves `white_balance` off by default so calibrated flux scaling is preserved without scene-dependent shifts across old dwarfs/ellipticals, blue spirals, and deep fields; opt into `white_balance: {"kind": "color", ...}` for a custom physical neutral SED or `"percentile"` / `"stars"` when compositing uncalibrated FITS counts.)*
 
 - **If the user asks to keep FITS files**, nest `export_formats` and `fits_planes` **inside `outputs`** (not at top level):
   ```json

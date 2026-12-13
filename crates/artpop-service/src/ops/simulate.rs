@@ -9,7 +9,7 @@
 
 use crate::ops::Timings;
 use crate::ops::artifact::{export_fits_slice_in_memory, stream_recipe_population_csv, write_atomic};
-use crate::ops::image::{RgbOverrideFields, RgbPreset, SmoothUnits, render_smooth_components, resolve_rgb_options};
+use crate::ops::image::{RgbOverrideFields, RgbPreset, SmoothUnits, collect_rgb_warnings, render_smooth_components, resolve_rgb_options};
 use crate::ops::imager::InstrumentSpec;
 use crate::ops::population::{BuildRequest as PopulationRequest, MagFrame, build_recipe_population_opt, put_recipe_population};
 pub use crate::ops::psf::PsfSpec;
@@ -1088,11 +1088,9 @@ pub fn run(ctx: &Ctx, mut req: RunRequest) -> Result<OpOutput> {
         let identity_3band = matches!(rgb_spec.preset, RgbPreset::Lupton) && band_inputs.len() == 3 && adv.hue_range.is_none();
         let (png, diag) = artpop_io::preview::render_multiband_rgb(&band_inputs, identity_3band, *q, *stretch, rgb_spec.minimum, rgb_spec.origin, rgb_spec.max_size.clamp(16, 8192), adv)
             .map_err(|e| e.under("/outputs/rgb"))?;
-        if adv.white_balance.is_some() && !diag.white_balance_applied {
-            ctx.warn("WHITE_BALANCE_SKIPPED", "white_balance could not find enough positive reference flux in all bands; fell back to explicit scales.");
-        }
-        if adv.psf_match_chroma && !diag.psf_match_applied {
-            ctx.warn("PSF_MATCH_SKIPPED", "psf_match_chroma could not find enough isolated unsaturated stars to measure PSF widths; left chroma bands unblurred.");
+        let rgb_scales: Vec<f64> = band_inputs.iter().map(|b| b.scale).collect();
+        for (code, msg) in collect_rgb_warnings(&[], &rgb_scales, adv, &diag) {
+            ctx.warn(code, msg);
         }
         let png_bytes = png.len();
         if let Some((ref dir_raw, ref dir_path)) = out_dir_path {

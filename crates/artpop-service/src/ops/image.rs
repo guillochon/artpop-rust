@@ -564,6 +564,11 @@ pub fn convolve(ctx: &Ctx, req: ConvolveRequest) -> Result<OpOutput> {
     if let Value::Object(m) = &mut meta {
         m.insert("convolution".into(), serde_json::to_value(&info).unwrap());
         m.insert("psf_artifact_id".into(), json!(req.psf.artifact_id));
+        if let Some(ref p) = req.image.plane {
+            m.insert("plane".into(), json!(p));
+        } else if src.kind == "observation" && !m.contains_key("plane") {
+            m.insert("plane".into(), json!("image"));
+        }
         m.insert("unit".into(), json!(unit));
         m.insert("width".into(), json!(out.width));
         m.insert("height".into(), json!(out.height));
@@ -1141,68 +1146,216 @@ fn infer_known_sky_sigma(loaded: &LoadedImage, plane: Option<&str>) -> Option<f6
     }
 }
 
-struct RenderedRgb {
-    png: Vec<u8>,
-    diag: artpop_io::preview::RgbDiagnostics,
-    adv: artpop_io::preview::RgbAdvancedOptions,
-    q: f64,
-    inputs: Vec<String>,
-    channels_meta: Value,
-    calibration_warnings: Vec<(&'static str, String)>,
+/// Lightweight per-band photometric calibration descriptor shared across `image.rgb`,
+/// `simulate.run`, and the direct `artpop-rust rgb` CLI.
+#[derive(Debug, Clone, Default)]
+pub struct RgbBandCalibration {
+    pub plane: Option<String>,
+    pub unit: Option<String>,
+    pub zpt: Option<f64>,
+    pub magnitude_system: Option<String>,
 }
 
-/// Detect observation calibration mismatches when `white_balance` is off and per-band `scales`
-/// are uniform (so raw pixel values directly determine rendered color).
-fn collect_rgb_calibration_warnings(
-    loaded: &[LoadedImage],
-    planes: &[Option<&str>],
+fn parse_fits_card_value<'a>(cards: &'a [String], key_want: &str) -> Option<&'a str> {
+    for card in cards {
+        if let Some((lhs, rhs)) = card.split_once('=')
+            && lhs.trim().eq_ignore_ascii_case(key_want)
+        {
+            let trimmed = rhs.trim();
+            if let Some(rest) = trimmed.strip_prefix('\'')
+                && let Some(end) = rest.find('\'')
+            {
+                return Some(rest[..end].trim());
+            }
+            return Some(trimmed.split('/').next().unwrap_or(trimmed).trim());
+        }
+    }
+    None
+}
+
+impl RgbBandCalibration {
+    /// Extract calibration descriptors from FITS header cards (`PLANE`, `BUNIT`, `ZPT`, `MAGSYS`).
+    ///
+    /// External FITS coadds without ArtPop/photometric cards stay unknown (no spurious warnings).
+    pub fn from_fits_cards(cards: &[String]) -> Self {
+        let plane = parse_fits_card_value(cards, "PLANE").filter(|s| !s.is_empty()).map(String::from);
+        let unit = parse_fits_card_value(cards, "BUNIT").filter(|s| !s.is_empty()).map(String::from);
+        let zpt = parse_fits_card_value(cards, "ZPT").and_then(|s| s.parse::<f64>().ok()).filter(|v| v.is_finite());
+        let magnitude_system = parse_fits_card_value(cards, "MAGSYS").filter(|s| !s.is_empty()).map(String::from);
+        Self { plane, unit, zpt, magnitude_system }
+    }
+
+    /// Extract calibration descriptors from an artifact's metadata (`observation`, processed `image`
+    /// such as `image.convolve`, or imported FITS `image` carrying `fits_cards`).
+    pub fn from_metadata(kind: &str, meta: &Value, requested_plane: Option<&str>, member_unit: Option<&str>) -> Self {
+        let fits_cards: Vec<String> = meta
+            .get("fits_cards")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
+            .unwrap_or_default();
+        let from_cards = if fits_cards.is_empty() { Self::default() } else { Self::from_fits_cards(&fits_cards) };
+
+        let plane = if kind == "observation" {
+            Some(requested_plane.unwrap_or("image").to_string())
+        } else {
+            meta.get("plane")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .or(from_cards.plane)
+        };
+        let unit = member_unit
+            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"))
+            .map(String::from)
+            .or_else(|| meta.get("unit").and_then(Value::as_str).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown")).map(String::from))
+            .or(from_cards.unit);
+        let zpt = meta.get("zpt").and_then(Value::as_f64).filter(|v| v.is_finite()).or(from_cards.zpt);
+        let magnitude_system = meta
+            .get("magnitude_system")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or(from_cards.magnitude_system);
+
+        Self { plane, unit, zpt, magnitude_system }
+    }
+
+    fn is_variance_plane(&self) -> bool {
+        if let Some(ref p) = self.plane
+            && matches!(p.as_str(), "expected_variance_counts" | "expected_variance_calibrated" | "observed_variance_estimator")
+        {
+            return true;
+        }
+        if let Some(ref u) = self.unit {
+            let lower = u.to_ascii_lowercase();
+            if lower.contains("^2") || lower.contains("variance") {
+                return true;
+            }
+        }
+        false
+    }
+
+    fn is_uncalibrated_counts(&self) -> bool {
+        if self.is_variance_plane() {
+            return false;
+        }
+        if let Some(ref p) = self.plane
+            && matches!(p.as_str(), "raw_counts" | "source_counts")
+        {
+            return true;
+        }
+        if let Some(ref u) = self.unit
+            && u.trim().eq_ignore_ascii_case("counts")
+        {
+            return true;
+        }
+        false
+    }
+}
+
+/// Collect post-render RGB warnings (skipped WB/PSF, variance inputs, and calibration mismatches)
+/// consistently across `image.rgb`, `simulate.run`, and `artpop-rust rgb`.
+///
+/// Calibration checks run after rendering using `diag.white_balance_applied` (so failed data-driven
+/// WB still surfaces calibration problems, and fixed physical-SED `WhiteBalance::Color` — which
+/// assumes calibrated flux rather than re-normalizing differing zero points — still gets checked).
+/// Non-uniform positive `scales` suppress advisory calibration mismatch checks because the caller
+/// explicitly rescaled channels (note: arbitrary artistic scaling therefore also suppresses them).
+pub fn collect_rgb_warnings(
+    bands: &[RgbBandCalibration],
     scales: &[f64],
     adv: &artpop_io::preview::RgbAdvancedOptions,
+    diag: &artpop_io::preview::RgbDiagnostics,
 ) -> Vec<(&'static str, String)> {
     let mut warnings = Vec::new();
-    if adv.white_balance.is_some() || scales.len() < 2 {
+    if adv.white_balance.is_some() && !diag.white_balance_applied {
+        warnings.push((
+            "WHITE_BALANCE_SKIPPED",
+            "white_balance could not find enough positive reference flux in all bands; fell back to explicit scales.".into(),
+        ));
+    }
+    if adv.psf_match_chroma && !diag.psf_match_applied {
+        warnings.push((
+            "PSF_MATCH_SKIPPED",
+            "psf_match_chroma could not find enough isolated unsaturated stars to measure PSF widths; left chroma bands unblurred.".into(),
+        ));
+    }
+
+    if bands.is_empty() {
         return warnings;
     }
-    let s0 = scales[0];
-    let uniform_scales = scales.iter().all(|s| (*s - s0).abs() <= 1e-12 * s0.abs().max(1.0));
+
+    // Variance / squared-unit planes do not represent surface-brightness flux regardless of WB/scales.
+    let mut variance_labels: Vec<String> = Vec::new();
+    for b in bands {
+        if b.is_variance_plane() {
+            let label = b.plane.as_deref().or(b.unit.as_deref()).unwrap_or("variance");
+            if !variance_labels.iter().any(|x| x == label) {
+                variance_labels.push(label.to_string());
+            }
+        }
+    }
+    if !variance_labels.is_empty() {
+        warnings.push((
+            "NON_FLUX_RGB_INPUTS",
+            format!(
+                "One or more RGB inputs are variance/squared-unit planes ({}) rather than flux images; rendering variance planes as RGB does not represent astrophysical color.",
+                variance_labels.join(", ")
+            ),
+        ));
+    }
+
+    // Data-driven WB (`stars`, `region`, `percentile`) that actually succeeded empirically rescales
+    // each channel from image flux. `WhiteBalance::Color` applies fixed theoretical magnitude offsets
+    // and therefore still requires consistently calibrated inputs.
+    let data_driven_wb_applied = diag.white_balance_applied
+        && !matches!(adv.white_balance, Some(artpop_io::preview::WhiteBalance::Color { .. }));
+    if data_driven_wb_applied || scales.len() < 2 {
+        return warnings;
+    }
+
+    // True relative uniformity comparison across strictly positive scales (handles tiny scales like 1e-20).
+    let min_s = scales.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_s = scales.iter().copied().fold(0.0_f64, f64::max);
+    let uniform_scales = min_s > 0.0 && max_s.is_finite() && (max_s - min_s) <= 1e-9 * max_s;
     if !uniform_scales {
         return warnings;
     }
 
-    let mut uncalibrated_planes: Vec<String> = Vec::new();
+    let mut count_labels: Vec<String> = Vec::new();
     let mut zpts: Vec<f64> = Vec::new();
     let mut mag_systems: Vec<String> = Vec::new();
-    for (im, plane_opt) in loaded.iter().zip(planes.iter()) {
-        if im.kind != "observation" {
+    for b in bands {
+        if b.is_variance_plane() {
             continue;
         }
-        let plane = plane_opt.unwrap_or("image");
-        if plane != "image" {
-            if !uncalibrated_planes.iter().any(|p| p == plane) {
-                uncalibrated_planes.push(plane.to_string());
+        if b.is_uncalibrated_counts() {
+            let label = b.plane.as_deref().or(b.unit.as_deref()).unwrap_or("counts");
+            if !count_labels.iter().any(|x| x == label) {
+                count_labels.push(label.to_string());
             }
             continue;
         }
-        if let Some(zpt) = im.meta.get("zpt").and_then(Value::as_f64)
+        if let Some(zpt) = b.zpt
             && zpt.is_finite()
         {
             zpts.push(zpt);
         }
-        if let Some(ms) = im.meta.get("magnitude_system").and_then(Value::as_str)
+        if let Some(ref ms) = b.magnitude_system
             && !ms.is_empty()
             && !ms.eq_ignore_ascii_case("unspecified")
             && !mag_systems.iter().any(|m| m.eq_ignore_ascii_case(ms))
         {
-            mag_systems.push(ms.to_string());
+            mag_systems.push(ms.clone());
         }
     }
 
-    if !uncalibrated_planes.is_empty() {
+    if !count_labels.is_empty() {
         warnings.push((
             "UNCALIBRATED_RGB_INPUTS",
             format!(
-                "Observation input(s) use uncalibrated plane(s) ({}) with white_balance disabled and uniform scales; per-band throughput and exposure times will skew colors. Pass calibrated \"image\" planes at a common output_zpt, supply explicit scales, or set white_balance (e.g. \"percentile\", \"stars\", or \"color\").",
-                uncalibrated_planes.join(", ")
+                "One or more inputs use uncalibrated count plane(s) ({}) without data-driven white_balance and with uniform scales; per-band throughput and exposure times will skew colors. Pass calibrated \"image\" flux planes at a shared output_zpt, supply explicit scales, or set a data-driven white_balance (\"percentile\", \"stars\", or \"region\").",
+                count_labels.join(", ")
             ),
         ));
     }
@@ -1214,7 +1367,7 @@ fn collect_rgb_calibration_warnings(
             warnings.push((
                 "MIXED_BAND_ZEROPOINTS",
                 format!(
-                    "Calibrated observation inputs have different output zero points ([{}]) with white_balance disabled and uniform scales; colors will shift by 10^(0.4 * delta_zpt). Re-observe at a shared output_zpt, compensate via scales, or set white_balance.",
+                    "Calibrated inputs have different output zero points ([{}]) without data-driven white_balance and with uniform scales; colors will shift by 10^(0.4 * delta_zpt). Re-observe at a shared output_zpt, compensate via scales, or set a data-driven white_balance.",
                     formatted.join(", ")
                 ),
             ));
@@ -1224,12 +1377,22 @@ fn collect_rgb_calibration_warnings(
         warnings.push((
             "MIXED_MAGNITUDE_SYSTEMS",
             format!(
-                "Observation inputs mix magnitude systems ({}) with white_balance disabled and uniform scales; colors will not share a consistent flux zero point.",
+                "Inputs mix magnitude systems ({}) without data-driven white_balance and with uniform scales; channels do not share a common photometric reference spectrum.",
                 mag_systems.join(", ")
             ),
         ));
     }
     warnings
+}
+
+struct RenderedRgb {
+    png: Vec<u8>,
+    diag: artpop_io::preview::RgbDiagnostics,
+    adv: artpop_io::preview::RgbAdvancedOptions,
+    q: f64,
+    inputs: Vec<String>,
+    channels_meta: Value,
+    warnings: Vec<(&'static str, String)>,
 }
 
 fn render_rgb_request(ctx: &Ctx, req: &RgbRequest, max_size: usize) -> Result<RenderedRgb> {
@@ -1329,7 +1492,11 @@ fn render_rgb_request(ctx: &Ctx, req: &RgbRequest, max_size: usize) -> Result<Re
         }
     };
 
-    let calibration_warnings = collect_rgb_calibration_warnings(&loaded, &planes, &scales, &adv);
+    let calibrations: Vec<RgbBandCalibration> = loaded
+        .iter()
+        .zip(planes.iter())
+        .map(|(im, &pl)| RgbBandCalibration::from_metadata(&im.kind, &im.meta, pl, im.unit.as_deref()))
+        .collect();
     let band_inputs: Vec<artpop_io::preview::BandInput<'_>> = loaded
         .iter()
         .enumerate()
@@ -1343,7 +1510,8 @@ fn render_rgb_request(ctx: &Ctx, req: &RgbRequest, max_size: usize) -> Result<Re
         })
         .collect();
     let (png, diag) = artpop_io::preview::render_multiband_rgb(&band_inputs, identity_3band, q, stretch, req.minimum, req.origin, max_size, &adv)?;
-    Ok(RenderedRgb { png, diag, adv, q, inputs, channels_meta, calibration_warnings })
+    let warnings = collect_rgb_warnings(&calibrations, &scales, &adv, &diag);
+    Ok(RenderedRgb { png, diag, adv, q, inputs, channels_meta, warnings })
 }
 
 pub fn rgb(ctx: &Ctx, req: RgbRequest) -> Result<OpOutput> {
@@ -1358,14 +1526,8 @@ pub fn rgb(ctx: &Ctx, req: RgbRequest) -> Result<OpOutput> {
         None => None,
     };
     let rendered = render_rgb_request(ctx, &req, req.max_size.clamp(16, 8192))?;
-    for (code, msg) in &rendered.calibration_warnings {
+    for (code, msg) in &rendered.warnings {
         ctx.warn(code, msg.clone());
-    }
-    if rendered.adv.white_balance.is_some() && !rendered.diag.white_balance_applied {
-        ctx.warn("WHITE_BALANCE_SKIPPED", "white_balance could not find enough positive reference flux in all bands; fell back to explicit scales.");
-    }
-    if rendered.adv.psf_match_chroma && !rendered.diag.psf_match_applied {
-        ctx.warn("PSF_MATCH_SKIPPED", "psf_match_chroma could not find enough isolated unsaturated stars to measure PSF widths; left chroma bands unblurred.");
     }
     let png_bytes = rendered.png.len();
     if let Some(ref p) = dest_path {

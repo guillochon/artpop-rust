@@ -21,11 +21,34 @@ fn ab() -> String {
 ///
 /// Tracks whether the caller omitted `efficiency` so [`InstrumentSpec::build`] can warn about
 /// implicit ideal 100% throughput while still copying the resolved `1.0` into `resolved_request`
-/// and exposing a plain JSON `number` (default `1.0`) in JSON Schema.
+/// and exposing a plain JSON `number` (default `1.0`, `exclusiveMinimum: 0`) in JSON Schema.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EfficiencySpec {
-    pub value: f64,
-    pub defaulted: bool,
+    value: f64,
+    defaulted: bool,
+}
+
+impl EfficiencySpec {
+    /// Construct an explicit caller-supplied efficiency value (will not emit `DEFAULT_IDEAL_EFFICIENCY`).
+    pub fn explicit(value: f64) -> Self {
+        Self { value, defaulted: false }
+    }
+
+    /// Numeric efficiency multiplier.
+    pub fn value(&self) -> f64 {
+        self.value
+    }
+
+    /// Whether `efficiency` was omitted and defaulted to `1.0`.
+    pub fn is_defaulted(&self) -> bool {
+        self.defaulted
+    }
+}
+
+impl From<f64> for EfficiencySpec {
+    fn from(value: f64) -> Self {
+        Self::explicit(value)
+    }
 }
 
 impl Default for EfficiencySpec {
@@ -42,7 +65,7 @@ impl Serialize for EfficiencySpec {
 
 impl<'de> Deserialize<'de> for EfficiencySpec {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
-        f64::deserialize(deserializer).map(|value| Self { value, defaulted: false })
+        f64::deserialize(deserializer).map(Self::explicit)
     }
 }
 
@@ -59,8 +82,9 @@ impl JsonSchema for EfficiencySpec {
         schemars::json_schema!({
             "type": "number",
             "format": "double",
+            "exclusiveMinimum": 0.0,
             "default": 1.0,
-            "description": "End-to-end optical+detector throughput fraction (default 1.0 for ArtPop 0.1.2 parity; real observatories typically achieve ~0.35-0.45 ground optical or ~0.30-0.45 space when parameterized by aperture diameter. For effective_area_m2 filter_curves, effective area already includes throughput so 1.0 is physically exact)."
+            "description": "End-to-end optical+detector throughput fraction (default 1.0 for ArtPop 0.1.2 parity). For physical, bandpasses, and dimensionless-throughput filter_curves (whose equivalent width divides out peak transmission), supply realistic end-to-end throughput or use kind=\"instrumental\" with published per-band AB zero points. For effective_area_m2 filter_curves, effective area already incorporates total throughput so 1.0 is physically exact and other positive values act as optional multiplicative flux corrections."
         })
     }
 }
@@ -101,6 +125,12 @@ pub enum InstrumentSpec {
         magnitude_system: String,
     },
     /// Properties computed from a `filters.import` catalog (AB magnitudes).
+    ///
+    /// Dimensionless `throughput` curves divide out peak transmission (`dlam = int T dlam / max(T)`),
+    /// so `efficiency` supplies the overall throughput scale. `effective_area_m2` curves already
+    /// integrate aperture area and end-to-end throughput into exact AB zero points, so `efficiency = 1.0`
+    /// is physically exact (and any other positive value applies a multiplicative flux-scaling factor
+    /// without triggering `EFFICIENCY_ABOVE_UNITY`).
     FilterCurves {
         catalog: ArtifactInput,
         #[serde(default = "d10")]
@@ -123,17 +153,17 @@ pub enum InstrumentSpec {
 }
 
 fn warn_physical_efficiency(ctx: &Ctx, efficiency: EfficiencySpec) {
-    if efficiency.defaulted {
+    if efficiency.is_defaulted() {
         ctx.warn(
             "DEFAULT_IDEAL_EFFICIENCY",
-            "instrument.efficiency was omitted and defaulted to 1.0 (ideal 100% throughput for ArtPop 0.1.2 parity). Real observatories typically achieve ~0.35-0.45 end-to-end throughput (ground optical) or ~0.30-0.45 (space when parameterized by aperture diameter); set instrument.efficiency explicitly (even 1.0 if ideal throughput is intended, or use kind: \"instrumental\" / effective_area_m2 filter_curves) for realistic telescope SNR.",
+            "instrument.efficiency was omitted and defaulted to 1.0 (ideal 100% throughput, ArtPop 0.1.2 parity). Set instrument.efficiency explicitly (even 1.0 if ideal throughput is intended), or use kind=\"instrumental\" with published per-band AB zero points or effective_area_m2 filter_curves for realistic telescope SNR.",
         );
-    } else if efficiency.value > 1.0 {
+    } else if efficiency.value() > 1.0 {
         ctx.warn(
             "EFFICIENCY_ABOVE_UNITY",
             format!(
                 "instrument.efficiency is {} (> 1.0, exceeding 100% photon throughput); physical end-to-end throughput lies in (0, 1].",
-                efficiency.value
+                efficiency.value()
             ),
         );
     }
@@ -221,7 +251,19 @@ impl InstrumentSpec {
                 None,
             ),
         };
-        inst.validate().map_err(|e| e.under(pointer))?;
+        inst.validate()
+            .map_err(|mut e| {
+                // `Instrument::validate` roots paths at `/instrument/...`; rebase cleanly onto `pointer`
+                // without duplicating `/instrument/instrument/...`.
+                if let Some(ref p) = e.path
+                    && let Some(rest) = p.strip_prefix("/instrument")
+                {
+                    e.path = Some(format!("{pointer}{rest}"));
+                    e
+                } else {
+                    e.under(pointer)
+                }
+            })?;
         if let Some(eff) = warn_eff {
             warn_physical_efficiency(ctx, eff);
         }

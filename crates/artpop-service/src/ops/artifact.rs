@@ -290,6 +290,9 @@ pub fn export(ctx: &Ctx, req: ExportRequest) -> Result<OpOutput> {
                 keys.push(("BANDPASS", Key::Str(fits_key_str(b)), "filter"));
                 keys.push(("FILTER", Key::Str(fits_key_str(b)), "filter bandpass"));
             }
+            if let Some(ms) = meta.get("magnitude_system").and_then(Value::as_str) {
+                keys.push(("MAGSYS", Key::Str(fits_key_str(ms)), "magnitude system"));
+            }
             for (k, field, c) in [("ZPT", "zpt", "magnitude zero point"), ("EXPTIME", "exposure_s", "exposure [s]"), ("SKYCNTS", "sky_counts", "sky counts per pixel"), ("CALIB", "calibration", "flux per count"), ("RDNOISE", "read_noise", "read noise [e-]")] {
                 if let Some(v) = meta.get(field).and_then(Value::as_f64) {
                     keys.push((k, Key::F64(v), c));
@@ -590,6 +593,9 @@ pub fn export_fits_slice_in_memory(
     if let Some(b) = meta.get("bandpass").and_then(Value::as_str) {
         keys.push(("BANDPASS", Key::Str(fits_key_str(b)), "filter"));
         keys.push(("FILTER", Key::Str(fits_key_str(b)), "filter bandpass"));
+    }
+    if let Some(ms) = meta.get("magnitude_system").and_then(Value::as_str) {
+        keys.push(("MAGSYS", Key::Str(fits_key_str(ms)), "magnitude system"));
     }
     for (k, field, c) in [
         ("ZPT", "zpt", "magnitude zero point"),
