@@ -386,7 +386,7 @@ struct RgbCliArgs {
     /// Two or more aligned FITS inputs or observation artifact IDs (`F062=path.fits`, `F062=sha256:...`, or `path.fits`).
     #[arg(required = true, num_args = 2..)]
     bands: Vec<String>,
-    /// Rendering preset (`cluster` default: Rector/STScI warm hues, auto-stretch, PSF-matched chroma, Malin HDR, OKLab).
+    /// Rendering preset (`cluster` default: stars WB, PSF-matched chroma, Malin HDR; `galaxy`: calibrated AB colors / no WB, sky-grain floor, highlight roll-off).
     #[arg(long, value_enum, default_value_t = RgbPresetArg::Cluster)]
     preset: RgbPresetArg,
     /// Hue endpoints `BLUE,RED` in degrees (e.g. `240,15`).
@@ -422,7 +422,7 @@ struct RgbCliArgs {
     /// Shadow neutralization threshold in `(0, 1)`.
     #[arg(long)]
     neutral_shadows: Option<f64>,
-    /// White-balance strategy override (`stars`, `percentile`, or `none`).
+    /// White-balance strategy override (`stars`, `percentile` for uncalibrated raw counts, or `none` for calibrated flux/AB colors).
     #[arg(long, value_enum)]
     wb: Option<RgbWbArg>,
     /// Disable chroma-only PSF matching.
@@ -2069,7 +2069,7 @@ fn infer_filter_from_filename_or_cards(path: &std::path::Path, cards: &[String])
 
 fn run_rgb_cli(g: &Global, a: RgbCliArgs) -> i32 {
     use artpop_io::preview::{BandInput, Origin, WhiteBalance, filter_wavelength_um, render_multiband_rgb};
-    use artpop_service::ops::image::{RgbPreset, resolve_rgb_preset};
+    use artpop_service::ops::image::{RgbBandCalibration, RgbPreset, collect_rgb_warnings, resolve_rgb_preset};
 
     let preset = match a.preset {
         RgbPresetArg::Cluster => RgbPreset::Cluster,
@@ -2152,6 +2152,7 @@ fn run_rgb_cli(g: &Global, a: RgbCliArgs) -> i32 {
     let mut labels = Vec::with_capacity(a.bands.len());
     let mut wavelengths = Vec::with_capacity(a.bands.len());
     let mut known_sigs = Vec::with_capacity(a.bands.len());
+    let mut calibrations = Vec::with_capacity(a.bands.len());
     let mut svc_opt: Option<Service> = None;
     for raw in &a.bands {
         let (explicit_band, spec_str) = match raw.split_once('=') {
@@ -2180,6 +2181,8 @@ fn run_rgb_cli(g: &Global, a: RgbCliArgs) -> i32 {
                     return 5;
                 }
             };
+            let member_unit = l.info(member).ok().and_then(|info| info.unit.clone());
+            let cal = RgbBandCalibration::from_metadata(&l.manifest.kind, &l.manifest.metadata, Some(member), member_unit.as_deref());
             let known_sig = if l.manifest.kind == "observation" && l.manifest.metadata.get("kind").and_then(Value::as_str) == Some("artificial") {
                 match (
                     l.manifest.metadata.get("sky_counts").and_then(Value::as_f64),
@@ -2204,6 +2207,7 @@ fn run_rgb_cli(g: &Global, a: RgbCliArgs) -> i32 {
             labels.push(label);
             wavelengths.push(wl);
             known_sigs.push(known_sig);
+            calibrations.push(cal);
             continue;
         }
         let path = PathBuf::from(spec_str);
@@ -2221,16 +2225,18 @@ fn run_rgb_cli(g: &Global, a: RgbCliArgs) -> i32 {
         } else {
             (path.file_name().and_then(|s| s.to_str()).unwrap_or("band").to_string(), None)
         };
+        calibrations.push(RgbBandCalibration::from_fits_cards(&fits.cards));
         loaded.push(fits.image);
         labels.push(label);
         wavelengths.push(wl);
         known_sigs.push(None);
     }
 
+    let scales = vec![1.0; loaded.len()];
     let band_inputs: Vec<BandInput<'_>> = loaded
         .iter()
         .enumerate()
-        .map(|(i, img)| BandInput { image: img, scale: 1.0, wavelength_um: wavelengths[i], hue_deg: None, known_sky_sigma: known_sigs[i], label: Some(labels[i].as_str()) })
+        .map(|(i, img)| BandInput { image: img, scale: scales[i], wavelength_um: wavelengths[i], hue_deg: None, known_sky_sigma: known_sigs[i], label: Some(labels[i].as_str()) })
         .collect();
     let identity_3band = matches!(preset, RgbPreset::Lupton) && band_inputs.len() == 3 && adv.hue_range.is_none();
     let (png, diag) = match render_multiband_rgb(&band_inputs, identity_3band, q, stretch, 0.0, Origin::Lower, a.max_size.clamp(16, 8192), &adv) {
@@ -2240,6 +2246,7 @@ fn run_rgb_cli(g: &Global, a: RgbCliArgs) -> i32 {
             return 2;
         }
     };
+    let warnings = collect_rgb_warnings(&calibrations, &scales, &adv, &diag);
     if let Some(parent) = a.output.parent()
         && !parent.as_os_str().is_empty()
         && let Err(e) = std::fs::create_dir_all(parent)
@@ -2251,6 +2258,7 @@ fn run_rgb_cli(g: &Global, a: RgbCliArgs) -> i32 {
         eprintln!("error writing {}: {e}", a.output.display());
         return 5;
     }
+    let warnings_json: Vec<Value> = warnings.iter().map(|(code, message)| json!({ "code": code, "message": message })).collect();
     let summary = json!({
         "output": a.output,
         "bytes": png.len(),
@@ -2260,6 +2268,7 @@ fn run_rgb_cli(g: &Global, a: RgbCliArgs) -> i32 {
         "q": q,
         "stretch": diag.resolved_stretch,
         "diagnostics": diag,
+        "warnings": warnings_json,
     });
     if g.format == Some(Format::Text) {
         println!(
@@ -2271,6 +2280,9 @@ fn run_rgb_cli(g: &Global, a: RgbCliArgs) -> i32 {
             labels.join(", "),
             png.len() as f64 / 1024.0
         );
+        for (code, msg) in &warnings {
+            println!("  warning {code}: {msg}");
+        }
     } else {
         let pretty = g.pretty || std::io::stdout().is_terminal();
         if pretty {

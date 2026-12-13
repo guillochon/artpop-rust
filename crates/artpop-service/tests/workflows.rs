@@ -1973,3 +1973,571 @@ fn mist_v2_5_fast_mirror_targeted_fetch_merge_and_fallback() {
     stop.store(true, Ordering::Relaxed);
     let _ = server.join();
 }
+
+#[test]
+fn efficiency_guardrails_schema_and_validate_notes() {
+    let e = Env::new("efficiency-guardrails");
+
+    // 1. Omitted efficiency on physical/bandpasses/dimensionless filter_curves warns DEFAULT_IDEAL_EFFICIENCY
+    //    while preserving resolved_request efficiency = 1.0.
+    let phys_omitted = e.ok(
+        "imager.inspect",
+        json!({ "instrument": { "kind": "physical", "photometric_systems": ["LSST"], "diameter": { "value": 6.4, "unit": "m" } } }),
+    );
+    assert!(
+        phys_omitted["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "DEFAULT_IDEAL_EFFICIENCY"),
+        "omitted efficiency on kind=physical must warn: {phys_omitted}"
+    );
+    assert_eq!(phys_omitted["resolved_request"]["instrument"]["efficiency"], json!(1.0));
+
+    let phys_explicit_real = e.ok(
+        "imager.inspect",
+        json!({ "instrument": { "kind": "physical", "photometric_systems": ["LSST"], "diameter": { "value": 6.4, "unit": "m" }, "efficiency": 0.55 } }),
+    );
+    assert!(!phys_explicit_real["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "DEFAULT_IDEAL_EFFICIENCY"));
+
+    let phys_explicit_one = e.ok(
+        "imager.inspect",
+        json!({ "instrument": { "kind": "physical", "photometric_systems": ["LSST"], "diameter": { "value": 6.4, "unit": "m" }, "efficiency": 1.0 } }),
+    );
+    assert!(
+        !phys_explicit_one["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w["code"] == "DEFAULT_IDEAL_EFFICIENCY" || w["code"] == "EFFICIENCY_ABOVE_UNITY")
+    );
+
+    let phys_above_one = e.ok(
+        "imager.inspect",
+        json!({ "instrument": { "kind": "physical", "photometric_systems": ["LSST"], "diameter": { "value": 6.4, "unit": "m" }, "efficiency": 1.5 } }),
+    );
+    assert!(phys_above_one["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "EFFICIENCY_ABOVE_UNITY"));
+
+    // Invalid physical efficiency returns clean non-duplicated pointer `/instrument/efficiency`.
+    let phys_neg = e.err(
+        "imager.inspect",
+        json!({ "instrument": { "kind": "physical", "photometric_systems": ["LSST"], "diameter": { "value": 6.4, "unit": "m" }, "efficiency": -0.5 } }),
+    );
+    assert_eq!(phys_neg["code"], "INVALID_PARAMETER");
+    assert_eq!(phys_neg["path"], "/instrument/efficiency");
+
+    let bp_omitted = e.ok(
+        "imager.inspect",
+        json!({ "instrument": { "kind": "bandpasses", "bands": { "g": { "dlam": { "value": 1200, "unit": "Angstrom" }, "lam_eff": { "value": 4800, "unit": "Angstrom" } } } } }),
+    );
+    assert!(bp_omitted["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "DEFAULT_IDEAL_EFFICIENCY"));
+
+    // Dimensionless throughput filter curve divides out peak transmission, so omitted efficiency warns.
+    let dimless_cat = id(
+        &e.ok(
+            "filters.import",
+            json!({ "curves": [{ "name": "box", "wavelength": [4000.0, 5000.0, 6000.0], "transmission": [0.4, 0.4, 0.4], "transmission_kind": "throughput" }] }),
+        ),
+        "catalog_artifact_id",
+    );
+    let fc_dimless = e.ok("imager.inspect", json!({ "instrument": { "kind": "filter_curves", "catalog": dimless_cat } }));
+    assert!(fc_dimless["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "DEFAULT_IDEAL_EFFICIENCY"));
+
+    // Effective-area filter curves already include total throughput: omitted efficiency=1.0 is exact and silent,
+    // and multiplicative corrections (> 1.0) do not emit EFFICIENCY_ABOVE_UNITY.
+    let effarea_cat = id(
+        &e.ok(
+            "filters.import",
+            json!({ "curves": [{ "name": "F062", "wavelength": [4800.0, 6200.0, 7600.0], "transmission": [2.0, 2.0, 2.0], "transmission_kind": "effective_area_m2" }] }),
+        ),
+        "catalog_artifact_id",
+    );
+    let fc_effarea = e.ok("imager.inspect", json!({ "instrument": { "kind": "filter_curves", "catalog": effarea_cat } }));
+    assert!(!fc_effarea["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "DEFAULT_IDEAL_EFFICIENCY"));
+    let fc_effarea_scale2 = e.ok("imager.inspect", json!({ "instrument": { "kind": "filter_curves", "catalog": effarea_cat, "efficiency": 2.0 } }));
+    assert!(!fc_effarea_scale2["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "EFFICIENCY_ABOVE_UNITY"));
+
+    let inst_zp = e.ok("imager.inspect", json!({ "instrument": { "kind": "instrumental", "zero_points": { "F062": 26.607 } } }));
+    assert!(!inst_zp["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "DEFAULT_IDEAL_EFFICIENCY"));
+
+    // 2. Schema examples & exclusiveMinimum: 0.
+    let sch_sim = e.ok("system.schema", json!({ "operation": "simulate.run" }));
+    assert_eq!(sch_sim["result"]["example"]["instrument"]["efficiency"], json!(0.55));
+    let sch_obs = e.ok("system.schema", json!({ "operation": "observe.artificial" }));
+    assert_eq!(sch_obs["result"]["example"]["instrument"]["efficiency"], json!(0.55));
+
+    let sch = e.ok("system.schema", json!({ "operation": "imager.inspect" }));
+    let variants = sch["result"]["schema"]["$defs"]["InstrumentSpec"]["oneOf"].as_array().unwrap();
+    let phys_variant = variants.iter().find(|v| v["properties"]["kind"]["const"] == "physical").unwrap();
+    let eff_schema = &phys_variant["properties"]["efficiency"];
+    assert_eq!(eff_schema["type"], "number", "efficiency must remain a plain JSON number in schema: {eff_schema}");
+    assert_eq!(eff_schema["default"], json!(1.0));
+    assert_eq!(eff_schema["exclusiveMinimum"], json!(0.0));
+    assert!(eff_schema["description"].as_str().unwrap().contains("throughput"));
+
+    // 3. `system.validate` surfaces an omission note before resolving `efficiency: 1.0`.
+    let val_omitted = e.ok(
+        "system.validate",
+        json!({
+            "operation": "imager.inspect",
+            "request": { "instrument": { "kind": "physical", "photometric_systems": ["LSST"], "diameter": { "value": 6.4, "unit": "m" } } }
+        }),
+    );
+    assert_eq!(val_omitted["result"]["resolved_request"]["instrument"]["efficiency"], json!(1.0));
+    assert!(
+        val_omitted["result"]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str().unwrap_or("").contains("instrument.efficiency was omitted")),
+        "system.validate must note omitted physical efficiency: {val_omitted}"
+    );
+    let val_explicit = e.ok(
+        "system.validate",
+        json!({
+            "operation": "imager.inspect",
+            "request": { "instrument": { "kind": "physical", "photometric_systems": ["LSST"], "diameter": { "value": 6.4, "unit": "m" }, "efficiency": 0.55 } }
+        }),
+    );
+    assert!(val_explicit["result"]["notes"].as_array().unwrap().is_empty());
+    let val_fc = e.ok(
+        "system.validate",
+        json!({
+            "operation": "imager.inspect",
+            "request": { "instrument": { "kind": "filter_curves", "catalog": effarea_cat } }
+        }),
+    );
+    assert!(
+        val_fc["result"]["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str().unwrap_or("").contains("effective_area_m2")),
+        "system.validate must qualify omitted filter_curves efficiency: {val_fc}"
+    );
+}
+
+#[test]
+fn galaxy_preset_intrinsic_colors_and_overrides() {
+    let e = Env::new("galaxy-preset-colors");
+    let iso = e.fixture_isochrone();
+    let pop = id(
+        &e.ok(
+            "population.build",
+            json!({
+                "isochrone": { "artifact_id": iso },
+                "normalization": { "kind": "count", "value": 4000 },
+                "distance": { "value": 2, "unit": "Mpc" },
+                "execution": seed("000000000000e101")
+            }),
+        ),
+        "population_artifact_id",
+    );
+    let src = id(
+        &e.ok(
+            "source.build",
+            json!({
+                "population": { "artifact_id": pop },
+                "spatial_model": { "kind": "sersic", "effective_radius": { "value": 120, "unit": "pc" }, "n": 0.9 },
+                "geometry": { "width": 81, "height": 81, "pixel_scale_arcsec": 0.2 },
+                "execution": seed("000000000000e102")
+            }),
+        ),
+        "source_artifact_id",
+    );
+    let mut obs_ids = Vec::new();
+    for (k, (bp, sb)) in [("LSST_g", 22.2), ("LSST_r", 21.2), ("LSST_i", 20.4)].iter().enumerate() {
+        let o = e.ok(
+            "observe.artificial",
+            json!({
+                "source": { "artifact_id": src },
+                "instrument": { "kind": "physical", "photometric_systems": ["LSST"], "diameter": { "value": 6.4, "unit": "m" }, "efficiency": 0.55, "read_noise_electrons": 5.0 },
+                "bandpass": bp,
+                "exposure_s": 900.0,
+                "sky_sb_mag_arcsec2": sb,
+                "psf": { "kind": "moffat", "fwhm": { "value": 0.73, "unit": "arcsec" }, "width": 17, "height": 17 },
+                "boundary": "fill",
+                "output_zpt": 27.0,
+                "execution": seed(&format!("000000000000e11{k}"))
+            }),
+        );
+        assert!(!o["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "DEFAULT_IDEAL_EFFICIENCY"));
+        obs_ids.push(id(&o, "observation_artifact_id"));
+    }
+
+    // Default preset="galaxy": preserves input flux ratios, zero WB shift, zero calibration warnings.
+    let gal_def = e.ok(
+        "image.rgb",
+        json!({
+            "bands": [
+                { "image": obs_ids[0], "bandpass": "LSST_g" },
+                { "image": obs_ids[1], "bandpass": "LSST_r" },
+                { "image": obs_ids[2], "bandpass": "LSST_i" }
+            ],
+            "preset": "galaxy"
+        }),
+    );
+    assert_eq!(gal_def["result"]["diagnostics"]["white_balance_applied"], false);
+    assert_eq!(gal_def["result"]["diagnostics"]["effective_scales"], json!([1.0, 1.0, 1.0]));
+    assert!(gal_def["warnings"].as_array().unwrap().is_empty(), "{:?}", gal_def["warnings"]);
+
+    // Explicit percentile WB still works when opted into.
+    let gal_pct = e.ok(
+        "image.rgb",
+        json!({
+            "bands": [
+                { "image": obs_ids[0], "bandpass": "LSST_g" },
+                { "image": obs_ids[1], "bandpass": "LSST_r" },
+                { "image": obs_ids[2], "bandpass": "LSST_i" }
+            ],
+            "preset": "galaxy",
+            "white_balance": { "kind": "percentile", "q": 99.0 }
+        }),
+    );
+    assert_eq!(gal_pct["result"]["diagnostics"]["white_balance_applied"], true);
+
+    // Preset="cluster" still defaults to stars WB, and disable_white_balance cleanly overrides it.
+    let cl_dis = e.ok(
+        "image.rgb",
+        json!({
+            "bands": [
+                { "image": obs_ids[0], "bandpass": "LSST_g" },
+                { "image": obs_ids[1], "bandpass": "LSST_r" },
+                { "image": obs_ids[2], "bandpass": "LSST_i" }
+            ],
+            "preset": "cluster",
+            "disable_white_balance": true
+        }),
+    );
+    assert_eq!(cl_dis["result"]["diagnostics"]["white_balance_applied"], false);
+    assert_eq!(cl_dis["result"]["diagnostics"]["effective_scales"], json!([1.0, 1.0, 1.0]));
+}
+
+#[test]
+fn rgb_calibration_warnings_across_observations_convolved_fits_and_wb() {
+    let e = Env::new("rgb-cal-warnings");
+    let iso = e.fixture_isochrone();
+    let pop = id(
+        &e.ok(
+            "population.build",
+            json!({
+                "isochrone": { "artifact_id": iso },
+                "normalization": { "kind": "count", "value": 3000 },
+                "distance": { "value": 2, "unit": "Mpc" },
+                "execution": seed("000000000000e201")
+            }),
+        ),
+        "population_artifact_id",
+    );
+    let src = id(
+        &e.ok(
+            "source.build",
+            json!({
+                "population": { "artifact_id": pop },
+                "spatial_model": { "kind": "sersic", "effective_radius": { "value": 120, "unit": "pc" }, "n": 0.9 },
+                "geometry": { "width": 65, "height": 65, "pixel_scale_arcsec": 0.2 },
+                "execution": seed("000000000000e202")
+            }),
+        ),
+        "source_artifact_id",
+    );
+    let psf_id = id(
+        &e.ok("psf.build", json!({ "kind": "gaussian", "fwhm": { "value": 0.6, "unit": "arcsec" }, "pixel_scale_arcsec": 0.2, "width": 11, "height": 11 })),
+        "psf_artifact_id",
+    );
+
+    let mut obs_ids = Vec::new();
+    for (k, (bp, sb)) in [("LSST_g", 22.2), ("LSST_r", 21.2), ("LSST_i", 20.4)].iter().enumerate() {
+        let o = e.ok(
+            "observe.artificial",
+            json!({
+                "source": { "artifact_id": src },
+                "instrument": { "kind": "physical", "photometric_systems": ["LSST"], "diameter": { "value": 6.4, "unit": "m" }, "efficiency": 0.55, "read_noise_electrons": 5.0 },
+                "bandpass": bp,
+                "exposure_s": 900.0,
+                "sky_sb_mag_arcsec2": sb,
+                "psf": { "artifact_id": psf_id },
+                "boundary": "fill",
+                "output_zpt": 27.0,
+                "execution": seed(&format!("000000000000e21{k}"))
+            }),
+        );
+        obs_ids.push(id(&o, "observation_artifact_id"));
+    }
+
+    // 1. Uncalibrated raw_counts warns UNCALIBRATED_RGB_INPUTS; explicit non-uniform scales or data-driven WB silences it.
+    let raw_warn = e.ok(
+        "image.rgb",
+        json!({
+            "bands": [
+                { "image": { "artifact_id": obs_ids[0], "plane": "raw_counts" }, "bandpass": "LSST_g" },
+                { "image": { "artifact_id": obs_ids[1], "plane": "raw_counts" }, "bandpass": "LSST_r" },
+                { "image": { "artifact_id": obs_ids[2], "plane": "raw_counts" }, "bandpass": "LSST_i" }
+            ],
+            "preset": "galaxy"
+        }),
+    );
+    assert!(raw_warn["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "UNCALIBRATED_RGB_INPUTS"));
+
+    let raw_scaled = e.ok(
+        "image.rgb",
+        json!({
+            "bands": [
+                { "image": { "artifact_id": obs_ids[0], "plane": "raw_counts" }, "bandpass": "LSST_g" },
+                { "image": { "artifact_id": obs_ids[1], "plane": "raw_counts" }, "bandpass": "LSST_r" },
+                { "image": { "artifact_id": obs_ids[2], "plane": "raw_counts" }, "bandpass": "LSST_i" }
+            ],
+            "preset": "galaxy",
+            "scales": [1.4, 1.0, 0.8]
+        }),
+    );
+    assert!(!raw_scaled["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "UNCALIBRATED_RGB_INPUTS"));
+
+    // 2. Variance planes emit dedicated NON_FLUX_RGB_INPUTS rather than UNCALIBRATED_RGB_INPUTS.
+    let var_warn = e.ok(
+        "image.rgb",
+        json!({
+            "bands": [
+                { "image": { "artifact_id": obs_ids[0], "plane": "expected_variance_calibrated" }, "bandpass": "LSST_g" },
+                { "image": { "artifact_id": obs_ids[1], "plane": "expected_variance_calibrated" }, "bandpass": "LSST_r" },
+                { "image": { "artifact_id": obs_ids[2], "plane": "expected_variance_calibrated" }, "bandpass": "LSST_i" }
+            ],
+            "preset": "galaxy"
+        }),
+    );
+    assert!(var_warn["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "NON_FLUX_RGB_INPUTS"));
+    assert!(!var_warn["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "UNCALIBRATED_RGB_INPUTS"));
+
+    // 3. Mismatched zero points [27, 27, 25]:
+    //    - galaxy default -> MIXED_BAND_ZEROPOINTS
+    //    - failed Region WB (outside image) -> BOTH WHITE_BALANCE_SKIPPED and MIXED_BAND_ZEROPOINTS
+    //    - Color WB [0, 0, 0] -> STILL emits MIXED_BAND_ZEROPOINTS (Color WB assumes calibrated flux)
+    //    - tiny compensating scales [1e-20, 1e-20, 6.31e-20] -> ZERO MIXED_BAND_ZEROPOINTS (true relative comparison!)
+    let obs_z25 = id(
+        &e.ok("observe.ideal", json!({ "source": { "artifact_id": src }, "bandpass": "LSST_i", "output_zpt": 25.0 })),
+        "observation_artifact_id",
+    );
+    let mixed_zpt = e.ok(
+        "image.rgb",
+        json!({
+            "bands": [
+                { "image": obs_ids[0], "bandpass": "LSST_g" },
+                { "image": obs_ids[1], "bandpass": "LSST_r" },
+                { "image": obs_z25, "bandpass": "LSST_i" }
+            ],
+            "preset": "galaxy"
+        }),
+    );
+    assert!(mixed_zpt["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "MIXED_BAND_ZEROPOINTS"));
+
+    let mixed_failed_wb = e.ok(
+        "image.rgb",
+        json!({
+            "bands": [
+                { "image": obs_ids[0], "bandpass": "LSST_g" },
+                { "image": obs_ids[1], "bandpass": "LSST_r" },
+                { "image": obs_z25, "bandpass": "LSST_i" }
+            ],
+            "preset": "galaxy",
+            "white_balance": { "kind": "region", "x": 5000.0, "y": 5000.0, "radius": 5.0 }
+        }),
+    );
+    let failed_codes: Vec<&str> = mixed_failed_wb["warnings"].as_array().unwrap().iter().filter_map(|w| w["code"].as_str()).collect();
+    assert!(failed_codes.contains(&"WHITE_BALANCE_SKIPPED"), "codes={failed_codes:?}");
+    assert!(failed_codes.contains(&"MIXED_BAND_ZEROPOINTS"), "codes={failed_codes:?}");
+
+    let mixed_color_wb = e.ok(
+        "image.rgb",
+        json!({
+            "bands": [
+                { "image": obs_ids[0], "bandpass": "LSST_g" },
+                { "image": obs_ids[1], "bandpass": "LSST_r" },
+                { "image": obs_z25, "bandpass": "LSST_i" }
+            ],
+            "preset": "galaxy",
+            "white_balance": { "kind": "color", "mags": [0.0, 0.0, 0.0] }
+        }),
+    );
+    assert!(mixed_color_wb["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "MIXED_BAND_ZEROPOINTS"));
+
+    let mixed_tiny_comp = e.ok(
+        "image.rgb",
+        json!({
+            "bands": [
+                { "image": obs_ids[0], "bandpass": "LSST_g" },
+                { "image": obs_ids[1], "bandpass": "LSST_r" },
+                { "image": obs_z25, "bandpass": "LSST_i" }
+            ],
+            "preset": "galaxy",
+            "scales": [1e-20, 1e-20, 6.3095734448e-20]
+        }),
+    );
+    assert!(
+        !mixed_tiny_comp["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "MIXED_BAND_ZEROPOINTS"),
+        "tiny compensating scales must not trigger spurious MIXED_BAND_ZEROPOINTS: {:?}",
+        mixed_tiny_comp["warnings"]
+    );
+
+    // 4. Processed `image.convolve` and exported/re-imported FITS preserve calibration warnings!
+    let vega_src = id(
+        &e.ok(
+            "source.build",
+            json!({
+                "inline_stars": { "magnitude_system": "Vega", "stars": [{ "x": 32.0, "y": 32.0, "mags": { "LSST_i": 20.0 } }] },
+                "geometry": { "width": 65, "height": 65, "pixel_scale_arcsec": 0.2 }
+            }),
+        ),
+        "source_artifact_id",
+    );
+    let vega_obs = id(
+        &e.ok("observe.ideal", json!({ "source": { "artifact_id": vega_src }, "bandpass": "LSST_i", "output_zpt": 27.0 })),
+        "observation_artifact_id",
+    );
+    let conv_z25 = id(
+        &e.ok("image.convolve", json!({ "image": obs_z25, "psf": { "artifact_id": psf_id } })),
+        "image_artifact_id",
+    );
+    let conv_vega = id(
+        &e.ok("image.convolve", json!({ "image": vega_obs, "psf": { "artifact_id": psf_id } })),
+        "image_artifact_id",
+    );
+    let conv_raw = id(
+        &e.ok("image.convolve", json!({ "image": { "artifact_id": obs_ids[0], "plane": "raw_counts" }, "psf": { "artifact_id": psf_id } })),
+        "image_artifact_id",
+    );
+
+    let conv_zpt_warn = e.ok(
+        "image.rgb",
+        json!({
+            "bands": [
+                { "image": obs_ids[0], "bandpass": "LSST_g" },
+                { "image": obs_ids[1], "bandpass": "LSST_r" },
+                { "image": conv_z25, "bandpass": "LSST_i" }
+            ],
+            "preset": "galaxy"
+        }),
+    );
+    assert!(conv_zpt_warn["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "MIXED_BAND_ZEROPOINTS"));
+
+    let conv_vega_warn = e.ok(
+        "image.rgb",
+        json!({
+            "bands": [
+                { "image": obs_ids[0], "bandpass": "LSST_g" },
+                { "image": obs_ids[1], "bandpass": "LSST_r" },
+                { "image": conv_vega, "bandpass": "LSST_i" }
+            ],
+            "preset": "galaxy"
+        }),
+    );
+    assert!(conv_vega_warn["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "MIXED_MAGNITUDE_SYSTEMS"));
+
+    let conv_raw_warn = e.ok(
+        "image.rgb",
+        json!({
+            "bands": [
+                { "image": conv_raw, "bandpass": "LSST_g" },
+                { "image": obs_ids[1], "bandpass": "LSST_r" },
+                { "image": obs_ids[2], "bandpass": "LSST_i" }
+            ],
+            "preset": "galaxy"
+        }),
+    );
+    assert!(conv_raw_warn["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "UNCALIBRATED_RGB_INPUTS"));
+
+    // Exported & re-imported FITS preserve PLANE, BUNIT, ZPT, MAGSYS headers.
+    let fits_g = e.path("g_z27.fits");
+    let fits_i_z25 = e.path("i_z25.fits");
+    let fits_i_vega = e.path("i_vega.fits");
+    let fits_g_raw = e.path("g_raw.fits");
+    e.ok("artifact.export", json!({ "artifact_id": obs_ids[0], "format": "fits", "plane": "image", "destination": fits_g, "overwrite": true }));
+    e.ok("artifact.export", json!({ "artifact_id": obs_z25, "format": "fits", "plane": "image", "destination": fits_i_z25, "overwrite": true }));
+    e.ok("artifact.export", json!({ "artifact_id": vega_obs, "format": "fits", "plane": "image", "destination": fits_i_vega, "overwrite": true }));
+    e.ok("artifact.export", json!({ "artifact_id": obs_ids[0], "format": "fits", "plane": "raw_counts", "destination": fits_g_raw, "overwrite": true }));
+
+    let imp_g = id(&e.ok("artifact.import", json!({ "format": "fits", "path": fits_g })), "image_artifact_id");
+    let imp_z25 = id(&e.ok("artifact.import", json!({ "format": "fits", "path": fits_i_z25 })), "image_artifact_id");
+    let imp_vega = id(&e.ok("artifact.import", json!({ "format": "fits", "path": fits_i_vega })), "image_artifact_id");
+    let imp_raw = id(&e.ok("artifact.import", json!({ "format": "fits", "path": fits_g_raw })), "image_artifact_id");
+
+    let fits_zpt_warn = e.ok(
+        "image.rgb",
+        json!({ "bands": [{ "image": imp_g, "bandpass": "LSST_g" }, { "image": imp_z25, "bandpass": "LSST_i" }], "preset": "galaxy" }),
+    );
+    assert!(fits_zpt_warn["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "MIXED_BAND_ZEROPOINTS"));
+
+    let fits_vega_warn = e.ok(
+        "image.rgb",
+        json!({ "bands": [{ "image": imp_g, "bandpass": "LSST_g" }, { "image": imp_vega, "bandpass": "LSST_i" }], "preset": "galaxy" }),
+    );
+    assert!(fits_vega_warn["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "MIXED_MAGNITUDE_SYSTEMS"));
+
+    let fits_raw_warn = e.ok(
+        "image.rgb",
+        json!({ "bands": [{ "image": imp_raw, "bandpass": "LSST_g" }, { "image": imp_g, "bandpass": "LSST_i" }], "preset": "galaxy" }),
+    );
+    assert!(fits_raw_warn["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "UNCALIBRATED_RGB_INPUTS"));
+
+    // 5. Re-convolving a calibrated `image` artifact with an ignored `plane: "raw_counts"` must NOT corrupt
+    //    its plane metadata into `UNCALIBRATED_RGB_INPUTS`; genuine `MIXED_BAND_ZEROPOINTS` must still fire.
+    let reconv_z25 = id(
+        &e.ok("image.convolve", json!({ "image": { "artifact_id": conv_z25, "plane": "raw_counts" }, "psf": { "artifact_id": psf_id } })),
+        "image_artifact_id",
+    );
+    let reconv_warn = e.ok(
+        "image.rgb",
+        json!({
+            "bands": [
+                { "image": obs_ids[0], "bandpass": "LSST_g" },
+                { "image": obs_ids[1], "bandpass": "LSST_r" },
+                { "image": reconv_z25, "bandpass": "LSST_i" }
+            ],
+            "preset": "galaxy"
+        }),
+    );
+    let reconv_codes: Vec<&str> = reconv_warn["warnings"].as_array().unwrap().iter().filter_map(|w| w["code"].as_str()).collect();
+    assert!(reconv_codes.contains(&"MIXED_BAND_ZEROPOINTS"), "codes={reconv_codes:?}");
+    assert!(!reconv_codes.contains(&"UNCALIBRATED_RGB_INPUTS"), "ignored plane on non-observation must not mark flux as raw_counts: {reconv_codes:?}");
+
+    // 6. Valid flux-density/surface-brightness units with `^2` (`Jy/arcsec^2`, `erg/s/cm^2/Angstrom`) must NOT
+    //    trigger `NON_FLUX_RGB_INPUTS`, and FITS `D`-exponent `ZPT = 2.70D+01` must parse cleanly.
+    use artpop_service::ops::image::{RgbBandCalibration, collect_rgb_warnings};
+    let card_flux_a = RgbBandCalibration::from_fits_cards(&[
+        "BUNIT   = 'Jy/arcsec^2'        / surface brightness".into(),
+        "ZPT     =             2.70D+01 / FITS Fortran D exponent".into(),
+        "MAGSYS  = 'AB'                 / magnitude system".into(),
+    ]);
+    let card_flux_b = RgbBandCalibration::from_fits_cards(&[
+        "BUNIT   = 'erg/s/cm^2/Angstrom' / flux density".into(),
+        "ZPT     =                 25.0 / zero point".into(),
+        "MAGSYS  = 'AB'                 / magnitude system".into(),
+    ]);
+    assert_eq!(card_flux_a.zpt, Some(27.0));
+    let dummy_diag = artpop_io::preview::RgbDiagnostics {
+        width: 10,
+        height: 10,
+        block_factor: 1,
+        num_bands: 2,
+        bit_depth: 8,
+        band_rgb_weights: vec![[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]],
+        effective_scales: vec![1.0, 1.0],
+        sky_levels: vec![0.0, 0.0],
+        sky_sigmas: vec![1.0, 1.0],
+        white_balance_applied: false,
+        psf_match_applied: false,
+        psf_sigmas_px: None,
+        tamed_halo_count: 0,
+        resolved_stretch: 5.0,
+        auto_stretch_applied: false,
+        luma_percentiles: [0.0; 4],
+        black_fraction: 0.0,
+        zero_fraction: 0.0,
+        saturated_fraction: 0.0,
+        display_sky_rms_dn: 0.0,
+    };
+    let card_warns = collect_rgb_warnings(
+        &[card_flux_a, card_flux_b],
+        &[1.0, 1.0],
+        &artpop_io::preview::RgbAdvancedOptions::default(),
+        &dummy_diag,
+    );
+    let card_codes: Vec<&str> = card_warns.iter().map(|(c, _)| *c).collect();
+    assert!(!card_codes.contains(&"NON_FLUX_RGB_INPUTS"), "valid flux units with ^2 must not warn as variance: {card_warns:?}");
+    assert!(card_codes.contains(&"MIXED_BAND_ZEROPOINTS"), "FITS ZPT=2.70D+01 vs 25.0 must warn: {card_warns:?}");
+}

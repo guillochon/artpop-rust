@@ -634,6 +634,101 @@ fn init_skills_show_rgb_from_artifacts_and_clean_cli() {
     assert!(rgb_out.status.success(), "{}", String::from_utf8_lossy(&rgb_out.stderr));
     assert!(rgb_png.is_file());
     assert_eq!(&std::fs::read(&rgb_png).unwrap()[1..4], b"PNG");
+    let rgb_val: Value = serde_json::from_slice(&rgb_out.stdout).unwrap();
+    assert_eq!(rgb_val["diagnostics"]["white_balance_applied"], false);
+    assert_eq!(rgb_val["diagnostics"]["effective_scales"], json!([1.0, 1.0, 1.0]));
+    assert!(rgb_val["warnings"].as_array().unwrap().is_empty(), "matching calibrated artifacts must not warn: {rgb_val}");
+
+    // Direct `artpop-rust rgb` CLI surfaces calibration warnings on both mismatched-zpt artifacts and exported FITS files.
+    let src_id = sim_val["result"]["source_artifact_id"].as_str().unwrap();
+    let z25_out = Command::new(BIN)
+        .args([
+            "--artifact-dir",
+            art_dir.to_str().unwrap(),
+            "observe",
+            "ideal",
+            "--set",
+            &format!("source=\"{src_id}\""),
+            "--set",
+            "bandpass=\"LSST_i\"",
+            "--set",
+            "output_zpt=25.0",
+        ])
+        .output()
+        .unwrap();
+    assert!(z25_out.status.success(), "{}", String::from_utf8_lossy(&z25_out.stderr));
+    let z25_val: Value = serde_json::from_slice(&z25_out.stdout).unwrap();
+    let z25_id = z25_val["result"]["observation_artifact_id"].as_str().unwrap();
+
+    let bad_zpt_png = proj.join("output/mixed_zpt_cli.png");
+    let bad_zpt_json = Command::new(BIN)
+        .args([
+            "--artifact-dir",
+            art_dir.to_str().unwrap(),
+            "rgb",
+            bad_zpt_png.to_str().unwrap(),
+            &format!("LSST_g={g_id}"),
+            &format!("LSST_r={r_id}"),
+            &format!("LSST_i={z25_id}"),
+            "--preset",
+            "galaxy",
+        ])
+        .output()
+        .unwrap();
+    assert!(bad_zpt_json.status.success(), "{}", String::from_utf8_lossy(&bad_zpt_json.stderr));
+    let bad_zpt_val: Value = serde_json::from_slice(&bad_zpt_json.stdout).unwrap();
+    assert!(
+        bad_zpt_val["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "MIXED_BAND_ZEROPOINTS"),
+        "CLI rgb JSON must emit MIXED_BAND_ZEROPOINTS: {bad_zpt_val}"
+    );
+
+    // Export one calibrated image FITS (zpt=27) and one zpt=25 FITS, verify text-mode CLI also warns on FITS inputs.
+    let fits_g = proj.join("output/cli_g_z27.fits");
+    let fits_i25 = proj.join("output/cli_i_z25.fits");
+    for (aid, dest) in [(g_id, &fits_g), (z25_id, &fits_i25)] {
+        let ex = Command::new(BIN)
+            .args([
+                "--artifact-dir",
+                art_dir.to_str().unwrap(),
+                "artifact",
+                "export",
+                "--set",
+                &format!("artifact_id=\"{aid}\""),
+                "--set",
+                "format=\"fits\"",
+                "--set",
+                "plane=\"image\"",
+                "--set",
+                &format!("destination={}", serde_json::to_string(&dest.to_string_lossy()).unwrap()),
+                "--set",
+                "overwrite=true",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            ex.status.success(),
+            "stdout={} stderr={}",
+            String::from_utf8_lossy(&ex.stdout),
+            String::from_utf8_lossy(&ex.stderr)
+        );
+    }
+    let bad_fits_png = proj.join("output/mixed_zpt_fits_cli.png");
+    let bad_fits_txt = Command::new(BIN)
+        .args([
+            "--format",
+            "text",
+            "rgb",
+            bad_fits_png.to_str().unwrap(),
+            &format!("LSST_g={}", fits_g.display()),
+            &format!("LSST_i={}", fits_i25.display()),
+            "--preset",
+            "galaxy",
+        ])
+        .output()
+        .unwrap();
+    assert!(bad_fits_txt.status.success(), "{}", String::from_utf8_lossy(&bad_fits_txt.stderr));
+    let txt_str = String::from_utf8_lossy(&bad_fits_txt.stdout);
+    assert!(txt_str.contains("warning MIXED_BAND_ZEROPOINTS:"), "CLI text output must print warning: {txt_str}");
 
     let dry_clean = Command::new(BIN)
         .args(["--artifact-dir", art_dir.to_str().unwrap(), "clean", "--dry-run"])
