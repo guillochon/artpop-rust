@@ -1192,54 +1192,21 @@ fn resolve_color_mags(mags: &ColorMags, bands_in: &[BandInput<'_>], identity_3ba
     }
 }
 
-/// Presentation-grade multi-band (or 3-band) RGB composite implementing Rector et al. (2007, 2017),
-/// Lupton et al. (2004), and STScI Webb/Roman imaging practice:
-/// - linear-flux area downsampling before stretch
-/// - optional full-frame 16x16 block sky estimation (`auto_sky`) and clipped sky noise
-/// - optional N-band log-wavelength chromatic hue blending (`hue_range`)
-/// - optional chroma-only PSF matching (`psf_match_chroma`)
-/// - unbiased white balancing (`region` with optional median filter, `stars`, `percentile`)
-/// - LRGB inverse-variance luminance + noise-regularized (`eps = 3 sigma_L`) smoothed chroma
-/// - optional bright-star halo taming (`tame_halos`)
-/// - optional Malin diffuse-light HDR compression (`hdr_diffuse_strength`) + soft highlight roll-off
-/// - Lupton hue-preserving stretch, neutral shadows, bright-core desaturation, and perceptual OKLab saturation.
-#[allow(clippy::too_many_arguments)]
-pub fn render_multiband_rgb(
-    bands_in: &[BandInput<'_>],
-    identity_3band: bool,
+/// Validate all scalar and advanced options for `render_multiband_rgb` upfront
+/// (used both inside `render_multiband_rgb` and before heavy compute in `simulate.run`).
+pub fn validate_multiband_rgb_options(
     q: f64,
     stretch_value: f64,
     minimum: f64,
-    origin: Origin,
-    max_size: usize,
+    image_shape: Option<(usize, usize)>,
     adv: &RgbAdvancedOptions,
-) -> Result<(Vec<u8>, RgbDiagnostics)> {
-    use rayon::prelude::*;
-    if bands_in.len() < 2 {
-        return Err(Error::invalid("/bands", "RGB rendering requires at least 2 bands."));
-    }
-    let (w, h) = (bands_in[0].image.width, bands_in[0].image.height);
-    if bands_in.iter().any(|b| b.image.width != w || b.image.height != h) {
-        return Err(Error::new(ErrorCode::ShapeMismatch, "All RGB input planes must have identical shapes."));
-    }
+) -> Result<()> {
     if !(q > 0.0 && q.is_finite() && stretch_value > 0.0 && stretch_value.is_finite()) {
         return Err(Error::invalid("/q", "q and stretch must be finite and positive."));
     }
     if !minimum.is_finite() {
         return Err(Error::invalid("/minimum", "minimum must be finite."));
     }
-    for (i, b) in bands_in.iter().enumerate() {
-        if !(b.scale > 0.0 && b.scale.is_finite()) {
-            return Err(Error::invalid(&format!("/scales/{i}"), "Band scales must be finite and positive."));
-        }
-        if let Some(wl) = b.wavelength_um
-            && !(wl > 0.0 && wl.is_finite())
-        {
-            return Err(Error::invalid(&format!("/bands/{i}/wavelength_um"), "wavelength_um must be finite and positive."));
-        }
-    }
-
-    // Strictly validate all advanced options before doing heavy image work.
     if let Some(bs) = adv.black_sigma
         && !bs.is_finite()
     {
@@ -1295,23 +1262,30 @@ pub fn render_multiband_rgb(
         if !(th.radius.is_finite() && th.radius > 0.0) {
             return Err(Error::invalid("/tame_halos/radius", "tame_halos.radius must be finite and positive."));
         }
-        if !(th.strength.is_finite() && 0.0 < th.strength && th.strength <= 1.0) {
-            return Err(Error::invalid("/tame_halos/strength", "tame_halos.strength must lie in (0, 1]."));
+        if !(th.strength.is_finite() && 0.0 <= th.strength && th.strength <= 1.0) {
+            return Err(Error::invalid("/tame_halos/strength", "tame_halos.strength must lie in [0, 1]."));
         }
     }
     let bit_depth = adv.bit_depth.unwrap_or(8);
     if bit_depth != 8 && bit_depth != 16 {
         return Err(Error::invalid("/bit_depth", "bit_depth must be 8 or 16."));
     }
-    if let Some(c) = adv.crop
-        && (c.width == 0 || c.height == 0 || c.x0.saturating_add(c.width) > w || c.y0.saturating_add(c.height) > h)
-    {
-        return Err(Error::invalid("/crop", format!("Crop [{}, {}..{}, {}] must be nonempty and lie inside {}x{}.", c.x0, c.y0, c.x0.saturating_add(c.width), c.y0.saturating_add(c.height), w, h)));
+    if let Some(c) = adv.crop {
+        if c.width == 0 || c.height == 0 {
+            return Err(Error::invalid("/crop", "Crop width and height must be positive."));
+        }
+        if let Some((w, h)) = image_shape
+            && (c.x0.saturating_add(c.width) > w || c.y0.saturating_add(c.height) > h)
+        {
+            return Err(Error::invalid(
+                "/crop",
+                format!("Crop [{}, {}..{}, {}] must be nonempty and lie inside {}x{}.", c.x0, c.y0, c.x0.saturating_add(c.width), c.y0.saturating_add(c.height), w, h),
+            ));
+        }
     }
-    let resolved_color_mags: Option<Vec<f64>> = if let Some(ref wb) = adv.white_balance {
+    if let Some(ref wb) = adv.white_balance {
         match *wb {
-            WhiteBalance::None => None,
-            WhiteBalance::Color { ref mags } => Some(resolve_color_mags(mags, bands_in, identity_3band)?),
+            WhiteBalance::None | WhiteBalance::Color { .. } => {}
             WhiteBalance::Region { x, y, radius, median_size } => {
                 if !(radius > 0.0) || !x.is_finite() || !y.is_finite() || !radius.is_finite() {
                     return Err(Error::invalid("/white_balance", "Region white_balance requires finite x, y and positive radius."));
@@ -1321,7 +1295,6 @@ pub fn render_multiband_rgb(
                 {
                     return Err(Error::invalid("/white_balance/median_size", "median_size must be an odd integer in 1..=101."));
                 }
-                None
             }
             WhiteBalance::Stars { percentile_low, percentile_high } => {
                 if !(percentile_low.is_finite()
@@ -1332,15 +1305,64 @@ pub fn render_multiband_rgb(
                 {
                     return Err(Error::invalid("/white_balance", "Stars white_balance requires 0 <= percentile_low < percentile_high <= 100."));
                 }
-                None
             }
             WhiteBalance::Percentile { q: pq } => {
                 if !(pq.is_finite() && 0.0 < pq && pq <= 100.0) {
                     return Err(Error::invalid("/white_balance/q", "Percentile white_balance q must be in (0, 100]."));
                 }
-                None
             }
         }
+    }
+    Ok(())
+}
+
+/// Presentation-grade multi-band (or 3-band) RGB composite implementing Rector et al. (2007, 2017),
+/// Lupton et al. (2004), and STScI Webb/Roman imaging practice:
+/// - linear-flux area downsampling before stretch
+/// - optional full-frame 16x16 block sky estimation (`auto_sky`) and clipped sky noise
+/// - optional N-band log-wavelength chromatic hue blending (`hue_range`)
+/// - optional chroma-only PSF matching (`psf_match_chroma`)
+/// - unbiased white balancing (`region` with optional median filter, `stars`, `percentile`)
+/// - LRGB inverse-variance luminance + noise-regularized (`eps = 3 sigma_L`) smoothed chroma
+/// - optional bright-star halo taming (`tame_halos`)
+/// - optional Malin diffuse-light HDR compression (`hdr_diffuse_strength`) + soft highlight roll-off
+/// - Lupton hue-preserving stretch, neutral shadows, bright-core desaturation, and perceptual OKLab saturation.
+#[allow(clippy::too_many_arguments)]
+pub fn render_multiband_rgb(
+    bands_in: &[BandInput<'_>],
+    identity_3band: bool,
+    q: f64,
+    stretch_value: f64,
+    minimum: f64,
+    origin: Origin,
+    max_size: usize,
+    adv: &RgbAdvancedOptions,
+) -> Result<(Vec<u8>, RgbDiagnostics)> {
+    use rayon::prelude::*;
+    if bands_in.len() < 2 {
+        return Err(Error::invalid("/bands", "RGB rendering requires at least 2 bands."));
+    }
+    let (w, h) = (bands_in[0].image.width, bands_in[0].image.height);
+    if bands_in.iter().any(|b| b.image.width != w || b.image.height != h) {
+        return Err(Error::new(ErrorCode::ShapeMismatch, "All RGB input planes must have identical shapes."));
+    }
+    validate_multiband_rgb_options(q, stretch_value, minimum, Some((w, h)), adv)?;
+    for (i, b) in bands_in.iter().enumerate() {
+        if !(b.scale > 0.0 && b.scale.is_finite()) {
+            return Err(Error::invalid(&format!("/scales/{i}"), "Band scales must be finite and positive."));
+        }
+        if let Some(wl) = b.wavelength_um
+            && !(wl > 0.0 && wl.is_finite())
+        {
+            return Err(Error::invalid(&format!("/bands/{i}/wavelength_um"), "wavelength_um must be finite and positive."));
+        }
+    }
+
+    let hdr_scale = adv.hdr_diffuse_scale.unwrap_or(40.0);
+    let hdr_ref_pct = adv.hdr_diffuse_ref_percentile.unwrap_or(99.0);
+    let bit_depth = adv.bit_depth.unwrap_or(8);
+    let resolved_color_mags: Option<Vec<f64>> = if let Some(WhiteBalance::Color { ref mags }) = adv.white_balance {
+        Some(resolve_color_mags(mags, bands_in, identity_3band)?)
     } else {
         None
     };
@@ -1926,10 +1948,11 @@ pub fn render_multiband_rgb(
     let neg_sky_lift = (-raw_black_offset).max(0.0);
     let black_offset = raw_black_offset.max(0.0);
 
-    // Optional Malin diffuse-light HDR compression (`Lw /= (1 + model / ref)^strength`).
+    // Optional Malin diffuse-light HDR compression (`Lw /= (1 + model / ref)^strength`)
+    // applied strictly to unshifted positive luminance so diffuse HDR never distorts the sky pedestal.
     let mut lw = Image::zeros(dw, dh);
     for i in 0..npix {
-        lw.data[i] = (lum_plane.data[i] + neg_sky_lift).max(0.0);
+        lw.data[i] = lum_plane.data[i].max(0.0);
     }
     if let Some(hdr_str) = adv.hdr_diffuse_strength
         && hdr_str > 0.0
@@ -1950,6 +1973,15 @@ pub fn render_multiband_rgb(
             }
         }
     }
+    if neg_sky_lift > 0.0 {
+        for i in 0..npix {
+            lw.data[i] = if lum_plane.data[i] > 0.0 {
+                lw.data[i] + neg_sky_lift
+            } else {
+                (lum_plane.data[i] + neg_sky_lift).max(0.0)
+            };
+        }
+    }
 
     let (resolved_stretch, auto_stretch_applied) = if adv.auto_stretch {
         compute_auto_stretch(&lw.data, &valid, black_offset, neg_sky_lift, sig_l, q, stretch_value)
@@ -1960,7 +1992,9 @@ pub fn render_multiband_rgb(
 
     // Optional bright-star halo taming (`render_pretty.py --tame-halos`).
     let mut tamed_halo_count = 0usize;
-    if let Some(ref th) = adv.tame_halos {
+    if let Some(ref th) = adv.tame_halos
+        && th.strength > 0.0
+    {
         let mut lc = Image::zeros(dw, dh);
         let inv_s = 1.0 / resolved_stretch;
         for i in 0..npix {
@@ -2202,13 +2236,11 @@ fn compute_auto_stretch(lw: &[f64], valid: &[bool], black_offset: f64, neg_sky_l
     let s_mid = if p_mid > 0.0 { p_mid * q / (0.30 * q).sinh().max(1e-12) } else { s_hi };
     let mut s = (s_mid * s_hi).sqrt();
     if sig_l > 0.0 && sig_l.is_finite() {
-        // When `neg_sky_lift > 0` (negative `black_sigma`), keep sky median near dark charcoal (~0.03-0.05)
-        // and display sky RMS near ~3-5 DN rather than washing out the lifted sky pedestal.
-        let sky_floor = if neg_sky_lift > 0.0 {
-            (48.0 * sig_l).max(neg_sky_lift / 0.045)
-        } else {
-            14.0 * sig_l
-        };
+        // Continuously ramp the sky-noise floor from 14*sig_l (at lift=0) to 48*sig_l (at lift>=1.8*sig_l)
+        // so tiny negative black_sigma values never trigger a jump while galaxy sky stays dark charcoal.
+        let lift_sigma = (neg_sky_lift / sig_l).max(0.0);
+        let ramp = (lift_sigma / 1.8).clamp(0.0, 1.0);
+        let sky_floor = ((14.0 + 34.0 * ramp) * sig_l).max(neg_sky_lift / 0.045);
         if s < sky_floor {
             s = sky_floor;
         }
@@ -2694,7 +2726,28 @@ mod tests {
         let (_, d_neg_bs) = render_multiband_rgb(&sparse_bands, false, 8.0, 5.0, 0.0, Origin::Lower, 256, &adv_neg_bs).unwrap();
         assert!(d_neg_bs.auto_stretch_applied);
         assert!(d_neg_bs.zero_fraction < 0.06, "expected low zero clipping with negative black_sigma, got {}", d_neg_bs.zero_fraction);
+        assert!(d_neg_bs.luma_percentiles[0] > 0.005 && d_neg_bs.luma_percentiles[0] < 0.12, "expected charcoal median sky, got {:?}", d_neg_bs.luma_percentiles);
         assert!(d_neg_bs.display_sky_rms_dn > 0.5, "expected natural sky noise RMS, got {}", d_neg_bs.display_sky_rms_dn);
+
+        // Auto-stretch must be continuous around black_sigma = 0 (no step discontinuity at -0.0001).
+        let adv_bs0 = RgbAdvancedOptions { auto_sky: true, auto_stretch: true, black_sigma: Some(0.0), ..Default::default() };
+        let adv_bs_eps = RgbAdvancedOptions { auto_sky: true, auto_stretch: true, black_sigma: Some(-0.0001), ..Default::default() };
+        let (_, d_bs0) = render_multiband_rgb(&sparse_bands, false, 8.0, 5.0, 0.0, Origin::Lower, 256, &adv_bs0).unwrap();
+        let (_, d_bs_eps) = render_multiband_rgb(&sparse_bands, false, 8.0, 5.0, 0.0, Origin::Lower, 256, &adv_bs_eps).unwrap();
+        let rel_jump = (d_bs_eps.resolved_stretch - d_bs0.resolved_stretch).abs() / d_bs0.resolved_stretch.max(1e-12);
+        assert!(rel_jump < 0.02, "discontinuity at black_sigma=0: s(0)={} s(-1e-4)={}", d_bs0.resolved_stretch, d_bs_eps.resolved_stretch);
+
+        // Active Malin diffuse HDR + negative black_sigma preserves the sky pedestal cleanly.
+        let adv_hdr_neg = RgbAdvancedOptions {
+            auto_sky: true,
+            auto_stretch: true,
+            black_sigma: Some(-1.8),
+            hdr_diffuse_strength: Some(0.5),
+            hdr_diffuse_scale: Some(20.0),
+            ..Default::default()
+        };
+        let (_, d_hdr_neg) = render_multiband_rgb(&sparse_bands, false, 8.0, 5.0, 0.0, Origin::Lower, 256, &adv_hdr_neg).unwrap();
+        assert!(d_hdr_neg.zero_fraction < 0.06, "HDR + negative black_sigma clipped sky: {}", d_hdr_neg.zero_fraction);
 
         // Validation guardrails.
         assert!(render_multiband_rgb(&bands[..1], false, 8.0, 5.0, 0.0, Origin::Lower, 256, &RgbAdvancedOptions::default()).is_err());

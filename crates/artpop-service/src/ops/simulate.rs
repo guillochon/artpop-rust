@@ -9,7 +9,7 @@
 
 use crate::ops::Timings;
 use crate::ops::artifact::{export_fits_slice_in_memory, stream_recipe_population_csv, write_atomic};
-use crate::ops::image::{RgbPreset, SmoothUnits, render_smooth_components, resolve_rgb_preset};
+use crate::ops::image::{RgbOverrideFields, RgbPreset, SmoothUnits, render_smooth_components, resolve_rgb_options};
 use crate::ops::imager::InstrumentSpec;
 use crate::ops::population::{BuildRequest as PopulationRequest, MagFrame, build_recipe_population_opt, put_recipe_population};
 pub use crate::ops::psf::PsfSpec;
@@ -210,6 +210,9 @@ pub struct SimulateRgbSpec {
     /// Optional bright-star halo taming.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tame_halos: Option<artpop_io::preview::HaloTaming>,
+    /// Set `true` to disable bright-star halo taming from the preset (e.g. `cluster` or `wide_mosaic`).
+    #[serde(default)]
+    pub disable_tame_halos: bool,
     /// Optional native-pixel crop region `{x0, y0, width, height}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crop: Option<artpop_io::preview::CropRegion>,
@@ -283,7 +286,7 @@ pub fn run(ctx: &Ctx, mut req: RunRequest) -> Result<OpOutput> {
             }
         }
     }
-    let rgb_band_indices: Option<Vec<usize>> = if let Some(ref rgb) = req.outputs.rgb {
+    let rgb_resolved: Option<(Vec<usize>, f64, f64, artpop_io::preview::RgbAdvancedOptions)> = if let Some(ref rgb) = req.outputs.rgb {
         if rgb.filename.is_empty() || rgb.filename.contains('/') || rgb.filename.contains('\\') || rgb.filename.contains("..") {
             return Err(Error::invalid("/outputs/rgb/filename", "outputs.rgb.filename must be a plain filename without path separators."));
         }
@@ -310,7 +313,53 @@ pub fn run(ctx: &Ctx, mut req: RunRequest) -> Result<OpOutput> {
                 (0..req.observations.len()).collect()
             }
         };
-        Some(indices)
+        if let Some(ref sc) = rgb.scales {
+            if sc.len() != indices.len() {
+                return Err(Error::invalid("/outputs/rgb/scales", format!("outputs.rgb.scales length ({}) must match band count ({}).", sc.len(), indices.len())));
+            }
+            for (si, &v) in sc.iter().enumerate() {
+                if !(v > 0.0 && v.is_finite()) {
+                    return Err(Error::invalid(&format!("/outputs/rgb/scales/{si}"), "Band scales must be finite and positive."));
+                }
+            }
+        }
+        let (q, stretch, adv) = resolve_rgb_options(
+            Some(rgb.preset),
+            &RgbOverrideFields {
+                q: rgb.q,
+                stretch: rgb.stretch,
+                minimum: rgb.minimum,
+                hue_range: rgb.hue_range,
+                auto_sky: rgb.auto_sky,
+                auto_stretch: rgb.auto_stretch,
+                black_sigma: rgb.black_sigma,
+                psf_match_chroma: rgb.psf_match_chroma,
+                white_balance: rgb.white_balance.as_ref(),
+                disable_white_balance: rgb.disable_white_balance,
+                hdr_diffuse_strength: rgb.hdr_diffuse_strength,
+                hdr_diffuse_scale: rgb.hdr_diffuse_scale,
+                hdr_diffuse_ref_percentile: rgb.hdr_diffuse_ref_percentile,
+                hdr_highlight_rolloff: rgb.hdr_highlight_rolloff,
+                chroma_sigma: rgb.chroma_sigma,
+                saturation: rgb.saturation,
+                gamma: rgb.gamma,
+                neutral_shadows: rgb.neutral_shadows,
+                desaturate_cores: rgb.desaturate_cores,
+                tame_halos: rgb.tame_halos.as_ref(),
+                disable_tame_halos: rgb.disable_tame_halos,
+                crop: rgb.crop,
+                bit_depth: rgb.bit_depth,
+            },
+        );
+        artpop_io::preview::validate_multiband_rgb_options(
+            q,
+            stretch,
+            rgb.minimum,
+            Some((req.source.geometry.width, req.source.geometry.height)),
+            &adv,
+        )
+        .map_err(|e| e.under("/outputs/rgb"))?;
+        Some((indices, q, stretch, adv))
     } else {
         None
     };
@@ -1021,69 +1070,7 @@ pub fn run(ctx: &Ctx, mut req: RunRequest) -> Result<OpOutput> {
 
     let mut rgb_preview_id: Option<String> = None;
     let mut rgb_path_out: Option<String> = None;
-    if let (Some(rgb_spec), Some(indices)) = (&req.outputs.rgb, &rgb_band_indices) {
-        let (def_q, def_stretch, mut adv) = resolve_rgb_preset(Some(rgb_spec.preset));
-        let q = rgb_spec.q.unwrap_or(def_q);
-        let stretch = rgb_spec.stretch.unwrap_or(def_stretch);
-        if let Some(hr) = rgb_spec.hue_range {
-            adv.hue_range = Some(hr);
-        }
-        if let Some(sat) = rgb_spec.saturation {
-            adv.saturation = Some(sat);
-        }
-        if let Some(hdr) = rgb_spec.hdr_diffuse_strength {
-            adv.hdr_diffuse_strength = if hdr > 0.0 { Some(hdr) } else { None };
-        }
-        if let Some(hs) = rgb_spec.hdr_diffuse_scale {
-            adv.hdr_diffuse_scale = Some(hs);
-        }
-        if let Some(hp) = rgb_spec.hdr_diffuse_ref_percentile {
-            adv.hdr_diffuse_ref_percentile = Some(hp);
-        }
-        if let Some(hr) = rgb_spec.hdr_highlight_rolloff {
-            adv.hdr_highlight_rolloff = if hr > 0.0 { Some(hr) } else { None };
-        }
-        if let Some(auto_s) = rgb_spec.auto_stretch {
-            adv.auto_stretch = auto_s;
-        } else if rgb_spec.stretch.is_some() {
-            adv.auto_stretch = false;
-        }
-        if let Some(ask) = rgb_spec.auto_sky {
-            adv.auto_sky = ask;
-        }
-        if let Some(bs) = rgb_spec.black_sigma {
-            adv.black_sigma = Some(bs);
-        }
-        if let Some(pm) = rgb_spec.psf_match_chroma {
-            adv.psf_match_chroma = pm;
-        }
-        if rgb_spec.disable_white_balance || matches!(rgb_spec.white_balance, Some(artpop_io::preview::WhiteBalance::None)) {
-            adv.white_balance = None;
-        } else if let Some(ref wb) = rgb_spec.white_balance {
-            adv.white_balance = Some(wb.clone());
-        }
-        if let Some(cs) = rgb_spec.chroma_sigma {
-            adv.chroma_sigma = if cs > 0.0 { Some(cs) } else { None };
-        }
-        if let Some(gm) = rgb_spec.gamma {
-            adv.gamma = Some(gm);
-        }
-        if let Some(ns) = rgb_spec.neutral_shadows {
-            adv.neutral_shadows = if ns > 0.0 { Some(ns) } else { None };
-        }
-        if let Some(dc) = rgb_spec.desaturate_cores {
-            adv.desaturate_cores = if dc > 0.0 { Some(dc) } else { None };
-        }
-        if let Some(ref th) = rgb_spec.tame_halos {
-            adv.tame_halos = Some(th.clone());
-        }
-        adv.crop = rgb_spec.crop;
-        adv.bit_depth = rgb_spec.bit_depth;
-        if let Some(ref sc) = rgb_spec.scales
-            && sc.len() != indices.len()
-        {
-            return Err(Error::invalid("/outputs/rgb/scales", format!("outputs.rgb.scales length ({}) must match band count ({}).", sc.len(), indices.len())));
-        }
+    if let (Some(rgb_spec), Some((indices, q, stretch, adv))) = (&req.outputs.rgb, &rgb_resolved) {
         let mut band_names = Vec::with_capacity(indices.len());
         let mut band_inputs = Vec::with_capacity(indices.len());
         for (bi, &idx) in indices.iter().enumerate() {
@@ -1099,7 +1086,8 @@ pub fn run(ctx: &Ctx, mut req: RunRequest) -> Result<OpOutput> {
             });
         }
         let identity_3band = matches!(rgb_spec.preset, RgbPreset::Lupton) && band_inputs.len() == 3 && adv.hue_range.is_none();
-        let (png, diag) = artpop_io::preview::render_multiband_rgb(&band_inputs, identity_3band, q, stretch, rgb_spec.minimum, rgb_spec.origin, rgb_spec.max_size.clamp(16, 8192), &adv)?;
+        let (png, diag) = artpop_io::preview::render_multiband_rgb(&band_inputs, identity_3band, *q, *stretch, rgb_spec.minimum, rgb_spec.origin, rgb_spec.max_size.clamp(16, 8192), adv)
+            .map_err(|e| e.under("/outputs/rgb"))?;
         let png_bytes = png.len();
         if let Some((ref dir_raw, ref dir_path)) = out_dir_path {
             let dest = dir_path.join(&rgb_spec.filename);

@@ -1068,6 +1068,7 @@ fn generate_cli_emits_self_contained_brief_and_json() {
     let sim_help = Command::new(BIN).args(["simulate", "run", "--help"]).output().unwrap();
     assert!(sim_help.status.success());
     let help_txt = String::from_utf8(sim_help.stdout).unwrap();
-    assert!(help_txt.contains("minimum") && help_txt.contains("tame_halos") && help_txt.contains("black_sigma"), "{help_txt}");
+    assert!(help_txt.contains("minimum") && help_txt.contains("tame_halos") && help_txt.contains("disable_tame_halos") && help_txt.contains("black_sigma"), "{help_txt}");
+    assert!(help_txt.contains("bandpass") && help_txt.contains("exposure_s"), "expected observations[] item fields: {help_txt}");
     assert!(help_txt.contains("system schema --set operation=simulate.run"), "{help_txt}");
 }

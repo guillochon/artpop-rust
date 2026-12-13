@@ -767,7 +767,12 @@ fn resolve_schema_ref<'a>(root: &'a Value, node: &'a Value) -> Option<&'a Value>
     root.get("$defs").or_else(|| root.get("definitions")).and_then(|d| d.get(key))
 }
 
-fn summarize_nested_fields(root: &Value, node: &Value, depth: usize) -> Option<String> {
+fn summarize_nested_fields(root: &Value, node: &Value, depth: usize) -> Option<Vec<String>> {
+    // Support both direct `$ref`/object properties and array `items` (e.g. `observations[]`).
+    if let Some(items) = node.get("items") {
+        let inner = summarize_nested_fields(root, items, depth)?;
+        return Some(vec![format!("[ {{ {} }} ]", inner.join(", "))]);
+    }
     let target = resolve_schema_ref(root, node).unwrap_or(node);
     let props = target.get("properties").and_then(Value::as_object)?;
     if props.is_empty() {
@@ -781,12 +786,32 @@ fn summarize_nested_fields(root: &Value, node: &Value, depth: usize) -> Option<S
         if depth > 0
             && let Some(sub) = summarize_nested_fields(root, v, depth - 1)
         {
-            parts.push(format!("{k} {{ {sub} }}"));
+            parts.push(format!("{k} {{ {} }}", sub.join(", ")));
         } else {
             parts.push(k.clone());
         }
     }
-    if parts.is_empty() { None } else { Some(parts.join(", ")) }
+    if parts.is_empty() { None } else { Some(parts) }
+}
+
+fn print_wrapped_fields(items: &[String], indent: &str, max_width: usize) {
+    let mut line = String::from(indent);
+    line.push_str("fields: ");
+    let cont_indent = format!("{indent}        ");
+    for (i, item) in items.iter().enumerate() {
+        let sep = if i == 0 { "" } else { ", " };
+        if i > 0 && line.len() + sep.len() + item.len() > max_width {
+            line.push(',');
+            println!("{line}");
+            line.clear();
+            line.push_str(&cont_indent);
+            line.push_str(item);
+        } else {
+            line.push_str(sep);
+            line.push_str(item);
+        }
+    }
+    println!("{line}");
 }
 
 /// Format schema-driven human help for a single operation.
@@ -821,7 +846,7 @@ fn print_operation_help(d: &registry::OperationDef) {
                 println!("      {desc}");
             }
             if let Some(nested) = summarize_nested_fields(&schema, prop, 1) {
-                println!("      fields: {nested}");
+                print_wrapped_fields(&nested, "      ", 96);
             }
         }
         println!("  (Full JSON Schema: `artpop-rust system schema --set operation={}`)\n", d.id);

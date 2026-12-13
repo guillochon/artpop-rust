@@ -523,7 +523,7 @@ pub fn render_brief(opts: &GenerateOptions) -> (String, Value) {
         }
         md.push_str("  ```\n");
         if let Some(ref hints) = observatory_hints {
-            md.push_str("- **Roman WFI plug-and-play blocks** *(quick-start default — zero extra downloads; native MIST v2.5 `Roman` filters `F062`/`F106`/`F184`, `0.11\"/px`, coadd PSF FWHMs `0.26\"` / `0.23\"` / `0.19\"`. Use `observatory-roman-wfi/scripts/fetch_roman_kit.py` [101 MiB NASA GSFC FITS PSFs] only when maximum optical PSF authenticity is requested)*:\n");
+            md.push_str("- **Roman WFI plug-and-play blocks** *(quick-start default — zero extra PSF downloads; native MIST v2.5 `Roman` filters `F062`/`F106`/`F184`, `0.11\"/px`, coadd PSF FWHMs `0.26\"` / `0.23\"` / `0.19\"`. Use `<workspace>/.agents/skills/observatory-roman-wfi/scripts/fetch_roman_kit.py` [101 MiB NASA GSFC FITS PSFs] only when maximum optical PSF authenticity is requested)*:\n");
             md.push_str("  ```json\n");
             let roman_snip = serde_json::to_string_pretty(&json!({
                 "instrument": hints["instrument"],

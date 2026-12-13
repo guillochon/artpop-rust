@@ -877,10 +877,13 @@ fn spiral_model_inline_pop_inline_psf_fits_wcs_numeric_version_and_zero_artifact
                     "disable_white_balance": true,
                     "scales": [1.05, 1.0, 0.95],
                     "minimum": -0.02,
-                    "origin": "lower",
+                    "origin": "upper",
+                    "hdr_diffuse_strength": 0.4,
                     "hdr_diffuse_ref_percentile": 98.5,
-                    "neutral_shadows": 0.12,
-                    "desaturate_cores": 0.9
+                    "hdr_highlight_rolloff": 0.0,
+                    "desaturate_cores": 0.0,
+                    "disable_tame_halos": true,
+                    "neutral_shadows": 0.12
                 }
             },
             "execution": seed("000000000000d301")
@@ -890,6 +893,129 @@ fn spiral_model_inline_pop_inline_psf_fits_wcs_numeric_version_and_zero_artifact
     assert_eq!(before_count, after_count, "retain: [] must write zero new artifacts to disk");
     assert_eq!(sim_z["result"]["stages"]["rgb"]["diagnostics"]["white_balance_applied"], false);
     assert!(std::path::Path::new(&out_z).join("zero_art.png").is_file());
+
+    // 2b. Upfront RGB validation rejects invalid `hdr_diffuse_ref_percentile` BEFORE writing artifacts or FITS!
+    let bad_rgb_dir = e_zero.path("bad-rgb-out");
+    let before_bad = std::fs::read_dir(e_zero.dir.join("artifacts/objects")).unwrap().count();
+    let bad_rgb_err = e_zero.err(
+        "simulate.run",
+        json!({
+            "population": { "isochrone": { "artifact_id": iso_z }, "normalization": { "kind": "count", "value": 1000 }, "distance": { "value": 3, "unit": "Mpc" } },
+            "source": { "spatial_model": { "kind": "plummer", "scale_radius": { "value": 30, "unit": "pc" } }, "geometry": { "width": 31, "height": 31, "pixel_scale_arcsec": 0.2 } },
+            "psf": { "kind": "gaussian", "fwhm": { "value": 0.6, "unit": "arcsec" }, "width": 11, "height": 11 },
+            "instrument": { "kind": "physical", "photometric_systems": ["LSST"], "diameter": { "value": 6.4, "unit": "m" }, "read_noise_electrons": 4.0 },
+            "observations": [
+                { "bandpass": "LSST_g", "exposure_s": 600, "sky_sb_mag_arcsec2": 22.0 },
+                { "bandpass": "LSST_i", "exposure_s": 600, "sky_sb_mag_arcsec2": 20.4 }
+            ],
+            "render": { "kind": "artificial", "boundary": "fill" },
+            "outputs": {
+                "directory": bad_rgb_dir,
+                "export_formats": ["fits"],
+                "rgb": { "filename": "bad.png", "preset": "galaxy", "hdr_diffuse_ref_percentile": 101.0 }
+            },
+            "execution": seed("000000000000d302")
+        }),
+    );
+    assert_eq!(bad_rgb_err["code"], "INVALID_PARAMETER");
+    assert_eq!(bad_rgb_err["path"], "/outputs/rgb/hdr_diffuse_ref_percentile");
+    assert_eq!(std::fs::read_dir(e_zero.dir.join("artifacts/objects")).unwrap().count(), before_bad, "upfront RGB error must leave zero artifacts");
+    assert!(!std::path::Path::new(&bad_rgb_dir).join("LSST_g_image.fits").exists(), "upfront RGB error must write zero FITS files");
+
+    // 2c. Byte-identical PNG parity between `simulate.run.outputs.rgb` and standalone `image.rgb`
+    //     with `origin: "upper"`, active HDR, `hdr_diffuse_ref_percentile`, `minimum`, and `0.0` disables + `disable_tame_halos`.
+    let par_dir = e_zero.path("rgb-parity");
+    let sim_par = e_zero.ok(
+        "simulate.run",
+        json!({
+            "population": { "isochrone": { "artifact_id": iso_z }, "normalization": { "kind": "count", "value": 3000 }, "distance": { "value": 3, "unit": "Mpc" } },
+            "source": { "spatial_model": { "kind": "plummer", "scale_radius": { "value": 30, "unit": "pc" } }, "geometry": { "width": 65, "height": 65, "pixel_scale_arcsec": 0.2 } },
+            "psf": { "kind": "gaussian", "fwhm": { "value": 0.6, "unit": "arcsec" }, "width": 15, "height": 15 },
+            "instrument": { "kind": "physical", "photometric_systems": ["LSST"], "diameter": { "value": 6.4, "unit": "m" }, "read_noise_electrons": 4.0 },
+            "observations": [
+                { "bandpass": "LSST_g", "exposure_s": 600, "sky_sb_mag_arcsec2": 22.0 },
+                { "bandpass": "LSST_r", "exposure_s": 600, "sky_sb_mag_arcsec2": 21.0 },
+                { "bandpass": "LSST_i", "exposure_s": 600, "sky_sb_mag_arcsec2": 20.4 }
+            ],
+            "render": { "kind": "artificial", "boundary": "fill" },
+            "outputs": {
+                "directory": par_dir,
+                "retain": ["observations"],
+                "rgb": {
+                    "filename": "sim_par.png",
+                    "preset": "galaxy",
+                    "max_size": 65,
+                    "origin": "upper",
+                    "minimum": -0.02,
+                    "hdr_diffuse_strength": 0.5,
+                    "hdr_diffuse_ref_percentile": 98.5,
+                    "hdr_highlight_rolloff": 0.0,
+                    "desaturate_cores": 0.0,
+                    "disable_tame_halos": true
+                }
+            },
+            "execution": seed("000000000000d303")
+        }),
+    );
+    let par_obs: Vec<String> = sim_par["result"]["stages"]["observations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| o["observation_artifact_id"].as_str().unwrap().to_string())
+        .collect();
+    let img_par_path = e_zero.path("rgb-parity/img_par.png");
+    let img_par = e_zero.ok(
+        "image.rgb",
+        json!({
+            "bands": [
+                { "image": par_obs[0], "bandpass": "LSST_g" },
+                { "image": par_obs[1], "bandpass": "LSST_r" },
+                { "image": par_obs[2], "bandpass": "LSST_i" }
+            ],
+            "preset": "galaxy",
+            "max_size": 65,
+            "origin": "upper",
+            "minimum": -0.02,
+            "hdr_diffuse_strength": 0.5,
+            "hdr_diffuse_ref_percentile": 98.5,
+            "hdr_highlight_rolloff": 0.0,
+            "desaturate_cores": 0.0,
+            "disable_tame_halos": true,
+            "destination": img_par_path,
+            "overwrite": true
+        }),
+    );
+    assert_eq!(
+        std::fs::read(std::path::Path::new(&par_dir).join("sim_par.png")).unwrap(),
+        std::fs::read(&img_par_path).unwrap(),
+        "simulate.run.outputs.rgb and standalone image.rgb must produce byte-identical PNGs"
+    );
+    // Negative `minimum` on `preset: "galaxy"` suppresses implicit negative `black_sigma` (no double lift).
+    let img_explicit_bs0 = e_zero.ok(
+        "image.rgb",
+        json!({
+            "bands": [
+                { "image": par_obs[0], "bandpass": "LSST_g" },
+                { "image": par_obs[1], "bandpass": "LSST_r" },
+                { "image": par_obs[2], "bandpass": "LSST_i" }
+            ],
+            "preset": "galaxy",
+            "max_size": 65,
+            "origin": "upper",
+            "minimum": -0.02,
+            "black_sigma": 0.0,
+            "hdr_diffuse_strength": 0.5,
+            "hdr_diffuse_ref_percentile": 98.5,
+            "hdr_highlight_rolloff": 0.0,
+            "desaturate_cores": 0.0,
+            "disable_tame_halos": true
+        }),
+    );
+    assert_eq!(
+        img_par["result"]["diagnostics"]["luma_percentiles"],
+        img_explicit_bs0["result"]["diagnostics"]["luma_percentiles"],
+        "explicit negative minimum must suppress galaxy preset's implicit negative black_sigma"
+    );
 
     // 3. `population.sample-fraction` reports `brightest_apparent_mag` & `frac_num_brighter_than_limit`
     //    and `system.estimate` works on `simulate.run` + numeric MIST `version: 1.2` deserializes cleanly.
@@ -1704,6 +1830,64 @@ fn mist_v2_5_fast_mirror_targeted_fetch_merge_and_fallback() {
     );
     assert_eq!(forced["result"]["fetch_source"], "mirror");
     assert_eq!(hits.lock().unwrap().get(&m150_asset).copied().unwrap_or(0), before_force + 1, "force=true must re-download");
+    let last_src = forced["result"]["sources"].as_array().unwrap().last().unwrap();
+    assert_eq!(last_src["files_added"], 0, "forced refresh must record replacements, not additions");
+    assert_eq!(last_src["files_replaced"], 1);
+
+    // 5b2. Explicit `expected_mirror_index_sha256` is NEVER bypassed by a warm cache hit when a different pin is given.
+    let bad_warm_pin = e.err(
+        "data.fetch",
+        json!({
+            "photometric_system": "Roman",
+            "rotation": 0.4,
+            "alpha_enhancements": [0.4],
+            "feh_values": [-1.5],
+            "mirror_index_url": mirror_url,
+            "expected_mirror_index_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        }),
+    );
+    assert_eq!(bad_warm_pin["code"], "DATA_CORRUPT");
+
+    // 5b3. Upstream `.txz` missing a requested target reports `requested_slice_complete: false` + `INCOMPLETE_SLICE`.
+    let e_inc = Env::new_with_network("mist-v25-incomplete-upstream");
+    let inc = e_inc.ok(
+        "data.fetch",
+        json!({
+            "photometric_system": "Roman",
+            "rotation": 0.4,
+            "alpha_enhancements": [0.4],
+            "feh_values": [-2.0, -1.75],
+            "source": "upstream",
+            "base_url": upstream_base,
+        }),
+    );
+    assert_eq!(inc["result"]["requested_slice_complete"], false);
+    assert_eq!(inc["result"]["missing_requested_targets"], json!([{ "feh": -1.75, "afe": 0.4, "rotation": 0.4 }]));
+    assert!(inc["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "INCOMPLETE_SLICE"));
+
+    // 5b4. Legacy pre-PR manifest (no `sources` array) preserves its original provenance when upgraded on merge.
+    let leg_mp = e_inc.dir.join("data/manifests/mist-v2.5-Roman.json");
+    let mut leg_json: Value = serde_json::from_slice(&std::fs::read(&leg_mp).unwrap()).unwrap();
+    leg_json.as_object_mut().unwrap().remove("sources");
+    std::fs::write(&leg_mp, serde_json::to_vec_pretty(&leg_json).unwrap()).unwrap();
+    let leg_merged = e_inc.ok(
+        "data.fetch",
+        json!({
+            "photometric_system": "Roman",
+            "rotation": 0.4,
+            "alpha_enhancements": [0.4],
+            "feh_values": [-1.5],
+            "mirror_index_url": mirror_url,
+            "expected_mirror_index_sha256": index_sha,
+        }),
+    );
+    let merged_sources = leg_merged["result"]["sources"].as_array().unwrap();
+    assert_eq!(merged_sources.len(), 2, "legacy upstream source must be preserved on mirror merge: {merged_sources:?}");
+    assert_eq!(merged_sources[0]["fetch_source"], "upstream");
+    assert_eq!(merged_sources[0]["archive_sha256"], txz_sha);
+    assert_eq!(merged_sources[1]["fetch_source"], "mirror");
+    assert_eq!(merged_sources[1]["files_added"], 1);
+    assert_eq!(merged_sources[1]["files_replaced"], 0);
 
     // 5c. Corrupted XZ footer/CRC is caught by L3 drain; malformed/404 mirror index falls back in auto mode;
     //     fetching over an imported external root emits IMPORTED_ROOT_REPLACED.
@@ -1781,6 +1965,8 @@ fn mist_v2_5_fast_mirror_targeted_fetch_merge_and_fallback() {
     assert_eq!(e.err("data.fetch", json!({ "photometric_system": "Roman", "source": "mirror", "expected_sha256": "abc" }))["code"], "INVALID_PARAMETER");
     assert_eq!(e.err("data.fetch", json!({ "photometric_system": "Roman", "source": "mirror", "base_url": upstream_base }))["code"], "INVALID_PARAMETER");
     assert_eq!(e.err("data.fetch", json!({ "photometric_system": "Roman", "source": "upstream", "mirror_index_url": mirror_url }))["code"], "INVALID_PARAMETER");
+    assert_eq!(e.err("data.fetch", json!({ "photometric_system": "Roman", "expected_sha256": "abc", "expected_mirror_index_sha256": index_sha }))["code"], "INVALID_PARAMETER");
+    assert_eq!(e.err("data.fetch", json!({ "photometric_system": "Roman", "base_url": upstream_base, "expected_mirror_index_sha256": index_sha }))["code"], "INVALID_PARAMETER");
     assert_eq!(e.err("data.fetch", json!({ "photometric_system": "Roman", "feh_values": [-2.25] }))["code"], "INVALID_PARAMETER");
     assert_eq!(e.err("data.fetch", json!({ "photometric_system": "Roman", "alpha_enhancements": [0.6], "feh_values": [0.5] }))["code"], "OUT_OF_DOMAIN");
 
