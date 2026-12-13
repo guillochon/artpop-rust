@@ -1094,10 +1094,17 @@ fn run_batch_parallel<R: BufRead + Send + 'static>(g: &Global, svc: &Service, re
     let (work_tx, work_rx) = mpsc::sync_channel(workers.saturating_mul(2));
     let work_rx = std::sync::Arc::new(Mutex::new(work_rx));
     let (res_tx, res_rx) = mpsc::channel();
+    // Limit the whole in-flight window, including results waiting behind
+    // a slow earlier line. A bounded work queue alone cannot cap that map.
+    let (emitted_tx, emitted_rx) = mpsc::channel();
+    let window = workers.saturating_mul(4);
     let abort = AtomicBool::new(false);
     std::thread::spawn(move || {
         let lines = reader.lines().enumerate().filter(|(_, l)| !l.as_ref().is_ok_and(|s| s.trim().is_empty()));
         for (seq, (line_no, line)) in lines.enumerate() {
+            if seq >= window && emitted_rx.recv().is_err() {
+                break;
+            }
             let failed = line.is_err();
             if work_tx.send((seq, line_no, line)).is_err() || failed {
                 break;
@@ -1157,6 +1164,7 @@ fn run_batch_parallel<R: BufRead + Send + 'static>(g: &Global, svc: &Service, re
                     return worst;
                 }
                 next_emit += 1;
+                let _ = emitted_tx.send(());
             }
         }
         worst
