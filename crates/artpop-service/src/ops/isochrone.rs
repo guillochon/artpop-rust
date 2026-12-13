@@ -453,6 +453,9 @@ pub fn mist_isochrone(ctx: &Ctx, req: &MistRequest) -> Result<Isochrone> {
                 if have_rot && has_missing_on_existing_afe && !missing_fehs.is_empty() {
                     fetch_req["feh_values"] = json!(missing_fehs);
                 }
+                if let Some(ref d) = req.data_dir {
+                    fetch_req["data_dir"] = json!(d);
+                }
                 return Err(Error::new(
                     ErrorCode::DataMissing,
                     format!(
