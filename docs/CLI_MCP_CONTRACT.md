@@ -1,8 +1,10 @@
 # CLI and MCP service contract
 
-**Implemented (2026-10-12):** all 68 operations below are available through `artpop-rust` and `artpop-rust mcp serve`; see [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md). Implementation notes: `--output-dir` is an alias of `--artifact-dir` (the artifact store root); `--get <pointer>` prints one envelope field; `--set key=value` adds request fields absent from `--input`; jobs run in detached `artpop-rust worker run-job` processes rather than a separate `worker serve`; only the stdio MCP transport exists. The original specification follows.
+Run `artpop-rust --format json operations` for the installed operation registry. All 71 operations below are available through the CLI and `artpop-rust mcp serve --profile full`. The default MCP profile advertises a smaller set that includes `source.catalog`, `simulate.scene` and `psf.transform`.
 
-This document specified proposed interfaces, not commands available in this analysis directory at the time. The scientific semantics are defined in [RUST_PORT_SPEC.md](RUST_PORT_SPEC.md); the source-linked completeness ledger is [API_COVERAGE.md](API_COVERAGE.md).
+Use `--output-dir` as an alias for the artifact store root `--artifact-dir`. Use `--get <pointer>` to print one envelope field and `--set key=value` to add fields absent from `--input`. Jobs run in detached `artpop-rust worker run-job` processes. The MCP transport is stdio.
+
+See the [original implementation report](IMPLEMENTATION_STATUS.md), [scientific semantics](RUST_PORT_SPEC.md) and [upstream coverage ledger](API_COVERAGE.md).
 
 ## 1. One operation registry, two adapters
 
@@ -83,7 +85,7 @@ Proposed result envelope (the hash/value placeholders below are illustrative):
 
 ## 3. Complete operation surface
 
-Each row is required through CLI and MCP. This catalog contains 68 operations; 49 are referenced by the upstream declaration ledger and the others supply agent orchestration and notebook workflow equivalents. A producing operation returns an artifact ID plus compact metadata; query operations page or return small scalar results. A [machine-readable catalog](evidence/operation-catalog.json) records both adapter names and specification status.
+A producing operation returns an artifact ID plus compact metadata. Query operations page or return small scalar results. For the current input schema and a sample request, run `artpop-rust system schema --set operation=<operation>` and `artpop-rust example <operation>`. The [original 68-operation catalog](evidence/operation-catalog.json) records test coverage at the time of the port.
 
 ### Discovery, validation, and data
 
@@ -154,7 +156,8 @@ Each row is required through CLI and MCP. This catalog contains 68 operations; 4
 | `spatial.grid-build` | Model or supplied weights, grid geometry, sampler kind, memory budget | Validated reusable weighted-grid/CDF/alias artifact and normalization |
 | `spatial.sample` | Grid or Sérsic/Plummer/uniform request, count, physical geometry, offsets, outside policy, seed | Position artifact, generated/retained counts and mask; optional count histogram |
 | `psf.build` | Gaussian/Moffat with FWHM and sampling, or diffraction with aperture and wavelength/filter | Normalized PSF artifact, scale and sampling diagnostics |
-| `psf.import` | Image artifact/FITS plane, origin, normalization policy | Validated empirical PSF artifact |
+| `psf.import` | Image artifact, FITS plane or inline values, normalization policy | Validated empirical PSF artifact |
+| `psf.transform` | PSF ID, optional blur or target FWHM, binning, crop and wing extension | Transformed PSF, measured core width and optional wing diagnostics |
 | `imager.inspect` | Tagged instrument spec or stored observation | Filter set, aperture area, calibration mode, units and validation |
 | `imager.convert` | Instrument, mode `mag_counts`/`sky_counts`/`calibration`/`ab_fnu`, values, band, exposure, pixel scale/zpt | Converted values, constants, units |
 | `image.histogram` | x/y/weight arrays or catalog, geometry, selection, bin convention | Weighted image or count map, accepted/outside/invalid totals and flux diagnostics |
@@ -327,6 +330,12 @@ x,y,r_eff_arcsec,n,q,theta_deg,g,i
 
 For more than 100 smooth profiles per band, `simulate.scene` reports `num_smooth_components` and `smooth_flux_in_frame` in place of a large per-object array. Retain observations and inspect their metadata for individual values.
 
+### Keeping a reproducible scene
+
+Save the original request and the full response with `artpop-rust simulate scene --input scene.json > run.json`. Keep `resolved_request` for the applied defaults, `provenance` for the engine version, seed, RNG and data manifest IDs, and `artifacts` for retained products. For an inline CSV source, compare `result.stages.source.provenance.csv_sha256` across runs to catch changed input data. Save both input and output JSONL for batch jobs.
+
+Keep a copy of the CSV, PSF files, filter curves and any external generator commands and seeds. If the request references an artifact, keep its store or the inputs and commands that built it. The response alone cannot reconstruct those dependencies.
+
 ### Displaying bright and faint structure together
 
 Set `auto_dynamic_range: true` in `image.rgb` or `outputs.rgb`, or use `artpop-rust rgb --auto-dynamic-range`. The renderer uses the measured sky noise and the 75th and upper 99.9th percentiles of significant pixels to jointly fit asinh Q and stretch. It excludes the single brightest pixel from the upper estimate and needs at least 64 significant pixels to adjust Q. When it increases Q, it also compresses color smoothly toward white near the display ceiling. This avoids a region of flat color around a bright center. The adjustment leaves calibrated flux, white balance and FITS planes unchanged.
@@ -348,6 +357,26 @@ For an idealized telescope, use an inline PSF like this one. Supply a separate P
 Use either `wavelength_nm` or a bundled `filter` such as `LSST_i` for its effective wavelength. The default is an unobstructed aperture, zero jitter and a 41×41 stamp. Obscuration is a diameter ratio. Each strut extends radially from the center at an angle in degrees counterclockwise from +x and produces a perpendicular pair of spikes. Opposite struts share a spike axis. Width is a fraction of pupil diameter. Legacy `spider_vanes` counts individual decorative rays.
 
 The diffraction model integrates square pixels and optional per-axis Gaussian jitter. It assumes monochromatic light and a circular primary. Use `psf.import` with a measured or instrument-specific kernel for broadband, segmented, aberrated or field-dependent optics. Match detector scale before rendering. Increase the odd stamp dimensions for `PSF_TRUNCATED` (under 95% enclosed) or `PSF_EDGE_VISIBLE` (estimated peak point-source signal on the kernel boundary reaches the background RMS). The latter is a heuristic for noisy images and excludes diffuse light. `boundary: "fill"` avoids frame wraparound but cannot recover cropped PSF wings.
+
+### Extending a finite PSF stamp
+
+When a bright point source shows a square edge, use a larger measured PSF if available. For a rendering approximation, pass the artifact ID of a smaller centered kernel to `psf.transform` and opt into `extend`. The default transform leaves the outer light alone.
+
+```bash
+artpop-rust psf transform --set psf="$PSF_ID" --set 'extend={"size":255}'
+```
+
+| Native 63×63 stamp | Extended 255×255 stamp |
+| --- | --- |
+| ![A bright simulated star with a sharp square boundary](images/wfi_native.png) | ![The same star with a modeled halo and twelve narrow diffraction spikes](images/wfi_extended.png) |
+
+Both simulations use the [Roman WFI02 example](../skills/observatory-roman-wfi/SKILL.md) with NASA GSFC kernels binned by eight to 0.11″/pixel. Stars have AB magnitudes 13.4 and 20 in all three bands. Exposures are 3600 s in F062, F106 and F184 with sky brightnesses 22.8, 22.5 and 22.2 mag/arcsec² respectively. Both use seed 42, the galaxy preset, disabled white balance, Q = 12 and stretch = 0.6. The extended kernels put 1.4%, 1.1% and 3.1% of their total power outside the original square.
+
+- `extend.size` gives the odd output side in detector pixels, larger than the input and at most 2047. Blur, binning and cropping happen first. The resulting stamp must be square, odd, at least 17 pixels wide, nonnegative, centered on its peak and have measurable outer light.
+- The model samples annular medians between 60% and 90% of the input half-width and fits the transverse profile of each detected ray above that halo. The halo falls as r⁻³ and spikes as r⁻² at fixed width. Set `halo_slope` and `spike_slope` inside `extend` to change the positive exponents (maximum 12).
+- Automatic detection looks for narrow angular peaks. Set `spike_angles_deg` to individual **ray** directions in degrees counterclockwise from +x toward +y, each in [0, 360). For example, `[0,90,180,270]` specifies four rays. Pass `[]` for a halo alone. Up to 32 rays are supported.
+- The core keeps its relative intensities within 72% of the input half-width. A cosine blend reaches the modeled profile at the original radius. The final 12% of the output radius fades to zero, limited to the added radius. Normalization follows extension and defaults to unit sum.
+- Inspect `result.extension` or the PSF artifact metadata for the fitted angles, fitting range, slopes, taper width and `outside_input_fraction`. The `PSF_WINGS_MODELED` warning identifies extrapolated light. Check the fade at the final stretch because the boundary test cannot detect a taper that starts above the sky noise. Validate the model against a larger instrument kernel before using it for photometry.
 
 ## 5. CLI behavior
 

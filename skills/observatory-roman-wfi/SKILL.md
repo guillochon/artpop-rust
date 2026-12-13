@@ -41,6 +41,15 @@ Choose the instrument, SCA, pixel scale and processing stage first. The WFI02 re
 
 - Use **`psf.transform`** on the `OVERSAMP` (HDU 0) PSF artifact with `bin_factor: 8` (for `0.11"/px`) and `target_fwhm_pixels: <target_arcsec / 0.11>` (`2.36`, `2.09`, `1.73`) — `artpop-rust` solves for the exact detector+drizzle Gaussian blur sigma while preserving Roman's 6-strut 12-spoke diffraction spikes.
 
+A bright star can expose the square boundary of the 63×63 binned stamp. If the render reports `PSF_EDGE_VISIBLE`, prefer a larger instrument PSF when available. For an illustrative rendering you can extend the halo and each measured spike independently. For example, set `F106_OVERSAMP` to the kit manifest's `psf_oversamp_artifacts.F106` ID and use the same artifact directory as the kit.
+
+```bash
+artpop-rust psf transform --set psf="$F106_OVERSAMP" --set bin_factor=8 \
+  --set target_fwhm_pixels=2.09 --set 'extend={"size":255}'
+```
+
+Check `result.extension.spike_angles_deg` and `outside_input_fraction`. The WFI02 example gives 12 individual rays with uneven spacing. Inspect the taper against sky noise at the intended exposure. The extrapolation is a model of faint outer light. Use validated instrument kernels for precision photometry.
+
 ### B. Exact Throughput Calibration
 - Import `Roman_effarea_v8_SCA02_20240301.ecsv` curves with `filters.import` (`transmission_kind: "effective_area_m2"`, `wavelength_unit: "um"`) and pass `instrument: {"kind": "filter_curves", "catalog": {"artifact_id": ...}}`, **or** pass `kind: "instrumental"` directly with AB zero points from [`reference/roman_wfi_parameters.json`](reference/roman_wfi_parameters.json):
   ```json

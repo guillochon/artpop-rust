@@ -197,6 +197,24 @@ fn default_rgb_preset(prompt: &str) -> &'static str {
     }
 }
 
+fn needs_scene_checklist(lower: &str) -> bool {
+    [
+        "deep field", "deep-field", "deep survey", "survey field", "hudf", "extragalactic", "high redshift",
+        "high-redshift", "high-z", "galaxy", "galaxies", "udg", "udgs", "dwarf spheroidal", "abell",
+        "coma cluster", "virgo cluster", "perseus cluster", "fornax cluster", "bullet cluster",
+        "m31", "andromeda", "m51", "m83", "m87", "m101", "df2",
+    ].iter().any(|word| has_word(lower, word))
+}
+
+const SCENE_CHECKLIST: &[&str] = &[
+    "Check background number counts and colors against the intended depth. `source.catalog` accepts observed-frame magnitudes directly. The optional `field_galaxies.py` samples a uniform field up to z = 2. Supply higher-redshift colors, intergalactic absorption and clustering externally.",
+    "Convert physical half-light radii to angular sizes using the angular diameter distance at each redshift. With apparent magnitudes and `r_eff_arcsec`, omit any extra surface-brightness dimming.",
+    "Inspect the brightest star at full resolution in each band. Check PSF wings and spike directions. For `PSF_EDGE_VISIBLE`, prefer a wider measured PSF or try `psf.transform` with `{\"extend\":{\"size\":255}}` and inspect the extrapolation.",
+    "For galaxy clusters, decide whether to add globular clusters and ultra-diffuse galaxies. Supply their counts, positions and luminosities in the catalog or via `source.compose`.",
+    "Add foreground stars explicitly if the field needs them. Match their density and colors to the line of sight.",
+    "Save the request and response with the seed, input catalogs and PSFs. Record which scene components were approximated or omitted.",
+];
+
 /// Recommend companion bundled skills relevant to the user's description.
 pub fn recommend_skills(prompt: &str) -> Vec<&'static str> {
     let lower = prompt.to_ascii_lowercase();
@@ -209,7 +227,7 @@ pub fn recommend_skills(prompt: &str) -> Vec<&'static str> {
         "whirlpool", "m51", "m83", "m101", "edge-on", "disk", "elliptical", "m87", "dwarf", "udg", "ultra-diffuse",
         "df2", "deep field", "hudf", "abell", "galaxies", "markarian", "virgo", "group", "interacting", "starfield", "halo", "bulge",
     ];
-    if scene_words.iter().any(|w| has_word(&lower, w)) {
+    if needs_scene_checklist(&lower) || scene_words.iter().any(|w| has_word(&lower, w)) {
         rec.push("astro-scene-modeling");
     }
     let rgb_words = [
@@ -422,6 +440,11 @@ pub fn render_brief(opts: &GenerateOptions) -> (String, Value) {
     let recommended = recommend_skills(&opts.prompt);
     let detected_obs = detect_observatory(&opts.prompt);
     let out_of_scope_hint = detect_out_of_scope(&opts.prompt);
+    let scene_checklist = if out_of_scope_hint.is_none() && needs_scene_checklist(&opts.prompt.to_ascii_lowercase()) {
+        SCENE_CHECKLIST
+    } else {
+        &[]
+    };
     let observatory_hints = if out_of_scope_hint.is_none() && detected_obs == Some("Roman") {
         Some(roman_observatory_hints())
     } else {
@@ -561,6 +584,13 @@ pub fn render_brief(opts: &GenerateOptions) -> (String, Value) {
                 md.push('\n');
             }
             md.push_str("  ```\n");
+        }
+    }
+
+    if !scene_checklist.is_empty() {
+        md.push_str("\n## Scene realism checklist\n\n");
+        for item in scene_checklist {
+            md.push_str(&format!("- {item}\n"));
         }
     }
 
@@ -721,6 +751,7 @@ pub fn render_brief(opts: &GenerateOptions) -> (String, Value) {
         "fits": wants_fits,
         "detected_observatory": detected_obs,
         "out_of_scope_hint": out_of_scope_hint,
+        "scene_checklist": scene_checklist,
         "observatory_hints": observatory_hints,
         "output": resolved_output,
         "outputs_snippet": outputs_snippet,
@@ -877,6 +908,35 @@ mod tests {
         assert_eq!(val["workspace"]["default_action"], "init");
         assert_eq!(val["outputs_snippet"]["export_formats"], json!(["fits"]));
         assert_eq!(val["outputs_snippet"]["rgb"]["preset"], "cluster");
+        assert_eq!(val["scene_checklist"], json!([]));
+        assert!(!md.contains("## Scene realism checklist"));
+    }
+
+    #[test]
+    fn deep_and_extragalactic_briefs_list_which_inputs_to_supply() {
+        let mut opts = GenerateOptions {
+            prompt: String::new(),
+            output: None,
+            fits: false,
+            workspace: None,
+            cwd: PathBuf::from("/tmp/nonexistent-artpop-cwd"),
+            home: None,
+            cli_cmd: "artpop-rust".into(),
+            is_uvx: false,
+            data_dir: None,
+            artifact_dir: PathBuf::from("/tmp/custom-artpop/artifacts"),
+            installed_datasets: vec![],
+        };
+        for prompt in ["Coma Cluster with Roman", "a JWST deep field", "high-z dropouts", "a dwarf galaxy"] {
+            opts.prompt = prompt.into();
+            let (md, val) = render_brief(&opts);
+            assert!(md.contains("## Scene realism checklist"));
+            assert!(recommend_skills(prompt).contains(&"astro-scene-modeling"));
+            assert_eq!(val["scene_checklist"], json!(SCENE_CHECKLIST));
+            for item in ["number counts", "angular diameter distance", "PSF_EDGE_VISIBLE", "ultra-diffuse", "foreground stars"] {
+                assert!(md.contains(item), "{prompt} missing {item}");
+            }
+        }
     }
 
     #[test]

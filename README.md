@@ -146,7 +146,7 @@ artpop-rust simulate scene --input scene.json --format text
 
 Open `./output/scene.png`. The example turns on `outputs.rgb.auto_dynamic_range` to keep detail in the bright core and show the faint outskirts. This only changes the display. Edit the [five catalog rows](examples/simulate-scene.json) to change colors, positions or shapes. For larger scenes, replace `rows` with a numeric CSV. To mix observed photometry with simulated stars, build a reusable `source.catalog`, combine it with `source.build` outputs via `source.compose`, and give the resulting ID to `simulate.scene`.
 
-See the [catalog and optics guide](docs/CLI_MCP_CONTRACT.md#catalog-scenes) for column definitions, pixel-integrated diffraction PSFs and batch preflight. The [scene modeling skill](skills/astro-scene-modeling/SKILL.md) includes an optional seeded generator for redshifted background galaxies.
+See the [catalog and optics guide](docs/CLI_MCP_CONTRACT.md#catalog-scenes) for column definitions, pixel-integrated diffraction PSFs and batch preflight. If bright stars show a square cutoff, see the [before and after comparison for finite PSF stamps](docs/CLI_MCP_CONTRACT.md#extending-a-finite-psf-stamp). The [scene modeling skill](skills/astro-scene-modeling/SKILL.md) includes an optional seeded generator for redshifted background galaxies.
 
 ---
 
