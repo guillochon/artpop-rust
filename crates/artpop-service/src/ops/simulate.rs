@@ -463,6 +463,37 @@ pub fn run(ctx: &Ctx, mut req: RunRequest) -> Result<OpOutput> {
     let mut stages = serde_json::Map::new();
 
     // 1. Population (O(1)-RAM streaming build, ~50 KB self-contained recipe).
+    // When an inline MIST isochrone omits `filters` and the isochrone artifact is not retained,
+    // automatically restrict conversion to only the bands actually used by this simulation
+    // (avoids MISSING_ZEROPOINT / mixed-system failures on unrelated columns like JWST NIRCAM_F140W or Gaia_G_MAW).
+    if !retains(RetainKind::Isochrone)
+        && let crate::ops::population::IsochroneInput::Mist(ref mut m) = req.population.isochrone
+        && m.filters.is_none()
+    {
+        let mut needed: Vec<String> = Vec::new();
+        let mut push_band = |b: &str| {
+            if !needed.iter().any(|x| artpop_core::filters::bands_match(x, b)) {
+                needed.push(b.to_string());
+            }
+        };
+        for obs in &req.observations {
+            push_band(&obs.bandpass);
+        }
+        if let Some(ref ml) = req.population.mag_limit {
+            push_band(&ml.band);
+        }
+        if let crate::types::CountOrMass::TotalMag { ref band, .. } = req.population.normalization {
+            push_band(band);
+        }
+        if let crate::types::Extinction::PerBand(ref map) = req.population.extinction_mag {
+            for k in map.keys() {
+                push_band(k);
+            }
+        }
+        if !needed.is_empty() {
+            m.filters = Some(needed);
+        }
+    }
     let persist_iso = retains(RetainKind::Isochrone) || retains(RetainKind::Population) || retains(RetainKind::Source);
     let (rp, iso_id, iso_ref) = build_recipe_population_opt(ctx, &req.population, "component-0", persist_iso).map_err(|e| e.under("/population"))?;
     if retains(RetainKind::Isochrone)

@@ -32,8 +32,8 @@ Use this skill as the **primary end-to-end playbook** whenever a user asks to si
    Reuse any registered grid that fits the requested telescope/bands.
 2. **Use MIST v2.5 by default (`version: "2.5"`):**
    - MIST **v2.5** is the engine default (25 photometric systems, native AB **Roman** `F062..F213`, and self-consistent α-enhanced models `alpha_enhancement: -0.2..+0.6` — e.g. `+0.4` for ancient globular clusters & dwarfs, `0.0` for solar-scaled populations).
-   - **Recommended fetch slice:** always pass `--set rotation=0.4 --set 'alpha_enhancements=[0.0,0.4]'` to cut extracted disk usage ~5× (~1–2 GB instead of 8–24 GB; additional slices merge cleanly if ever needed).
-   - First download per telescope is ~0.8–1.6 GB (~20 s download + ~1.5–2 min `xz` extraction depending on network/CPU; live progress streams to `stderr` and caches permanently in your data dir — give the shell call a generous ~3–5 min timeout). `data.fetch` is idempotent and recovers automatically from stale locks; if a fetch fails with a DNS/network error inside a sandboxed shell, retry with network access enabled.
+   - **Recommended fetch slice:** always pass `--set rotation=0.4 --set 'alpha_enhancements=[0.0,0.4]'` (hero telescopes `LSST`, `Roman`, `HST_ACS_WFC`, `JWST`, `HSC`, and `UBVRIplus` download per-composition `.zst` files in parallel from the fast GitHub Releases mirror in seconds instead of extracting a 1–2.6 GB `.txz`; pass `--set 'feh_values=[-1.5]'` to pull only the 1–2 `[Fe/H]` points you need, and additional slices merge cleanly).
+   - Other MIST v2.5 photometric systems or `rotation=0.0` / `[a/Fe] = -0.2, +0.2, +0.6` automatically fall back to streaming from `mist.science` (~0.8–2.6 GB `.txz`; give fallback fetches a generous ~3–5 min shell timeout). `data.fetch` is idempotent and recovers automatically from stale locks; if a fetch fails with a DNS/network error inside a sandboxed shell, retry with network access enabled.
    - *(Low-bandwidth / ArtPop 0.1.2 parity fallback only: pass `--set version=1.2` with legacy system names like `WFIRST` or `HST_ACSWF` for ~85 MB solar-scaled grids.)*
    ```bash
    # MIST v2.5 Rubin/LSST optical grid (cached once)
@@ -55,7 +55,7 @@ Use this skill as the **primary end-to-end playbook** whenever a user asks to si
      "magnitude_system": "AB"
    }
    ```
-   *(Short Roman filter names `F062`/`F106`/`F184` resolve transparently to MIST v2.5 `Roman_F062`/`Roman_F106`/`Roman_F184`. Note that `EEP_MISALIGNED` or `EXTRAPOLATED_TAIL` warnings are expected and harmless when interpolating off-grid `[Fe/H]` or `[a/Fe]` values.)*
+   *(Short Roman filter names `F062`/`F106`/`F184` and JWST NIRCam names `F090W`/`F150W`/`F200W` resolve transparently to MIST v2.5 `Roman_F*` / `NIRCAM_F*`. When calling `isochrone.mist` or `population.build` directly on `JWST` or `UBVRIplus` in AB mags, pass `"filters": ["F090W", "F150W", "F200W"]` so unused columns without AB zero points are skipped — `simulate.run` does this automatically. Note that `EEP_MISALIGNED` or `EXTRAPOLATED_TAIL` warnings are expected and harmless when interpolating off-grid `[Fe/H]` or `[a/Fe]` values.)*
 
 ### Observatory Quick-Reference (Plug-and-Play Parameters)
 
