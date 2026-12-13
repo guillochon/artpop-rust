@@ -422,6 +422,9 @@ pub struct RgbDiagnostics {
     pub white_balance_applied: bool,
     pub psf_match_applied: bool,
     pub tamed_halo_count: usize,
+    /// Actual asinh softening used, including any dynamic-range adjustment.
+    pub resolved_q: f64,
+    pub auto_dynamic_range_applied: bool,
     pub resolved_stretch: f64,
     pub auto_stretch_applied: bool,
     /// `[p50, p90, p99, p99.9]` of rendered display luminance in `[0, 1]`.
@@ -451,6 +454,9 @@ pub struct RgbAdvancedOptions {
     /// Automatically calibrate scale-invariant asinh `stretch` from sky noise and signal percentiles.
     #[serde(default)]
     pub auto_stretch: bool,
+    /// With auto_stretch, increase Q only if the highlights would crowd out midtones.
+    #[serde(default)]
+    pub auto_dynamic_range: bool,
     /// Black-point offset in units of measured luminance sky sigma (`black = black_sigma * sigma_L`, e.g. `0.5`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub black_sigma: Option<f64>,
@@ -1539,6 +1545,8 @@ pub fn render_multiband_rgb(
             white_balance_applied: wb_applied,
             psf_match_applied: false,
             tamed_halo_count: 0,
+            resolved_q: q,
+            auto_dynamic_range_applied: false,
             resolved_stretch: stretch_value,
             auto_stretch_applied: false,
             luma_percentiles,
@@ -1983,12 +1991,12 @@ pub fn render_multiband_rgb(
         }
     }
 
-    let (resolved_stretch, auto_stretch_applied) = if adv.auto_stretch {
-        compute_auto_stretch(&lw.data, &valid, black_offset, neg_sky_lift, sig_l, q, stretch_value)
-    } else {
-        (stretch_value, false)
-    };
-    let q_over_s = q / resolved_stretch;
+    let auto = adv.auto_stretch.then(|| {
+        compute_auto_stretch(&lw.data, &valid, black_offset, neg_sky_lift, sig_l, q, adv.auto_dynamic_range)
+    }).flatten();
+    let (resolved_q, resolved_stretch) = auto.unwrap_or((q, stretch_value));
+    let q_over_s = resolved_q / resolved_stretch;
+    let inv_q = 1.0 / resolved_q;
 
     // Optional bright-star halo taming (`render_pretty.py --tame-halos`).
     let mut tamed_halo_count = 0usize;
@@ -2061,6 +2069,43 @@ pub fn render_multiband_rgb(
     let sat = adv.saturation.unwrap_or(1.0);
     let use_oklab = (sat - 1.0).abs() > 1e-9;
 
+    let display_pixel = |idx: usize| {
+        let xv = (lw.data[idx] - black_offset).max(0.0);
+        let mut lum = if xv > 0.0 { (xv * q_over_s).asinh() * inv_q } else { 0.0 };
+        if let Some(knee) = rolloff
+            && lum > knee
+        {
+            let span = (1.0 - knee).max(1e-6);
+            lum = knee + span * ((lum - knee) / span).tanh();
+        }
+        lum = lum.clamp(0.0, 1.0);
+        if let Some(ig) = inv_gamma {
+            lum = lum.powf(ig);
+        }
+        let mut wt = 1.0;
+        if let Some(sh) = shad {
+            let t = (lum / sh).clamp(0.0, 1.0);
+            wt *= t * t;
+        }
+        if let Some(dt) = desat {
+            let cd = ((lum - dt) / (1.0 - dt).max(1e-6)).clamp(0.0, 1.0).powf(1.3);
+            wt *= 1.0 - 0.9 * cd;
+        }
+        let c0 = 1.0 + (chroma[0][idx] - 1.0) * wt;
+        let c1 = 1.0 + (chroma[1][idx] - 1.0) * wt;
+        let c2 = 1.0 + (chroma[2][idx] - 1.0) * wt;
+        let p0 = (lum * c0).max(0.0);
+        let p1 = (lum * c1).max(0.0);
+        let p2 = (lum * c2).max(0.0);
+        let disp = if resolved_q != q {
+            compress_highlights(lum, [p0, p1, p2])
+        } else {
+            let inv_m = 1.0 / p0.max(p1).max(p2).max(1.0);
+            [(p0 * inv_m).clamp(0.0, 1.0), (p1 * inv_m).clamp(0.0, 1.0), (p2 * inv_m).clamp(0.0, 1.0)]
+        };
+        if use_oklab { apply_oklab_saturation(disp, sat) } else { disp }
+    };
+
     let mut rgb = vec![0u8; npix * 3];
     let mut rgb16: Vec<u8> = if bit_depth == 16 { vec![0u8; npix * 6] } else { Vec::new() };
     if bit_depth == 16 {
@@ -2079,38 +2124,7 @@ pub fn render_multiband_rgb(
                         out16_row[o16..o16 + 6].fill(0);
                         continue;
                     }
-                    let xv = (lw.data[idx] - black_offset).max(0.0);
-                    let mut lum = if xv > 0.0 { (xv * q_over_s).asinh() * inv_q } else { 0.0 };
-                    if let Some(knee) = rolloff
-                        && lum > knee
-                    {
-                        let span = (1.0 - knee).max(1e-6);
-                        lum = knee + span * ((lum - knee) / span).tanh();
-                    }
-                    lum = lum.clamp(0.0, 1.0);
-                    if let Some(ig) = inv_gamma {
-                        lum = lum.powf(ig);
-                    }
-                    let mut wt = 1.0;
-                    if let Some(sh) = shad {
-                        let t = (lum / sh).clamp(0.0, 1.0);
-                        wt *= t * t;
-                    }
-                    if let Some(dt) = desat {
-                        let cd = ((lum - dt) / (1.0 - dt).max(1e-6)).clamp(0.0, 1.0).powf(1.3);
-                        wt *= 1.0 - 0.9 * cd;
-                    }
-                    let c0 = 1.0 + (chroma[0][idx] - 1.0) * wt;
-                    let c1 = 1.0 + (chroma[1][idx] - 1.0) * wt;
-                    let c2 = 1.0 + (chroma[2][idx] - 1.0) * wt;
-                    let p0 = (lum * c0).max(0.0);
-                    let p1 = (lum * c1).max(0.0);
-                    let p2 = (lum * c2).max(0.0);
-                    let inv_m = 1.0 / p0.max(p1).max(p2).max(1.0);
-                    let mut disp = [(p0 * inv_m).clamp(0.0, 1.0), (p1 * inv_m).clamp(0.0, 1.0), (p2 * inv_m).clamp(0.0, 1.0)];
-                    if use_oklab {
-                        disp = apply_oklab_saturation(disp, sat);
-                    }
+                    let disp = display_pixel(idx);
                     out_row[o] = (disp[0] * 255.0).round() as u8;
                     out_row[o + 1] = (disp[1] * 255.0).round() as u8;
                     out_row[o + 2] = (disp[2] * 255.0).round() as u8;
@@ -2135,39 +2149,7 @@ pub fn render_multiband_rgb(
                     out_row[o + 2] = 0;
                     continue;
                 }
-                let xv = (lw.data[idx] - black_offset).max(0.0);
-                let mut lum = if xv > 0.0 { (xv * q_over_s).asinh() * inv_q } else { 0.0 };
-                if let Some(knee) = rolloff
-                    && lum > knee
-                {
-                    let span = (1.0 - knee).max(1e-6);
-                    lum = knee + span * ((lum - knee) / span).tanh();
-                }
-                lum = lum.clamp(0.0, 1.0);
-                if let Some(ig) = inv_gamma {
-                    lum = lum.powf(ig);
-                }
-
-                let mut wt = 1.0;
-                if let Some(sh) = shad {
-                    let t = (lum / sh).clamp(0.0, 1.0);
-                    wt *= t * t;
-                }
-                if let Some(dt) = desat {
-                    let cd = ((lum - dt) / (1.0 - dt).max(1e-6)).clamp(0.0, 1.0).powf(1.3);
-                    wt *= 1.0 - 0.9 * cd;
-                }
-                let c0 = 1.0 + (chroma[0][idx] - 1.0) * wt;
-                let c1 = 1.0 + (chroma[1][idx] - 1.0) * wt;
-                let c2 = 1.0 + (chroma[2][idx] - 1.0) * wt;
-                let p0 = (lum * c0).max(0.0);
-                let p1 = (lum * c1).max(0.0);
-                let p2 = (lum * c2).max(0.0);
-                let inv_m = 1.0 / p0.max(p1).max(p2).max(1.0);
-                let mut disp = [(p0 * inv_m).clamp(0.0, 1.0), (p1 * inv_m).clamp(0.0, 1.0), (p2 * inv_m).clamp(0.0, 1.0)];
-                if use_oklab {
-                    disp = apply_oklab_saturation(disp, sat);
-                }
+                let disp = display_pixel(idx);
                 out_row[o] = (disp[0] * 255.0).round() as u8;
                 out_row[o + 1] = (disp[1] * 255.0).round() as u8;
                 out_row[o + 2] = (disp[2] * 255.0).round() as u8;
@@ -2190,8 +2172,10 @@ pub fn render_multiband_rgb(
         white_balance_applied: wb_applied,
         psf_match_applied,
         tamed_halo_count,
+        resolved_q,
+        auto_dynamic_range_applied: resolved_q != q,
         resolved_stretch,
-        auto_stretch_applied,
+        auto_stretch_applied: auto.is_some(),
         luma_percentiles,
         black_fraction,
         zero_fraction,
@@ -2202,9 +2186,27 @@ pub fn render_multiband_rgb(
     Ok((png, diag))
 }
 
+/// Keep highlight detail as one color approaches the display ceiling.
+/// Scaling all three channels by the peak creates a constant-color plateau
+/// for every brighter pixel of the same hue. Instead approach neutral white
+/// along the original hue direction, with a smooth knee at 60% of headroom.
+fn compress_highlights(lum: f64, rgb: [f64; 3]) -> [f64; 3] {
+    let chroma = rgb[0].max(rgb[1]).max(rgb[2]) - lum;
+    let room = 1.0 - lum;
+    if chroma <= 0.6 * room {
+        return rgb;
+    }
+    if room <= 0.0 {
+        return [1.0; 3];
+    }
+    let t = (chroma / room - 0.6) / 0.4;
+    let scale = room * (0.6 + 0.4 * t.tanh()) / chroma;
+    rgb.map(|v| (lum + (v - lum) * scale).clamp(0.0, 1.0))
+}
+
 /// Calibrate a scale-invariant Lupton asinh `stretch` from sky noise and signal percentiles
 /// so any object/zero-point renders cleanly without manual trial-and-error.
-fn compute_auto_stretch(lw: &[f64], valid: &[bool], black_offset: f64, neg_sky_lift: f64, sig_l: f64, q: f64, fallback: f64) -> (f64, bool) {
+fn compute_auto_stretch(lw: &[f64], valid: &[bool], black_offset: f64, neg_sky_lift: f64, sig_l: f64, q: f64, adaptive: bool) -> Option<(f64, f64)> {
     let thresh = (4.0 * sig_l).max(0.0) + neg_sky_lift;
     let mut sig_pos = Vec::new();
     let mut all_pos = Vec::new();
@@ -2220,32 +2222,59 @@ fn compute_auto_stretch(lw: &[f64], valid: &[bool], black_offset: f64, neg_sky_l
             }
         }
     }
+    let enough_signal = sig_pos.len() >= 64;
     let sample = if sig_pos.len() >= 16 {
         &mut sig_pos
     } else if !all_pos.is_empty() {
         &mut all_pos
     } else {
-        return (fallback, false);
+        return None;
     };
+    // Exclude an isolated hot pixel from the adaptive highlights. The
+    // ordinary stretch below keeps its original percentiles and fallback.
+    let adjust = adaptive && enough_signal && q < 24.0;
     let p_mid = select_percentile(sample, 75.0);
     let p_hi = select_percentile(sample, 99.5);
     if !(p_hi > 0.0 && p_hi.is_finite()) {
-        return (fallback, false);
+        return None;
     }
     let s_hi = p_hi * q / (0.88 * q).sinh().max(1e-12);
     let s_mid = if p_mid > 0.0 { p_mid * q / (0.30 * q).sinh().max(1e-12) } else { s_hi };
-    let mut s = (s_mid * s_hi).sqrt();
-    if sig_l > 0.0 && sig_l.is_finite() {
+    let sky_floor = if sig_l > 0.0 && sig_l.is_finite() {
         // Continuously ramp the sky-noise floor from 14*sig_l (at lift=0) to 48*sig_l (at lift>=1.8*sig_l)
         // so tiny negative black_sigma values never trigger a jump while galaxy sky stays dark charcoal.
         let lift_sigma = (neg_sky_lift / sig_l).max(0.0);
         let ramp = (lift_sigma / 1.8).clamp(0.0, 1.0);
-        let sky_floor = ((14.0 + 34.0 * ramp) * sig_l).max(neg_sky_lift / 0.045);
-        if s < sky_floor {
-            s = sky_floor;
+        ((14.0 + 34.0 * ramp) * sig_l).max(neg_sky_lift / 0.045)
+    } else {
+        0.0
+    };
+    if adjust {
+        // Find the least additional compression that maps typical signal
+        // to 0.30 and bright structure to <= 0.88. Both inverse stretches
+        // are monotone in Q, and the highlight/midtone ratio decreases.
+        let idx = (((sample.len() - 1) as f64 * 0.999).floor() as usize).min(sample.len() - 2);
+        let bright = *sample.select_nth_unstable_by(idx, f64::total_cmp).1;
+        let mid = |q: f64| (p_mid * q / (0.30 * q).sinh()).max(sky_floor);
+        let high = |q: f64| bright * q / (0.88 * q).sinh();
+        if high(q) > mid(q) {
+            let (mut lo, mut hi) = (q, 24.0);
+            for _ in 0..32 {
+                let trial = (lo + hi) * 0.5;
+                if high(trial) > mid(trial) {
+                    lo = trial;
+                } else {
+                    hi = trial;
+                }
+            }
+            let stretch = mid(hi).max(high(hi));
+            if stretch > 0.0 && stretch.is_finite() {
+                return Some((hi, stretch));
+            }
         }
     }
-    if s > 0.0 && s.is_finite() { (s, true) } else { (fallback, false) }
+    let s = (s_mid * s_hi).sqrt().max(sky_floor);
+    (s > 0.0 && s.is_finite()).then_some((q, s))
 }
 
 /// Fast 256-bin histogram summary of rendered sRGB perceptual luminance (`[p50, p90, p99, p99.9]`,
@@ -2443,6 +2472,41 @@ fn xml_escape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn highlight_compression_keeps_color_gradients_through_the_bright_core() {
+        assert_eq!(compress_highlights(0.2, [0.3, 0.2, 0.1]), [0.3, 0.2, 0.1]);
+        assert_eq!(compress_highlights(1.0, [1.4, 1.0, 0.6]), [1.; 3]);
+        let mut prev = 0.0;
+        for i in 1..=100 {
+            let l = i as f64 / 100.0;
+            let [r, g, b] = compress_highlights(l, [1.6*l, l, 0.4*l]);
+            assert!(r <= 1.0 && r >= g && g >= b && b > prev);
+            assert!((r + b - 2.0*g).abs() < 1e-12);
+            prev = b;
+        }
+    }
+
+    #[test]
+    fn adaptive_stretch_protects_faint_structure_and_resists_isolated_outliers() {
+        let fit = |v: &[f64], sigma, adaptive| {
+            compute_auto_stretch(v, &vec![true; v.len()], 0.0, 0.0, sigma, 4.5, adaptive)
+        };
+        assert_eq!(fit(&[0.0; 100], 0., true), None);
+        let mut pixels = vec![10.; 10_000];
+        pixels[0] = 1e10;
+        assert_eq!(fit(&pixels, 0.1, true), fit(&pixels, 0.1, false));
+        pixels[..100].fill(1e5);
+        let (base_q, base_s) = fit(&pixels, 0.1, false).unwrap();
+        let (q, s) = fit(&pixels, 0.1, true).unwrap();
+        assert!(q > base_q && q <= 24.0 && s < base_s);
+        assert!(((1e5 * q / s).asinh() / q - 0.88).abs() < 1e-7);
+        assert!(s >= 1.4);
+        for p in &mut pixels { *p *= 1e-8; }
+        let (scaled_q, scaled_s) = fit(&pixels, 1e-9, true).unwrap();
+        assert_eq!(scaled_q, q);
+        assert!((scaled_s / s - 1e-8).abs() < 1e-16);
+    }
 
     #[test]
     fn percentile_matches_numpy_linear() {

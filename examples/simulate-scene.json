@@ -18,6 +18,6 @@
     {"bandpass": "LSST_i", "exposure_s": 900, "sky_sb_mag_arcsec2": 20.4}
   ],
   "render": {"kind": "artificial", "boundary": "fill"},
-  "outputs": {"directory": "./output", "retain": [], "rgb": {"filename": "scene.png"}},
+  "outputs": {"directory": "./output", "retain": [], "rgb": {"filename": "scene.png", "auto_dynamic_range": true}},
   "execution": {"seed": 42}
 }

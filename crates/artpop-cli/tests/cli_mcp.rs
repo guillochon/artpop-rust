@@ -630,6 +630,7 @@ fn init_skills_show_rgb_from_artifacts_and_clean_cli() {
             &format!("LSST_i={i_id}"),
             "--preset",
             "galaxy",
+            "--auto-dynamic-range",
         ])
         .output()
         .unwrap();
@@ -638,6 +639,7 @@ fn init_skills_show_rgb_from_artifacts_and_clean_cli() {
     assert_eq!(&std::fs::read(&rgb_png).unwrap()[1..4], b"PNG");
     let rgb_val: Value = serde_json::from_slice(&rgb_out.stdout).unwrap();
     assert_eq!(rgb_val["diagnostics"]["white_balance_applied"], false);
+    assert_eq!(rgb_val["q"], rgb_val["diagnostics"]["resolved_q"]);
     assert_eq!(rgb_val["diagnostics"]["effective_scales"], json!([1.0, 1.0, 1.0]));
     assert!(rgb_val["warnings"].as_array().unwrap().is_empty(), "matching calibrated artifacts must not warn: {rgb_val}");
 

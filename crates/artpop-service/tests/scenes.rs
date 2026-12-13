@@ -156,6 +156,9 @@ fn offline_scene_example_writes_reproducible_rgb_without_retaining_artifacts() {
     assert!(validated["result"]["notes"].as_array().unwrap().is_empty());
     assert!(!e.dir.join("out").exists());
     let a = e.ok("simulate.scene", req.clone());
+    let diagnostics = &a["result"]["stages"]["rgb"]["diagnostics"];
+    assert_eq!(diagnostics["auto_dynamic_range_applied"], true);
+    assert!(diagnostics["resolved_q"].as_f64().unwrap() > 4.5);
     let bytes = std::fs::read(e.path("out/scene.png")).unwrap();
     assert!(bytes.starts_with(b"\x89PNG"));
     assert!(a["artifacts"].as_array().unwrap().is_empty());
@@ -189,4 +192,33 @@ fn psf_edge_warning_depends_on_point_signal_and_background_noise() {
             );
         }
     }
+}
+
+#[test]
+fn adaptive_rgb_honors_explicit_settings_and_agrees_across_operations() {
+    let e = Env::new("adaptive-rgb");
+    let mut req = artpop_service::ops::system::example("simulate.scene");
+    req["outputs"] = json!({"retain":["observations"],"rgb":{"auto_dynamic_range":true}});
+    let run = e.ok("simulate.scene", req);
+    let stages = &run["result"]["stages"];
+    let bands: Vec<_> = stages["observations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|o| json!({"image":{"artifact_id":o["observation_artifact_id"]},"bandpass":o["bandpass"]}))
+        .collect();
+    let mut rgb = json!({"bands":bands,"preset":"galaxy","auto_dynamic_range":true});
+    let tuned = e.ok("image.rgb", rgb.clone());
+    for name in ["resolved_q", "resolved_stretch", "auto_dynamic_range_applied", "effective_scales"] {
+        assert_eq!(tuned["result"]["diagnostics"][name], stages["rgb"]["diagnostics"][name], "{name}");
+    }
+    rgb["q"] = json!(6.5);
+    let manual = e.ok("image.rgb", rgb.clone());
+    assert_eq!(manual["result"]["diagnostics"]["resolved_q"], 6.5);
+    assert_eq!(manual["result"]["diagnostics"]["auto_dynamic_range_applied"], false);
+    rgb.as_object_mut().unwrap().remove("q");
+    rgb["stretch"] = json!(4.0);
+    let manual = e.ok("image.rgb", rgb);
+    assert_eq!(manual["result"]["diagnostics"]["resolved_stretch"], 4.);
+    assert_eq!(manual["result"]["diagnostics"]["auto_dynamic_range_applied"], false);
 }

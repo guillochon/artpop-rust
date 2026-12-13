@@ -325,6 +325,14 @@ x,y,r_eff_arcsec,n,q,theta_deg,g,i
 - `execution.max_stars` bounds input rows, including smooth objects. Use CSV beyond the inline limit. `outputs.retain: []` avoids storing intermediate artifacts. Scene outputs can retain the source, PSFs and observations. Population CSV export is specific to `simulate.run`.
 - For mixed populations, combine source IDs with `source.compose`. Match geometry and magnitude system. Common bands are retained under the first input's names, including recognized aliases such as `F062` and `Roman_F062`.
 
+For more than 100 smooth profiles per band, `simulate.scene` reports `num_smooth_components` and `smooth_flux_in_frame` in place of a large per-object array. Retain observations and inspect their metadata for individual values.
+
+### Displaying bright and faint structure together
+
+Set `auto_dynamic_range: true` in `image.rgb` or `outputs.rgb`, or use `artpop-rust rgb --auto-dynamic-range`. The renderer uses the measured sky noise and the 75th and upper 99.9th percentiles of significant pixels to jointly fit asinh Q and stretch. It excludes the single brightest pixel from the upper estimate and needs at least 64 significant pixels to adjust Q. When it increases Q, it also compresses color smoothly toward white near the display ceiling. This avoids a region of flat color around a bright center. The adjustment leaves calibrated flux, white balance and FITS planes unchanged.
+
+Generated briefs and the catalog example opt in. Other requests keep the previous defaults. Explicit `q`, `stretch` or `auto_stretch: false` disable the adjustment. Inspect `diagnostics.resolved_q`, `resolved_stretch`, `auto_dynamic_range_applied` and `display_sky_rms_dn`. For quantitative comparisons, keep display settings fixed across frames.
+
 ### Choosing a PSF
 
 For ground-based seeing, try `{"kind":"moffat","fwhm":{"value":0.7,"unit":"arcsec"},"mode":"oversample","factor":5}`. Center sampling remains the default for Gaussian and Moffat profiles. If you see `PSF_UNDERSAMPLED` below 2.5 pixels FWHM, use `oversample` or `integrate`.

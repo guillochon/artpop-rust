@@ -171,6 +171,10 @@ pub struct SimulateRgbSpec {
     /// Optional explicit `auto_stretch` override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_stretch: Option<bool>,
+    /// Fit asinh Q and stretch together to preserve bright and faint structure.
+    /// Explicit q, stretch or auto_stretch=false take precedence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_dynamic_range: Option<bool>,
     /// Optional per-band multiplicative flux scales (matching `bands` or `observations` order).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scales: Option<Vec<f64>>,
@@ -542,6 +546,7 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
                 hue_range: rgb.hue_range,
                 auto_sky: rgb.auto_sky,
                 auto_stretch: rgb.auto_stretch,
+                auto_dynamic_range: rgb.auto_dynamic_range,
                 black_sigma: rgb.black_sigma,
                 psf_match_chroma: rgb.psf_match_chroma,
                 white_balance: rgb.white_balance.as_ref(),
@@ -1324,7 +1329,7 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
             let pmeta = json!({
                 "bands": band_names,
                 "preset": rgb_spec.preset,
-                "q": q,
+                "q": diag.resolved_q,
                 "stretch": diag.resolved_stretch,
                 "minimum": rgb_spec.minimum,
                 "origin": rgb_spec.origin,

@@ -370,7 +370,7 @@ fn roman_observatory_hints() -> Value {
         "psf": {
             "kind": "diffraction", "diameter_m": 2.4, "wavelength_nm": wavelength_nm,
             "obscuration": 0.32, "strut_angles_deg": [19, 78, 139, 223, 282, 342],
-            "width": 71, "height": 71
+            "width": 101, "height": 101
         }
     });
     json!({
@@ -459,6 +459,7 @@ pub fn render_brief(opts: &GenerateOptions) -> (String, Value) {
         "rgb": {
             "filename": output_filename_for_snippet,
             "preset": preset,
+            "auto_dynamic_range": true,
             "max_size": 1200
         }
     });

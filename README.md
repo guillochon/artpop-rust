@@ -125,7 +125,7 @@ artpop-rust simulate run --input sim.json --format text
 - **Render RGB from existing FITS files or cached artifacts:**
   ```bash
   artpop-rust rgb out.png F062=a.fits F106=b.fits F184=c.fits --preset cluster --max-size 1400
-  artpop-rust rgb out.png LSST_g=sha256:... LSST_r=sha256:... LSST_i=sha256:... --preset galaxy
+  artpop-rust rgb out.png LSST_g=sha256:... LSST_r=sha256:... LSST_i=sha256:... --preset galaxy --auto-dynamic-range
   ```
 - **Clear cached artifacts** (leaves `./output/` images and `~/.artpop-rust/data` MIST grids alone):
   ```bash
@@ -142,7 +142,9 @@ artpop-rust example simulate.scene > scene.json
 artpop-rust simulate scene --input scene.json --format text
 ```
 
-Open `./output/scene.png`. Edit the [five catalog rows](examples/simulate-scene.json) to change colors, positions or shapes. For larger scenes, replace `rows` with a numeric CSV. To mix observed photometry with simulated stars, build a reusable `source.catalog`, combine it with `source.build` outputs via `source.compose`, and give the resulting ID to `simulate.scene`.
+![Offline catalog example showing a warm central bulge and inclined disk with a smaller companion and two foreground stars](docs/images/catalog_scene.png)
+
+Open `./output/scene.png`. The example turns on `outputs.rgb.auto_dynamic_range` to keep detail in the bright core and show the faint outskirts. This only changes the display. Edit the [five catalog rows](examples/simulate-scene.json) to change colors, positions or shapes. For larger scenes, replace `rows` with a numeric CSV. To mix observed photometry with simulated stars, build a reusable `source.catalog`, combine it with `source.build` outputs via `source.compose`, and give the resulting ID to `simulate.scene`.
 
 See the [catalog and optics guide](docs/CLI_MCP_CONTRACT.md#catalog-scenes) for column definitions, pixel-integrated diffraction PSFs and batch preflight. The [scene modeling skill](skills/astro-scene-modeling/SKILL.md) includes an optional seeded generator for redshifted background galaxies.
 

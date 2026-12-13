@@ -2523,6 +2523,8 @@ fn rgb_calibration_warnings_across_observations_convolved_fits_and_wb() {
         psf_match_applied: false,
         psf_sigmas_px: None,
         tamed_halo_count: 0,
+        resolved_q: 8.0,
+        auto_dynamic_range_applied: false,
         resolved_stretch: 5.0,
         auto_stretch_applied: false,
         luma_percentiles: [0.0; 4],

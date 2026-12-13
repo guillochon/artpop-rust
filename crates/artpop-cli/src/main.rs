@@ -401,6 +401,9 @@ struct RgbCliArgs {
     /// Disable automatic scale-invariant stretch calibration.
     #[arg(long)]
     no_auto_stretch: bool,
+    /// Fit asinh Q and stretch together for bright cores and faint structure.
+    #[arg(long)]
+    auto_dynamic_range: bool,
     /// Asinh softening parameter Q (overrides preset).
     #[arg(long)]
     q: Option<f64>,
@@ -2082,6 +2085,9 @@ fn run_rgb_cli(g: &Global, a: RgbCliArgs) -> i32 {
     let stretch = a.stretch.unwrap_or(def_stretch);
     if a.stretch.is_some() || a.no_auto_stretch {
         adv.auto_stretch = false;
+    } else if a.auto_dynamic_range && a.q.is_none() {
+        adv.auto_dynamic_range = true;
+        adv.auto_stretch = true;
     }
 
     if let Some(ref hr) = a.hue_range {
@@ -2265,7 +2271,7 @@ fn run_rgb_cli(g: &Global, a: RgbCliArgs) -> i32 {
         "bands": labels,
         "wavelengths_um": wavelengths,
         "preset": preset,
-        "q": q,
+        "q": diag.resolved_q,
         "stretch": diag.resolved_stretch,
         "diagnostics": diag,
         "warnings": warnings_json,
