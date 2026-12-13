@@ -42,6 +42,8 @@ pub struct MistInline {
     pub log_age_yr: f64,
     pub feh: f64,
     pub photometric_systems: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filters: Option<Vec<String>>,
     #[serde(default = "ab")]
     pub magnitude_system: String,
     #[serde(default)]
@@ -73,6 +75,7 @@ pub fn resolve_isochrone_opt(ctx: &Ctx, input: &IsochroneInput, pointer: &str, p
                 log_age_yr: m.log_age_yr,
                 feh: m.feh,
                 photometric_systems: m.photometric_systems.clone(),
+                filters: m.filters.clone(),
                 magnitude_system: m.magnitude_system.clone(),
                 missing_zeropoint: m.missing_zeropoint,
                 data_dir: m.data_dir.clone(),

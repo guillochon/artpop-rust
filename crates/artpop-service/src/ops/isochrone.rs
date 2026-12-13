@@ -277,6 +277,10 @@ pub struct MistRequest {
     pub log_age_yr: f64,
     pub feh: f64,
     pub photometric_systems: Vec<String>,
+    /// Optional subset of filter columns to keep (e.g. `["F090W", "F150W", "F200W"]`);
+    /// when set, only matching filters are retained and converted (avoiding zero-point errors on unused bands).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filters: Option<Vec<String>>,
     /// AB (default), Vega, ST, or native.
     #[serde(default = "ab")]
     pub magnitude_system: String,
@@ -313,6 +317,11 @@ pub fn mist_isochrone(ctx: &Ctx, req: &MistRequest) -> Result<Isochrone> {
     }
     if req.photometric_systems.is_empty() {
         return Err(Error::invalid("/photometric_systems", "Give at least one photometric system."));
+    }
+    if let Some(ref flts) = req.filters
+        && flts.is_empty()
+    {
+        return Err(Error::invalid("/filters", "filters must not be empty when specified."));
     }
     let target = if req.magnitude_system.eq_ignore_ascii_case("native") { None } else { Some(MagSystem::parse(&req.magnitude_system, "/magnitude_system")?) };
     let age_index = mist::age_index(req.log_age_yr)?;
@@ -356,6 +365,8 @@ pub fn mist_isochrone(ctx: &Ctx, req: &MistRequest) -> Result<Isochrone> {
     let mut combined: Option<Isochrone> = None;
     let mut provenance = Vec::new();
     let mut zp_notes = Vec::new();
+    let mut matched_req_filters: Vec<bool> = req.filters.as_ref().map(|v| vec![false; v.len()]).unwrap_or_default();
+    let mut all_available_filters: Vec<String> = Vec::new();
     for (si, sys) in req.photometric_systems.iter().enumerate() {
         let p = format!("/photometric_systems/{si}");
         let system = match ver {
@@ -520,9 +531,31 @@ pub fn mist_isochrone(ctx: &Ctx, req: &MistRequest) -> Result<Isochrone> {
             (h0, b, json!({ "afe_low": fi0, "afe_high": fi1 }), serde_json::to_value(ainfo).unwrap())
         };
 
-        let filters: Vec<String> = match ver {
+        let all_sys_filters: Vec<String> = match ver {
             mist::MistVersion::V1_2 => cat.system_filters(&system).unwrap().iter().map(|f| f.name.clone()).collect(),
             mist::MistVersion::V2_5 => mist::filter_columns(&block),
+        };
+        all_available_filters.extend(all_sys_filters.iter().cloned());
+        let filters: Vec<String> = if let Some(ref requested) = req.filters {
+            let mut sel = Vec::new();
+            for f in &all_sys_filters {
+                let mut hit = false;
+                for (ri, want) in requested.iter().enumerate() {
+                    if artpop_core::filters::bands_match(f, want) {
+                        matched_req_filters[ri] = true;
+                        hit = true;
+                    }
+                }
+                if hit {
+                    sel.push(f.clone());
+                }
+            }
+            if sel.is_empty() {
+                continue;
+            }
+            sel
+        } else {
+            all_sys_filters
         };
         let header_native_str = native_label(&header.photometric_system);
         let header_native = MagSystem::parse(&header_native_str, &p).ok();
@@ -560,7 +593,17 @@ pub fn mist_isochrone(ctx: &Ctx, req: &MistRequest) -> Result<Isochrone> {
                         converted_count += 1;
                     }
                     Err(e) => match req.missing_zeropoint {
-                        MissingZeropoint::Error => return Err(e.at(&p)),
+                        MissingZeropoint::Error => {
+                            return Err(Error::new(
+                                e.code,
+                                format!(
+                                    "{} Pass filters=[...] to convert only the bands you need, missing_zeropoint=\"keep_native\", or magnitude_system=\"native\".",
+                                    e.message
+                                ),
+                            )
+                            .at(&p)
+                            .with_details(e.details));
+                        }
                         MissingZeropoint::KeepNative => {
                             kept_native_count += 1;
                             zp_notes.push(f.clone());
@@ -616,10 +659,17 @@ pub fn mist_isochrone(ctx: &Ctx, req: &MistRequest) -> Result<Isochrone> {
             }
         });
     }
+    if let Some(ref requested) = req.filters {
+        for (ri, want) in requested.iter().enumerate() {
+            if !matched_req_filters[ri] {
+                return Err(Error::unknown_filter(&format!("/filters/{ri}"), want, &all_available_filters));
+            }
+        }
+    }
     if !zp_notes.is_empty() {
         ctx.warn("MISSING_ZEROPOINT", format!("Kept native magnitudes for filters without conversions: {zp_notes:?}."));
     }
-    let mut iso = combined.unwrap();
+    let mut iso = combined.ok_or_else(|| Error::invalid("/filters", "No requested filters matched the selected photometric systems."))?;
     iso.metadata = json!({
         "source": "mist",
         "version": ver.as_str(),

@@ -55,7 +55,7 @@ Use this skill as the **primary end-to-end playbook** whenever a user asks to si
      "magnitude_system": "AB"
    }
    ```
-   *(Short Roman filter names `F062`/`F106`/`F184` resolve transparently to MIST v2.5 `Roman_F062`/`Roman_F106`/`Roman_F184`. Note that `EEP_MISALIGNED` or `EXTRAPOLATED_TAIL` warnings are expected and harmless when interpolating off-grid `[Fe/H]` or `[a/Fe]` values.)*
+   *(Short Roman filter names `F062`/`F106`/`F184` and JWST NIRCam names `F090W`/`F150W`/`F200W` resolve transparently to MIST v2.5 `Roman_F*` / `NIRCAM_F*`. When calling `isochrone.mist` or `population.build` directly on `JWST` or `UBVRIplus` in AB mags, pass `"filters": ["F090W", "F150W", "F200W"]` so unused columns without AB zero points are skipped — `simulate.run` does this automatically. Note that `EEP_MISALIGNED` or `EXTRAPOLATED_TAIL` warnings are expected and harmless when interpolating off-grid `[Fe/H]` or `[a/Fe]` values.)*
 
 ### Observatory Quick-Reference (Plug-and-Play Parameters)
 

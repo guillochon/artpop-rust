@@ -266,6 +266,38 @@ fn mist_v2_5_roman_alpha_enhanced_and_2d_interpolation() {
     let listed = e.ok("data.list", json!({ "photometric_system": "WFIRST" }));
     assert!(listed["result"]["registered"].as_array().unwrap().iter().any(|d| d["dataset_id"] == "mist-v2.5-Roman"));
     assert!(listed["result"]["available_remote"].as_array().unwrap().iter().all(|d| d["photometric_system"] == "Roman" || d["photometric_system"] == "WFIRST"));
+
+    // 9. Optional `filters` selector on `isochrone.mist` skips unrelated columns lacking AB zero points
+    //    (e.g. MIST v2.5 JWST `NIRCAM_F140W`), producing pure `"AB"` output rather than failing or `"mixed"`.
+    let jwst_file = artpop_core::mist::file_name_for(artpop_core::mist::MistVersion::V2_5, -1.5, 0.4, 0.4, "JWST");
+    e.write(
+        &format!("grid/MIST_v2.5_JWST/{jwst_file}"),
+        "# MIST version number  = 2.5\n\
+         # MESA revision number =    11701\n\
+         # photometric system   = JWST NIRCAM (Vega)\n\
+         # ----\n\
+         #  Yinit        Zinit   [Fe/H]   [a/Fe]  v/vcrit\n\
+         # 0.2582  7.07035E-03    -1.50     0.40     0.40\n\
+         # ----\n\
+         # number of isochrones = 1\n\
+         # extinction:   Av, Rv =  0.000 0.000\n\
+         # ----\n\
+         # number of EEPs, cols = 3 15\n\
+         # 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15\n\
+         # EEP log10_isochrone_age_yr initial_mass star_mass log_Teff log_R log_g log_L [Fe/H]_init [Fe/H] NIRCAM_F090W NIRCAM_F140W NIRCAM_F150W NIRCAM_F200W phase\n\
+         200 10.0 0.5 0.5 3.7 0.0 4.5 0.0 -1.5 -1.5 5.0 4.5 4.2 4.0 0\n\
+         201 10.0 0.8 0.8 3.7 0.0 4.5 0.0 -1.5 -1.5 4.0 3.5 3.2 3.0 0\n\
+         202 10.0 1.0 1.0 3.7 0.0 4.5 0.0 -1.5 -1.5 3.0 2.5 2.2 2.0 0\n",
+    );
+    e.ok("data.import", json!({ "path": e.path("grid/MIST_v2.5_JWST") }));
+    let jwst_all_err = e.err("isochrone.mist", json!({ "log_age_yr": 10.0, "feh": -1.5, "alpha_enhancement": 0.4, "photometric_systems": ["JWST"], "magnitude_system": "AB" }));
+    assert_eq!(jwst_all_err["code"], "MISSING_ZEROPOINT");
+    assert!(jwst_all_err["message"].as_str().unwrap().contains("filters=[...]"));
+    let jwst_sel = e.ok("isochrone.mist", json!({ "log_age_yr": 10.0, "feh": -1.5, "alpha_enhancement": 0.4, "photometric_systems": ["JWST"], "filters": ["F090W", "F150W", "F200W"], "magnitude_system": "AB" }));
+    assert_eq!(jwst_sel["result"]["magnitude_system"], "AB");
+    assert_eq!(jwst_sel["result"]["filters"], json!(["NIRCAM_F090W", "NIRCAM_F150W", "NIRCAM_F200W"]));
+    let jwst_unknown = e.err("isochrone.mist", json!({ "log_age_yr": 10.0, "feh": -1.5, "alpha_enhancement": 0.4, "photometric_systems": ["JWST"], "filters": ["F999W"], "magnitude_system": "AB" }));
+    assert_eq!(jwst_unknown["code"], "UNKNOWN_FILTER");
 }
 
 #[test]
