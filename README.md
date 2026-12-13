@@ -135,14 +135,16 @@ artpop-rust simulate run --input sim.json --format text
 
 ### 4. Build multi-component scenes
 
-Combine separate components (like a golden bulge, a blue spiral disk, a companion galaxy, and foreground stars) using the lower-level pipeline commands:
+Try a noisy three-band image of a disk, bulge, companion and two stars. This example uses observed magnitudes, so it works offline without MIST data.
 
 ```bash
-artpop-rust example source.build
-artpop-rust example source.compose
-artpop-rust example observe.artificial
-artpop-rust example image.rgb
+artpop-rust example simulate.scene > scene.json
+artpop-rust simulate scene --input scene.json --format text
 ```
+
+Open `./output/scene.png`. Edit the [five catalog rows](examples/simulate-scene.json) to change colors, positions or shapes. For larger scenes, replace `rows` with a numeric CSV. To mix observed photometry with simulated stars, build a reusable `source.catalog`, combine it with `source.build` outputs via `source.compose`, and give the resulting ID to `simulate.scene`.
+
+See the [catalog and optics guide](docs/CLI_MCP_CONTRACT.md#catalog-scenes) for column definitions, pixel-integrated diffraction PSFs and batch preflight. The [scene modeling skill](skills/astro-scene-modeling/SKILL.md) includes an optional seeded generator for redshifted background galaxies.
 
 ---
 
@@ -151,7 +153,7 @@ artpop-rust example image.rgb
 - **Stellar populations & spatial models:** Sample discrete stars and smooth unresolved light with `sersic`, `king`, `plummer`, logarithmic `spiral` (adjustable arms, pitch angle, clumpiness, and inclination), `uniform`, custom `grid` maps, and explicit star lists (`inline_stars`).
 - **Telescopes & filters:** Built-in setups for **Rubin/LSST**, **Roman WFI** (including NASA GSFC PSFs and effective-area curves), **Hubble ACS/WFC & WFC3**, **JWST NIRCam**, and **Subaru HSC**, plus all MIST v1.2 (12) and v2.5 (25) photometric systems and custom filter imports (`filters.import`).
 - **RGB image rendering:** Turn multi-band images into clean color composites with `image.rgb` or `artpop-rust rgb`, including automatic sky subtraction, auto-stretch, white balancing, HDR compression for bright cores and faint halos, and built-in presets (`cluster`, `galaxy`, `wide_mosaic`, `lupton`).
-- **CLI, batch, and MCP:** All 69 operations work the same way via the CLI (`artpop-rust <domain> <action>`), streaming JSONL batch mode (`artpop-rust --ephemeral batch --input -`), and the MCP server (`artpop-rust mcp serve`).
+- **CLI, batch, and MCP:** All 71 operations work the same way via the CLI (`artpop-rust <domain> <action>`), streaming JSONL batch mode (`artpop-rust --ephemeral batch --input -`), and the MCP server (`artpop-rust mcp serve`).
 
 ---
 

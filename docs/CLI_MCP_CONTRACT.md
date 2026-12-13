@@ -140,6 +140,7 @@ Each row is required through CLI and MCP. This catalog contains 68 operations; 4
 | `population.phases` | ID or EEP array, phase/list/label mode | Available phases, selection-mask artifact, counts or paged labels |
 | `population.surface-density` | Surface brightness, mean absolute magnitude, distance, pixel scale | Expected stars per square arcsec and per pixel |
 | `source.build` | Catalog+positions or population+spatial model; alternatively uniform-SB+isochrone; geometry, labels, seed | Source artifact, retained IDs, smooth components, outside diagnostics; covers all seven exported source constructors |
+| `source.catalog` | Geometry and observed photometry in inline rows or numeric CSV | Reusable source of points and smooth Sérsic components, counts and provenance |
 | `source.compose` | Source IDs, geometry/band checks, `retain_smooth` default true | Scene artifact with preserved component hierarchy; explicit discrete-only mode |
 | `source.inspect` | Source ID | Geometry, counts, labels, smooth components, population references, provenance |
 | `source.query` | Source ID, coordinate/magnitude/label columns, selection, page | Paged catalog or mask artifact; supports upstream label selection |
@@ -152,7 +153,7 @@ Each row is required through CLI and MCP. This catalog contains 68 operations; 4
 | `spatial.evaluate` | Built-in/model AST and x/y arrays or grid geometry | Model values; covers Constant2D, Plummer2D, Sérsic and ring |
 | `spatial.grid-build` | Model or supplied weights, grid geometry, sampler kind, memory budget | Validated reusable weighted-grid/CDF/alias artifact and normalization |
 | `spatial.sample` | Grid or Sérsic/Plummer/uniform request, count, physical geometry, offsets, outside policy, seed | Position artifact, generated/retained counts and mask; optional count histogram |
-| `psf.build` | Gaussian/Moffat, FWHM+units, pixel scale, odd shape, discretization mode/factor/tolerance | Normalized PSF artifact and diagnostics |
+| `psf.build` | Gaussian/Moffat with FWHM and sampling, or diffraction with aperture and wavelength/filter | Normalized PSF artifact, scale and sampling diagnostics |
 | `psf.import` | Image artifact/FITS plane, origin, normalization policy | Validated empirical PSF artifact |
 | `imager.inspect` | Tagged instrument spec or stored observation | Filter set, aperture area, calibration mode, units and validation |
 | `imager.convert` | Instrument, mode `mag_counts`/`sky_counts`/`calibration`/`ab_fnu`, values, band, exposure, pixel scale/zpt | Converted values, constants, units |
@@ -177,6 +178,7 @@ Each row is required through CLI and MCP. This catalog contains 68 operations; 4
 | `artifact.import` | Portable bundle/CSV/FITS plus kind/schema mapping | Validated artifact; no arbitrary pickle execution |
 | `artifact.export` | ID, format/member/plane, destination, overwrite false by default | File references, hashes and bytes; FITS image selection covers upstream `image_type` |
 | `artifact.clone` | ID, optional new label/export destination | Immutable alias or physical export; scientific content remains identical |
+| `simulate.scene` | Source ID or inline catalog, observations, optional PSFs, instrument and outputs | Multi-band observations, diagnostics, optional RGB PNG and FITS exports |
 | `simulate.run` | Self-contained simulation spec or typed dependency plan | Population/source/PSF/observation refs, manifest, metrics and requested exports |
 | `job.submit` | Producing operation ID+request, idempotency key, worker endpoint for CLI | Durable accepted job ID; requires long-lived service |
 | `job.status` | Job ID | State, stage, progress, estimates, artifact refs/error |
@@ -289,7 +291,68 @@ artpop-rust population query --id POPULATION_ID --columns initial_mass,LSST_i --
 
 Flags and a full JSON request cannot ambiguously override each other: input files define the operation request; only documented execution/output flags may override them, and the resolved result records those overrides. Requests can be read from stdin with `--input -`. Batch inputs use a separate explicitly selected JSONL mode with one envelope per request and a defined fail-fast/continue policy.
 
+### Catalog scenes
+
+`artpop-rust example simulate.scene` gives a complete, offline request. Use `simulate.run` for a single synthesized population. Both operations share the observation, noise, PSF and RGB pipeline. In `simulate.scene`, supply `source` as a source artifact ID or an inline `source.catalog` request without the outer `schema_version`. These are two equivalent ways to specify a scene.
+
+```json
+{
+  "geometry": {"width": 256, "height": 256, "pixel_scale_arcsec": 0.2},
+  "rows": [
+    {"x": 50, "y": 45, "mags": {"LSST_g": 19.3, "LSST_i": 18.8}},
+    {"x": 121.4, "y": 102, "r_eff_arcsec": 1.2, "n": 2, "q": 0.6, "theta_deg": 28,
+     "mags": {"LSST_g": 22, "LSST_i": 20.5}}
+  ]
+}
+```
+
+```json
+{
+  "geometry": {"width": 256, "height": 256, "pixel_scale_arcsec": 0.2},
+  "csv": {"path": "field.csv", "magnitude_columns": {"LSST_g": "g", "LSST_i": "i"}}
+}
+```
+
+```csv
+x,y,r_eff_arcsec,n,q,theta_deg,g,i
+50,45,0,1,1,0,19.3,18.8
+121.4,102,1.2,2,0.6,28,22,20.5
+```
+
+- Use absolute pixel positions in the frame's coordinate convention. Every row needs total apparent magnitudes for the same bands. The default `magnitude_system` is AB. Include any redshift, attenuation or distance effects in those magnitudes. A numeric table may include extra columns such as redshift for your records.
+- Omit `r_eff_arcsec` or set it to zero for points. A positive value is the semi-major half-light radius. Optional `n` defaults to 1, `q` (minor/major) to 1 and `theta_deg` (counterclockwise from +x) to 0. Repeat a center for components with different colors. Models are normalized over the full plane. Pixel integration near the core keeps compact profiles from becoming single-pixel peaks with incorrect flux.
+- `outside` defaults to `retain_marked`. Off-frame points contribute no flux. Off-frame profiles can still light the frame. Use `drop` to remove whole catalog rows or `error` to reject outside centers. Use a padded field then crop if off-frame stars should contribute through the PSF.
+- `execution.max_stars` bounds input rows, including smooth objects. Use CSV beyond the inline limit. `outputs.retain: []` avoids storing intermediate artifacts. Scene outputs can retain the source, PSFs and observations. Population CSV export is specific to `simulate.run`.
+- For mixed populations, combine source IDs with `source.compose`. Match geometry and magnitude system. Common bands are retained under the first input's names, including recognized aliases such as `F062` and `Roman_F062`.
+
+### Choosing a PSF
+
+For ground-based seeing, try `{"kind":"moffat","fwhm":{"value":0.7,"unit":"arcsec"},"mode":"oversample","factor":5}`. Center sampling remains the default for Gaussian and Moffat profiles. If you see `PSF_UNDERSAMPLED` below 2.5 pixels FWHM, use `oversample` or `integrate`.
+
+For an idealized telescope, use an inline PSF like this one. Supply a separate PSF on each observation when wavelength changes. Standalone `psf.build` needs `pixel_scale_arcsec` while inline kernels inherit the image scale.
+
+```json
+{"kind":"diffraction","diameter_m":2.4,"wavelength_nm":800,"obscuration":0.3,
+ "strut_angles_deg":[0,90,180,270],"strut_width_fraction":0.01,
+ "jitter_sigma_arcsec":0.01,"width":71,"height":71}
+```
+
+Use either `wavelength_nm` or a bundled `filter` such as `LSST_i` for its effective wavelength. The default is an unobstructed aperture, zero jitter and a 41×41 stamp. Obscuration is a diameter ratio. Each strut extends radially from the center at an angle in degrees counterclockwise from +x and produces a perpendicular pair of spikes. Opposite struts share a spike axis. Width is a fraction of pupil diameter. Legacy `spider_vanes` counts individual decorative rays.
+
+The diffraction model integrates square pixels and optional per-axis Gaussian jitter. It assumes monochromatic light and a circular primary. Use `psf.import` with a measured or instrument-specific kernel for broadband, segmented, aberrated or field-dependent optics. Match detector scale before rendering. Increase the odd stamp dimensions for `PSF_TRUNCATED` (under 95% enclosed) or `PSF_EDGE_VISIBLE` (estimated peak point-source signal on the kernel boundary reaches the background RMS). The latter is a heuristic for noisy images and excludes diffuse light. `boundary: "fill"` avoids frame wraparound but cannot recover cropped PSF wings.
+
 ## 5. CLI behavior
+
+### Preflight and parallel batches
+
+Send one JSON object per line, optionally with an `id` that is echoed in the output envelope.
+
+```json
+{"id":"star-1","operation":"source.catalog","request":{"geometry":{"width":64,"height":64,"pixel_scale_arcsec":0.2},"rows":[{"x":32,"y":32,"mags":{"LSST_r":21}}]}}
+```
+
+Run `artpop-rust batch --validate --input jobs.jsonl` to check every line via `system.validate` without producing artifacts. Preflight can inspect existing inputs and catch invalid bands, catalog rows and known sampling-grid limits. It cannot create dependencies for later lines or guarantee that all runtime costs fit. Run independent jobs with `artpop-rust batch --jobs 8 --input jobs.jsonl`. Results stay in input order. By default the first reported error stops output and returns a nonzero status. In-flight jobs may finish. Add `--continue-on-error` to report every line and still exit nonzero on failure.
+
 
 - Default stdout is one JSON result for an operation. `--format text` opts into a human summary. Progress, tracing, dependency notices, and diagnostic logs go to stderr. No ANSI color in machine output.
 - `--help`/`--version` are intentional text commands. In JSON operation mode, parser/validation failures use a JSON error envelope and a stable exit code.

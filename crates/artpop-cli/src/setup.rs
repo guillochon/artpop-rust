@@ -67,11 +67,18 @@ pub const BUNDLED_SKILLS: &[EmbeddedSkill] = &[
     EmbeddedSkill {
         name: "astro-scene-modeling",
         description: "Construct realistic multi-component astronomical scenes (King clusters, EHB, spiral galaxies, foreground stars).",
-        files: &[EmbeddedFile {
-            rel_path: "SKILL.md",
-            contents: include_str!("../../../skills/astro-scene-modeling/SKILL.md"),
-            executable: false,
-        }],
+        files: &[
+            EmbeddedFile {
+                rel_path: "SKILL.md",
+                contents: include_str!("../../../skills/astro-scene-modeling/SKILL.md"),
+                executable: false,
+            },
+            EmbeddedFile {
+                rel_path: "scripts/field_galaxies.py",
+                contents: include_str!("../../../skills/astro-scene-modeling/scripts/field_galaxies.py"),
+                executable: true,
+            },
+        ],
     },
     EmbeddedSkill {
         name: "astro-rgb-rendering",
@@ -797,6 +804,7 @@ mod tests {
         assert_eq!(res1["mcp"][0]["command"], "/Users/me/.local/bin/artpop-rust");
         assert!(home.join(".agents/skills/simulate-astro-object/SKILL.md").is_file());
         assert!(home.join(".agents/skills/observatory-roman-wfi/scripts/fetch_roman_kit.py").is_file());
+        assert!(home.join(".agents/skills/astro-scene-modeling/scripts/field_galaxies.py").is_file());
         assert!(home.join(".cursor/skills/artpop-operator").exists());
         assert!(home.join(".claude/skills/astro-rgb-rendering").exists());
         assert!(home.join(".codex/skills/astro-scene-modeling").exists());

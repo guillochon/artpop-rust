@@ -181,8 +181,16 @@ pub fn detect_out_of_scope(prompt: &str) -> Option<&'static str> {
 
 fn default_rgb_preset(prompt: &str) -> &'static str {
     let lower = prompt.to_ascii_lowercase();
-    let cluster_words = ["cluster", "globular", "m13", "47 tuc", "omega cen", "persei", "pleiades", "r136"];
-    if cluster_words.iter().any(|w| has_word(&lower, w)) {
+    // A stellar system may sit in a galaxy scene. Prefer the galaxy
+    // preset for groups and fields containing globular-cluster systems.
+    let galaxy_words = ["galaxy cluster", "cluster of galaxies", "galaxy group", "group of galaxies",
+        "galaxy clusters", "galaxies", "abell", "coma cluster", "virgo cluster", "perseus cluster",
+        "fornax cluster", "bullet cluster", "galaxy with", "galaxy and", "globular cluster system", "globular cluster halo"];
+    let stellar_words = ["globular", "open cluster", "star cluster", "stellar cluster", "young cluster",
+        "double cluster", "nuclear cluster", "m13", "47 tuc", "omega cen", "persei", "pleiades", "r136"];
+    if galaxy_words.iter().any(|w| has_word(&lower, w)) {
+        "galaxy"
+    } else if stellar_words.iter().any(|w| has_word(&lower, w)) {
         "cluster"
     } else {
         "galaxy"
@@ -199,7 +207,7 @@ pub fn recommend_skills(prompt: &str) -> Vec<&'static str> {
     let scene_words = [
         "globular", "cluster", "m13", "47 tuc", "omega cen", "double cluster", "persei", "pleiades", "spiral",
         "whirlpool", "m51", "m83", "m101", "edge-on", "disk", "elliptical", "m87", "dwarf", "udg", "ultra-diffuse",
-        "df2", "deep field", "hudf", "markarian", "virgo", "group", "interacting", "starfield", "halo", "bulge",
+        "df2", "deep field", "hudf", "abell", "galaxies", "markarian", "virgo", "group", "interacting", "starfield", "halo", "bulge",
     ];
     if scene_words.iter().any(|w| has_word(&lower, w)) {
         rec.push("astro-scene-modeling");
@@ -355,6 +363,16 @@ fn mist_fetch_cmd(cli_cmd: &str, system: &str) -> String {
 }
 
 fn roman_observatory_hints() -> Value {
+    // WFI02 pivot wavelengths in the bundled reference. The example pupil
+    // approximates six distinct spike axes, not a calibrated optical model.
+    let observation = |band: &str, wavelength_nm: f64, sky: f64| json!({
+        "bandpass": band, "exposure_s": 1200, "sky_sb_mag_arcsec2": sky,
+        "psf": {
+            "kind": "diffraction", "diameter_m": 2.4, "wavelength_nm": wavelength_nm,
+            "obscuration": 0.32, "strut_angles_deg": [19, 78, 139, 223, 282, 342],
+            "width": 71, "height": 71
+        }
+    });
     json!({
         "photometric_system": "Roman",
         "pixel_scale_arcsec": 0.11,
@@ -364,9 +382,9 @@ fn roman_observatory_hints() -> Value {
             "read_noise_electrons": 5.6
         },
         "observations": [
-            { "bandpass": "F062", "exposure_s": 1200, "sky_sb_mag_arcsec2": 22.8, "psf": { "kind": "moffat", "fwhm": { "value": 0.26, "unit": "arcsec" }, "width": 35, "height": 35, "spider_vanes": 6 } },
-            { "bandpass": "F106", "exposure_s": 1200, "sky_sb_mag_arcsec2": 22.5, "psf": { "kind": "moffat", "fwhm": { "value": 0.23, "unit": "arcsec" }, "width": 35, "height": 35, "spider_vanes": 6 } },
-            { "bandpass": "F184", "exposure_s": 1200, "sky_sb_mag_arcsec2": 22.2, "psf": { "kind": "moffat", "fwhm": { "value": 0.19, "unit": "arcsec" }, "width": 35, "height": 35, "spider_vanes": 6 } }
+            observation("F062", 628.03, 22.8),
+            observation("F106", 1063.4, 22.5),
+            observation("F184", 1841.96, 22.2)
         ]
     })
 }
@@ -522,8 +540,14 @@ pub fn render_brief(opts: &GenerateOptions) -> (String, Value) {
             md.push('\n');
         }
         md.push_str("  ```\n");
+        match detected_obs {
+            Some("JWST") => md.push_str("- **JWST** — Prefer a per-filter STPSF or [NIRCam library PSF](https://jwst-docs.stsci.edu/jwst-near-infrared-camera/nircam-performance/nircam-point-spread-functions) via `psf.import` and `psf.transform`. A circular diffraction pupil omits mirror segmentation.\n"),
+            Some("HST_ACS_WFC") => md.push_str("- **HST** — Prefer a position- and filter-matched [ACS empirical PSF](https://www.stsci.edu/hst/instrumentation/acs/data-analysis/psf). Extract one centered 2D kernel, import with `psf.import` and check the sampling with `psf.transform`.\n"),
+            _ => {}
+        }
         if let Some(ref hints) = observatory_hints {
-            md.push_str("- **Roman WFI plug-and-play blocks** *(quick-start default — zero extra PSF downloads; native MIST v2.5 `Roman` filters `F062`/`F106`/`F184`, `0.11\"/px`, coadd PSF FWHMs `0.26\"` / `0.23\"` / `0.19\"`. Use `<workspace>/.agents/skills/observatory-roman-wfi/scripts/fetch_roman_kit.py` [101 MiB NASA GSFC FITS PSFs] only when maximum optical PSF authenticity is requested)*:\n");
+            md.push_str("- **Roman WFI** — For realistic images prefer the NASA GSFC kernels and effective areas from `<workspace>/.agents/skills/observatory-roman-wfi/scripts/fetch_roman_kit.py` (~101 MiB). Use `psf.import` and `psf.transform` at the intended detector scale. The 0.26″ / 0.23″ / 0.19″ coadd widths are specific to the 0.11″/px reference. Recalibrate after resampling.\n");
+            md.push_str("- **Offline alternative** — Use this illustrative 6-strut, 12-spoke diffraction pupil at 0.11″/px. It integrates detector pixels at each pivot wavelength and omits field aberrations, detector diffusion and drizzle.\n");
             md.push_str("  ```json\n");
             let roman_snip = serde_json::to_string_pretty(&json!({
                 "instrument": hints["instrument"],
@@ -653,16 +677,16 @@ pub fn render_brief(opts: &GenerateOptions) -> (String, Value) {
         md.push_str("2. Verify scope (Section 1 below) and choose the observatory, filters, and framing math (Sections 3–4).\n");
         if obs_already_installed {
             md.push_str(&format!(
-                "3. Reuse the already-installed MIST v2.5 `{obs_sys}` grid listed above (no download needed).\n"
+                "3. For population synthesis, reuse the already-installed MIST v2.5 `{obs_sys}` grid listed above (no download needed).\n"
             ));
         } else {
             md.push_str(&format!(
-                "3. Reuse an already-installed MIST grid listed above if it matches, or fetch MIST v2.5 via `{}` (fast per-composition Zstd mirror for hero telescopes; pass `--set 'feh_values=[...]'` for single-scene speed, or allow a ~3–5 min timeout if falling back to upstream `mist.science`).\n",
+                "3. For population synthesis, reuse an already-installed MIST grid listed above if it matches, or fetch MIST v2.5 via `{}` (fast per-composition Zstd mirror for hero telescopes; pass `--set 'feh_values=[...]'` for single-scene speed, or allow a ~3–5 min timeout if falling back to upstream `mist.science`).\n",
                 mist_fetch_cmd(cmd, obs_sys)
             ));
         }
         md.push_str(&format!(
-            "4. Run the simulation (`{cmd} simulate run` for single populations, or `{cmd} batch --jobs 8` + `source compose` + `observe artificial` + `image rgb` for multi-component scenes; inspect nested fields anytime via `{cmd} simulate run --help` or `{cmd} system schema --set operation=simulate.run`).\n"
+            "4. Use `{cmd} simulate run` for a stellar population. For observed magnitudes start with `{cmd} example simulate.scene` (no MIST download). Use `source.catalog` + `source.compose` to combine a field with other sources, then pass that source ID to `simulate.scene`. Preflight independent jobs with `{cmd} batch --validate --input jobs.jsonl` before `{cmd} batch --jobs 8 --input jobs.jsonl`. Check large populations with `system.estimate`.\n"
         ));
         md.push_str("5. Check the returned `diagnostics` **and** visually inspect the PNG with your image viewer tool; refine stretch, framing, or color balance once if needed.\n");
         if wants_fits {
@@ -790,6 +814,16 @@ mod tests {
     }
 
     #[test]
+    fn rgb_preset_distinguishes_stellar_systems_from_galaxy_fields() {
+        for prompt in ["Coma Cluster", "a cluster of galaxies", "Abell 2744", "an elliptical galaxy with a globular cluster halo", "Perseus cluster", "a rich galaxy cluster"] {
+            assert_eq!(default_rgb_preset(prompt), "galaxy", "{prompt}");
+        }
+        for prompt in ["globular cluster", "Double Cluster", "M13", "open cluster in the Milky Way", "a star cluster in a dwarf galaxy"] {
+            assert_eq!(default_rgb_preset(prompt), "cluster", "{prompt}");
+        }
+    }
+
+    #[test]
     fn render_brief_for_uvx_quotes_spaces_and_includes_roman_psf_and_v25_defaults() {
         let opts = GenerateOptions {
             prompt: "an ancient globular cluster observed with the Roman Space Telescope".into(),
@@ -820,7 +854,18 @@ mod tests {
         assert!(!md.contains("persist in `~/.artpop-rust`"), "must not hardcode ~/.artpop-rust in uvx blurb");
         assert!(md.contains("\"export_formats\""), "FITS snippet should appear nested in outputs");
         assert!(md.contains("\"zero_points\""), "Roman brief should include ready-to-use instrumental JSON");
-        assert!(md.contains("\"spider_vanes\""), "Roman brief should include per-band inline PSF JSON");
+        assert!(md.contains("12-spoke") && md.contains("batch --validate"));
+        assert!(!md.contains("\"spider_vanes\""));
+        let mut wavelength = 0.0;
+        for obs in val["observatory_hints"]["observations"].as_array().unwrap() {
+            let psf = &obs["psf"];
+            assert_eq!(psf["kind"], "diffraction");
+            assert_eq!(psf["strut_angles_deg"].as_array().unwrap().len(), 6);
+            let nm = psf["wavelength_nm"].as_f64().unwrap();
+            assert!(nm > wavelength);
+            wavelength = nm;
+            serde_json::from_value::<artpop_service::ops::psf::PsfSpec>(psf.clone()).unwrap();
+        }
         assert!(!md.contains("name: simulate-astro-object"), "YAML frontmatter should be stripped");
         assert!(!md.contains("uvx uvx artpop-rust"), "must never double-prefix uvx");
         assert_eq!(val["is_uvx"], true);
