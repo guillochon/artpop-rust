@@ -336,6 +336,16 @@ Save the original request and the full response with `artpop-rust simulate scene
 
 Keep a copy of the CSV, PSF files, filter curves and any external generator commands and seeds. If the request references an artifact, keep its store or the inputs and commands that built it. The response alone cannot reconstruct those dependencies.
 
+For example, save a fitted kernel so you can compare the measured core and ray directions or use it from a fresh artifact store. Set `PSF_ID` to the returned `psf_artifact_id`.
+
+```bash
+artpop-rust artifact export --set artifact_id="$PSF_ID" --set format=json --set destination=psf.json
+artpop-rust artifact export --set artifact_id="$PSF_ID" --set format=bundle --set destination=psf.bundle
+artpop-rust --artifact-dir ./fresh-store artifact import --set format=bundle --set path=psf.bundle
+```
+
+The JSON manifest records direct input IDs, version, metadata and member checksums. The bundle includes the manifest and the artifact's own data. Check `result.declared_id_matches` after import. Export upstream artifacts separately if you need their contents.
+
 ### Displaying bright and faint structure together
 
 Set `auto_dynamic_range: true` in `image.rgb` or `outputs.rgb`, or use `artpop-rust rgb --auto-dynamic-range`. The renderer uses the measured sky noise and the 75th and upper 99.9th percentiles of significant pixels to jointly fit asinh Q and stretch. It excludes the single brightest pixel from the upper estimate and needs at least 64 significant pixels to adjust Q. When it increases Q, it also compresses color smoothly toward white near the display ceiling. This avoids a region of flat color around a bright center. The adjustment leaves calibrated flux, white balance and FITS planes unchanged.
