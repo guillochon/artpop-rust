@@ -699,13 +699,18 @@ fn init_skills_show_rgb_from_artifacts_and_clean_cli() {
                 "--set",
                 "plane=\"image\"",
                 "--set",
-                &format!("destination=\"{}\"", dest.display()),
+                &format!("destination={}", serde_json::to_string(&dest.to_string_lossy()).unwrap()),
                 "--set",
                 "overwrite=true",
             ])
             .output()
             .unwrap();
-        assert!(ex.status.success(), "{}", String::from_utf8_lossy(&ex.stderr));
+        assert!(
+            ex.status.success(),
+            "stdout={} stderr={}",
+            String::from_utf8_lossy(&ex.stdout),
+            String::from_utf8_lossy(&ex.stderr)
+        );
     }
     let bad_fits_png = proj.join("output/mixed_zpt_fits_cli.png");
     let bad_fits_txt = Command::new(BIN)
