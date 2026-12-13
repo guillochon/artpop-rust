@@ -28,7 +28,7 @@ Quick start:
   artpop-rust init ./artpop-rust-simulation             Create a project workspace with bundled Agent Skills (zero restart needed)
   artpop-rust setup                                     Auto-detect AI harnesses, install skills, and register MCP
   artpop-rust rgb out.png F062=a.fits F106=b.fits F184=c.fits --preset cluster
-  artpop-rust operations [DOMAIN]                       List all 69 operations (or filter by domain)
+  artpop-rust operations [DOMAIN]                       List all 71 operations (or filter by domain)
   artpop-rust <domain> --help                           List operations in a domain (e.g. `population --help`)
   artpop-rust <domain> <action> --help                  Show fields, defaults, and example for any operation
   artpop-rust example <operation>                       Print a ready-to-run JSON request for any operation
@@ -206,7 +206,7 @@ enum McpAction {
     Serve {
         #[arg(long, default_value = "stdio")]
         transport: String,
-        /// Tool surface advertised by `tools/list`: `core` (curated 23-tool subset, default) or `full` (all 69).
+        /// Tool surface advertised by `tools/list`: `core` (curated 25-tool subset, default) or `full` (all 71).
         #[arg(long, value_enum, default_value_t = McpProfileArg::Core)]
         profile: McpProfileArg,
         /// Extra directories requests may read or write (defaults to cwd if safe; artifact & data dirs are always allowed).
@@ -314,7 +314,7 @@ struct SetupArgs {
     /// MCP launcher command: `auto` (uses `uvx` when invoked from uvx cache), `binary`, or `uvx`.
     #[arg(long, value_enum, default_value_t = McpCmdArg::Auto)]
     mcp_command: McpCmdArg,
-    /// Tool surface advertised by MCP `tools/list`: `core` (curated 23-tool subset, default) or `full` (all 69).
+    /// Tool surface advertised by MCP `tools/list`: `core` (curated 25-tool subset, default) or `full` (all 71).
     #[arg(long, value_enum, default_value_t = McpProfileArg::Core)]
     profile: McpProfileArg,
     /// Copy skill files into harness directories instead of symlinking.
@@ -863,7 +863,7 @@ fn print_operation_help(d: &registry::OperationDef) {
                 lim_parts.push(format!("max_grid_pixels={}", lim.max_grid_pixels));
             }
         }
-        "source.build" | "simulate.run" => {
+        "source.build" | "source.catalog" | "simulate.run" | "simulate.scene" => {
             lim_parts.push(format!("max_stars={}", lim.max_stars));
             lim_parts.push(format!("max_image_pixels={}", lim.max_image_pixels));
             lim_parts.push(format!("max_grid_pixels={}", lim.max_grid_pixels));

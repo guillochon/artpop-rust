@@ -124,3 +124,19 @@ fn undersampled_legacy_profiles_keep_center_and_recommend_integration() {
     );
     assert!(warned(&mismatched, "PSF_PIXEL_SCALE_MISMATCH"));
 }
+
+#[test]
+fn preflight_checks_pupil_and_fft_bounds_without_writing_artifacts() {
+    let e = Env::new("check-pupil");
+    let mut psf = json!({"kind":"diffraction","diameter_m":2.4,"pixel_scale_arcsec":0.2});
+    let request = |v: &serde_json::Value| json!({"operation":"psf.build","request":v});
+    assert_eq!(e.err("system.validate", request(&psf))["path"], "/request/wavelength_nm");
+    psf["filter"] = json!("F062");
+    let result = e.ok("system.validate", request(&psf));
+    assert!(result["artifacts"].as_array().unwrap().is_empty());
+    let scene = json!({"source":{"geometry":{"width":16,"height":16,"pixel_scale_arcsec":0.2},
+        "rows":[{"x":1,"y":2,"mags":{"F062":22}}]},"observations":[{"bandpass":"F062",
+        "psf":{"kind":"diffraction","diameter_m":2.4,"filter":"F062","width":4001}}],"render":{"kind":"ideal"}});
+    let err = e.err("system.validate", json!({"operation":"simulate.scene","request":scene}));
+    assert_eq!(err["path"], "/request/observations/0/psf/width");
+}

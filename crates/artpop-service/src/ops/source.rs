@@ -47,7 +47,7 @@ fn inc90() -> f64 {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SpatialModelSpec {
-    /// Square-truncated Sérsic grid of side `2 ceil(r_eff_pix * num_effective_radii) + 1` (physical length or angular radius).
+    /// Sérsic profile. Only discrete stars need a square grid of side `2 ceil(r_eff_pix * num_effective_radii) + 1`.
     Sersic {
         effective_radius: Quantity,
         n: f64,
@@ -340,7 +340,7 @@ fn source_summary(s: &SourceData) -> Value {
     })
 }
 
-pub fn build(ctx: &Ctx, req: BuildRequest) -> Result<OpOutput> {
+fn check_input(ctx: &Ctx, req: &BuildRequest) -> Result<Option<SourceData>> {
     req.geometry.validate("/geometry", ctx.config().limits.max_image_pixels)?;
     let given = [req.catalog.is_some(), req.inline_stars.is_some(), req.population.is_some(), req.uniform_surface_brightness.is_some()].iter().filter(|b| **b).count();
     if given != 1 {
@@ -349,21 +349,56 @@ pub fn build(ctx: &Ctx, req: BuildRequest) -> Result<OpOutput> {
     if req.offset_pixels.iter().any(|v| !v.is_finite()) {
         return Err(Error::nonfinite("/offset_pixels", "Offsets must be finite."));
     }
-    if let Some(cat) = &req.catalog {
+    if req.catalog.is_some() || req.inline_stars.is_some() {
         if req.spatial_model.is_some() {
-            return Err(Error::invalid("/spatial_model", "Catalog sources already have positions; omit spatial_model."));
+            return Err(Error::invalid("/spatial_model", "Catalog and inline star sources already have positions. Omit spatial_model."));
         }
-        let s = catalog_source(ctx, cat, &req)?;
-        let mut res = source_summary(&s);
-        let r = put_source(ctx, s, vec![])?;
-        res["source_artifact_id"] = json!(r.artifact_id);
-        return Ok(OpOutput::new(res).with(r));
+        if let Some(cat) = &req.catalog {
+            return catalog_source(ctx, cat, req).map(Some);
+        }
+        return inline_stars_source(ctx, req.inline_stars.as_ref().unwrap(), req).map(Some);
     }
-    if let Some(inl) = &req.inline_stars {
-        if req.spatial_model.is_some() {
-            return Err(Error::invalid("/spatial_model", "Inline star sources already have positions; omit spatial_model."));
-        }
-        let s = inline_stars_source(ctx, inl, &req)?;
+    if req.spatial_model.is_none() && req.uniform_surface_brightness.is_none() {
+        return Err(Error::invalid("/spatial_model", "A population source needs spatial_model."));
+    }
+    Ok(None)
+}
+
+/// Check known geometry and sampling bounds without resolving MIST or drawing stars.
+pub(super) fn preflight_spatial(
+    model: &SpatialModelSpec, geometry: &Geometry, offset: [f64; 2], outside: OutsidePolicy,
+    population: &PopBuild, max_grid_pixels: u64,
+) -> Result<()> {
+    if !population.resolved && population.mag_limit.is_some() {
+        return Err(Error::invalid("/population/mag_limit", "Omit mag_limit when resolved is false."));
+    }
+    let distance = crate::units::length_pc(&population.distance, "/population/distance")?;
+    artpop_core::error::require_positive(distance, "/population/distance/value", "Distance")?;
+    // A magnitude cut can make the entire population unresolved. In that
+    // case we cannot know whether a sampling grid is needed without the data.
+    let sampled = population.resolved && population.mag_limit.is_none();
+    let (cx, cy) = geometry.coordinates.model_center(geometry.width, geometry.height);
+    let center = (cx + offset[0], cy + offset[1]);
+    check_model_center(model, center, geometry, sampled, outside)?;
+    if let SpatialModelSpec::Sersic { effective_radius, n, ellipticity, theta, num_effective_radii, .. } = model {
+        let r_eff = radius_arcsec(effective_radius, Some(distance), "/spatial_model/effective_radius")? / geometry.pixel_scale("/geometry")?;
+        let theta = crate::units::angle_rad(theta, "/spatial_model/theta")?;
+        Model::Sersic { x0: center.0, y0: center.1, amplitude: 1.0, r_eff, n: *n, ellip: *ellipticity, theta }.validate("/spatial_model", 0)?;
+        sersic_sampling_side(r_eff, *num_effective_radii, sampled, max_grid_pixels)?;
+    }
+    Ok(())
+}
+
+pub(super) fn preflight(ctx: &Ctx, req: BuildRequest, max_grid_pixels: u64) -> Result<()> {
+    check_input(ctx, &req)?;
+    if let (Some(PopulationInput::Build(pop)), Some(model)) = (&req.population, &req.spatial_model) {
+        preflight_spatial(model, &req.geometry, req.offset_pixels, req.outside, pop, max_grid_pixels)?;
+    }
+    Ok(())
+}
+
+pub fn build(ctx: &Ctx, req: BuildRequest) -> Result<OpOutput> {
+    if let Some(s) = check_input(ctx, &req)? {
         let mut res = source_summary(&s);
         let r = put_source(ctx, s, vec![])?;
         res["source_artifact_id"] = json!(r.artifact_id);
@@ -551,6 +586,7 @@ pub fn build_spatial_recipe(
     let (dx, dy) = offset;
     let center = coords.model_center(g.width, g.height);
     let shape_center = (center.0 + dx, center.1 + dy);
+    check_model_center(model, shape_center, g, n > 0, outside)?;
     let seed_hex = seed.to_hex();
     let keys_owned: Vec<String> = keys.iter().map(|s| (*s).to_string()).collect();
     Ok(match model {
@@ -560,11 +596,9 @@ pub fn build_spatial_recipe(
             let r_pc = distance_pc.map(|d| r_arcsec * d / 206_264.806_247_096_36);
             let theta_rad = crate::units::angle_rad(theta, "/spatial_model/theta")?;
             let r_pix = r_arcsec / ps;
-            check_center(shape_center, g)?;
-            let side = spatial::sersic_grid_side(r_pix, *num_effective_radii)?;
-            spatial::checked_pixels(side, side, ctx.exec.max_grid_pixels)?;
+            let side = sersic_sampling_side(r_pix, *num_effective_radii, n > 0, ctx.exec.max_grid_pixels)?;
             // Validate Sersic parameters early (e.g. n <= 0 or ellip >= 1).
-            let c = (side / 2) as f64;
+            let c = (side.unwrap_or(1) / 2) as f64;
             let grid_model = Model::Sersic { x0: c, y0: c, amplitude: 1.0, r_eff: r_pix, n: *sn, ellip: *ellipticity, theta: theta_rad };
             grid_model.validate("/spatial_model", 0)?;
             let shape = Model::Sersic { x0: shape_center.0, y0: shape_center.1, amplitude: 1.0, r_eff: r_pix, n: *sn, ellip: *ellipticity, theta: theta_rad };
@@ -587,7 +621,7 @@ pub fn build_spatial_recipe(
                 None,
                 Some(SmoothProfile::Sersic { r_eff_arcsec: r_arcsec, n: *sn, ellip: *ellipticity, theta_rad }),
                 Some(shape),
-                json!({ "kind": "sersic", "r_eff_pc": r_pc, "r_eff_arcsec": r_arcsec, "r_eff_pixels": r_pix, "grid_side": side, "sampler": sampler, "truncation": "square grid (ArtPop sersic_xy)" }),
+                json!({ "kind": "sersic", "r_eff_pc": r_pc, "r_eff_arcsec": r_arcsec, "r_eff_pixels": r_pix, "grid_side": side, "sampler": sampler, "truncation": if side.is_some() { "square grid (ArtPop sersic_xy)" } else { "analytic, clipped to frame" } }),
             )
         }
         SpatialModelSpec::Plummer { scale_radius } => {
@@ -596,7 +630,6 @@ pub fn build_spatial_recipe(
             let a_pc = distance_pc.map(|d| a_arcsec * d / 206_264.806_247_096_36);
             let a_pix = a_arcsec / ps;
             artpop_core::error::require_positive(a_pix, "/scale_radius", "Plummer scale radius")?;
-            check_center(shape_center, g)?;
             let shape = Model::Plummer { x0: shape_center.0, y0: shape_center.1, amplitude: 1.0, scale_radius: a_pix };
             let rec = crate::recipe::PositionsRecipe::Plummer {
                 seed_hex,
@@ -618,7 +651,6 @@ pub fn build_spatial_recipe(
         SpatialModelSpec::King { core_radius, tidal_radius, concentration, ellipticity, theta } => {
             let ps = g.pixel_scale("/geometry")?;
             let (rc_arcsec, rt_arcsec, rc_pix, rt_pix, theta_rad) = resolve_king_radii(core_radius, tidal_radius, *concentration, *ellipticity, theta, distance_pc, ps)?;
-            check_center(shape_center, g)?;
             let shape = Model::King { x0: shape_center.0, y0: shape_center.1, amplitude: 1.0, core_radius: rc_pix, tidal_radius: rt_pix, ellip: *ellipticity, theta: theta_rad };
             let rec = crate::recipe::PositionsRecipe::King {
                 seed_hex,
@@ -658,7 +690,6 @@ pub fn build_spatial_recipe(
             if !(0.0..=90.0).contains(inclination_deg) {
                 return Err(Error::invalid("/spatial_model/inclination_deg", "Disk inclination_deg must lie in [0, 90]."));
             }
-            check_center(shape_center, g)?;
             let shape = Model::Disk {
                 x0: shape_center.0,
                 y0: shape_center.1,
@@ -710,7 +741,6 @@ pub fn build_spatial_recipe(
             let r_arcsec = radius_arcsec(scale_radius, distance_pc, "/spatial_model/scale_radius")?;
             let r_pix = r_arcsec / ps;
             let theta_rad = crate::units::angle_rad(theta, "/spatial_model/theta")?;
-            check_center(shape_center, g)?;
             if !(*num_scale_radii > 0.0 && num_scale_radii.is_finite()) {
                 return Err(Error::invalid("/spatial_model/num_scale_radii", "num_scale_radii must be positive and finite."));
             }
@@ -1148,7 +1178,24 @@ fn uniform_population(ctx: &Ctx, u: &UniformSurfaceBrightness, g: &Geometry) -> 
     Ok((p, r, iso_ref))
 }
 
-fn check_center(center: (f64, f64), g: &Geometry) -> Result<()> {
+fn sersic_sampling_side(r_pix: f64, radii: f64, discrete: bool, max_pixels: u64) -> Result<Option<usize>> {
+    artpop_core::error::require_positive(radii, "/spatial_model/num_effective_radii", "Number of effective radii")?;
+    if !discrete {
+        return Ok(None);
+    }
+    let side = spatial::sersic_grid_side(r_pix, radii)?;
+    spatial::checked_pixels(side, side, max_pixels)?;
+    Ok(Some(side))
+}
+
+fn check_model_center(
+    model: &SpatialModelSpec, center: (f64, f64), g: &Geometry, sampled: bool, outside: OutsidePolicy,
+) -> Result<()> {
+    if matches!(model, SpatialModelSpec::Uniform | SpatialModelSpec::Grid { .. } | SpatialModelSpec::Positions { .. })
+        || (!sampled && outside != OutsidePolicy::Error)
+    {
+        return Ok(());
+    }
     let (x0, x1) = g.coordinates.frame(g.width);
     let (y0, y1) = g.coordinates.frame(g.height);
     if !(center.0 > x0 && center.0 < x1 && center.1 > y0 && center.1 < y1) {
@@ -1174,6 +1221,7 @@ pub fn sample_spatial(
     let (dx, dy) = offset;
     let center = coords.model_center(g.width, g.height);
     let shape_center = (center.0 + dx, center.1 + dy);
+    check_model_center(model, shape_center, g, n > 0, outside)?;
     let req_outside = outside;
     let out: (Positions, Option<SmoothProfile>, Option<Model>, Value) = match model {
         SpatialModelSpec::Sersic { effective_radius, n: sn, ellipticity, theta, num_effective_radii, sampler } => {
@@ -1182,26 +1230,24 @@ pub fn sample_spatial(
             let r_pc = distance_pc.map(|d| r_arcsec * d / 206_264.806_247_096_36);
             let theta_rad = crate::units::angle_rad(theta, "/spatial_model/theta")?;
             let r_pix = r_arcsec / ps;
-            check_center(shape_center, g)?;
-            let side = spatial::sersic_grid_side(r_pix, *num_effective_radii)?;
-            spatial::checked_pixels(side, side, ctx.exec.max_grid_pixels)?;
-            let c = (side / 2) as f64;
+            let side = sersic_sampling_side(r_pix, *num_effective_radii, n > 0, ctx.exec.max_grid_pixels)?;
+            let c = (side.unwrap_or(1) / 2) as f64;
             let grid_model = Model::Sersic { x0: c, y0: c, amplitude: 1.0, r_eff: r_pix, n: *sn, ellip: *ellipticity, theta: theta_rad };
             let pos = if n > 0 {
+                let side = side.expect("a sampled Sérsic model has a grid");
                 let grid = spatial::WeightGrid::from_model(&grid_model, side, side, ctx.exec.max_grid_pixels).map_err(|e| e.under("/spatial_model"))?;
                 spatial::sample_grid(&grid, *sampler, n, (g.width, g.height), (dx, dy), coords, req_outside, draws.unwrap())?
             } else {
                 Positions::default()
             };
             let shape = Model::Sersic { x0: shape_center.0, y0: shape_center.1, amplitude: 1.0, r_eff: r_pix, n: *sn, ellip: *ellipticity, theta: theta_rad };
-            (pos, Some(SmoothProfile::Sersic { r_eff_arcsec: r_arcsec, n: *sn, ellip: *ellipticity, theta_rad }), Some(shape), json!({ "kind": "sersic", "r_eff_pc": r_pc, "r_eff_arcsec": r_arcsec, "r_eff_pixels": r_pix, "grid_side": side, "sampler": sampler, "truncation": "square grid (ArtPop sersic_xy)" }))
+            (pos, Some(SmoothProfile::Sersic { r_eff_arcsec: r_arcsec, n: *sn, ellip: *ellipticity, theta_rad }), Some(shape), json!({ "kind": "sersic", "r_eff_pc": r_pc, "r_eff_arcsec": r_arcsec, "r_eff_pixels": r_pix, "grid_side": side, "sampler": sampler, "truncation": if side.is_some() { "square grid (ArtPop sersic_xy)" } else { "analytic, clipped to frame" } }))
         }
         SpatialModelSpec::Plummer { scale_radius } => {
             let ps = g.pixel_scale("/geometry")?;
             let a_arcsec = radius_arcsec(scale_radius, distance_pc, "/spatial_model/scale_radius")?;
             let a_pc = distance_pc.map(|d| a_arcsec * d / 206_264.806_247_096_36);
             let a_pix = a_arcsec / ps;
-            check_center(shape_center, g)?;
             let pos = if n > 0 { spatial::sample_plummer(n, a_pix, (g.width, g.height), (dx, dy), coords, req_outside, draws.unwrap())? } else { Positions::default() };
             let shape = Model::Plummer { x0: shape_center.0, y0: shape_center.1, amplitude: 1.0, scale_radius: a_pix };
             (pos, Some(SmoothProfile::Plummer { scale_radius_arcsec: a_arcsec }), Some(shape), json!({ "kind": "plummer", "scale_radius_pc": a_pc, "scale_radius_arcsec": a_arcsec, "scale_radius_pixels": a_pix }))
@@ -1209,7 +1255,6 @@ pub fn sample_spatial(
         SpatialModelSpec::King { core_radius, tidal_radius, concentration, ellipticity, theta } => {
             let ps = g.pixel_scale("/geometry")?;
             let (rc_arcsec, rt_arcsec, rc_pix, rt_pix, theta_rad) = resolve_king_radii(core_radius, tidal_radius, *concentration, *ellipticity, theta, distance_pc, ps)?;
-            check_center(shape_center, g)?;
             let pos = if n > 0 {
                 spatial::sample_king(n, rc_pix, rt_pix, *ellipticity, theta_rad, (g.width, g.height), (dx, dy), coords, req_outside, draws.unwrap())?
             } else {
@@ -1241,7 +1286,6 @@ pub fn sample_spatial(
             if !(0.0..=90.0).contains(inclination_deg) {
                 return Err(Error::invalid("/spatial_model/inclination_deg", "Disk inclination_deg must lie in [0, 90]."));
             }
-            check_center(shape_center, g)?;
             let pos = if n > 0 {
                 spatial::sample_disk(n, hr_pix, hz_pix, *inclination_deg, theta_rad, *vertical_profile, (g.width, g.height), (dx, dy), coords, req_outside, draws.unwrap())?
             } else {
@@ -1283,7 +1327,6 @@ pub fn sample_spatial(
             let r_arcsec = radius_arcsec(scale_radius, distance_pc, "/spatial_model/scale_radius")?;
             let r_pix = r_arcsec / ps;
             let theta_rad = crate::units::angle_rad(theta, "/spatial_model/theta")?;
-            check_center(shape_center, g)?;
             if !(*num_scale_radii > 0.0 && num_scale_radii.is_finite()) {
                 return Err(Error::invalid("/spatial_model/num_scale_radii", "num_scale_radii must be positive and finite."));
             }
@@ -1509,9 +1552,16 @@ pub fn compose(ctx: &Ctx, req: ComposeRequest) -> Result<OpOutput> {
             return Err(Error::new(ErrorCode::ModelAlignment, "Sources must share a magnitude system.").at(&format!("/sources/{i}")));
         }
     }
-    let bands: Vec<String> = metas[0].bands.iter().filter(|b| metas.iter().all(|m| m.bands.contains(b))).cloned().collect();
-    if bands.is_empty() {
-        return Err(Error::new(ErrorCode::ModelAlignment, "Sources share no common band."));
+    // Preserve the first source's spelling and order. Use the same alias
+    // resolution as observe.* for both point columns and smooth magnitudes.
+    let mut bands = metas[0].bands.clone();
+    for (i, m) in metas.iter().enumerate().skip(1) {
+        let previous = bands.clone();
+        bands.retain(|b| artpop_core::filters::find_band(&m.bands, b).is_some());
+        if bands.is_empty() {
+            return Err(Error::new(ErrorCode::ModelAlignment, format!("Source {i} has bands {:?}, none shared with {previous:?}.", m.bands))
+                .at(&format!("/sources/{i}")).with_details(json!({"common_before": previous, "source_bands": m.bands})));
+        }
     }
     if metas.iter().any(|m| m.bands.len() != bands.len()) {
         ctx.warn("BANDS_INTERSECTED", format!("Only bands common to every source were kept: {bands:?}."));
@@ -1642,7 +1692,9 @@ pub fn compose(ctx: &Ctx, req: ComposeRequest) -> Result<OpOutput> {
             for sc in &s.smooth {
                 let mut sc = sc.clone();
                 sc.component_id += cb;
-                sc.apparent_mag.retain(|b, _| bands.contains(b));
+                sc.apparent_mag = bands.iter().zip(&band_indices[si]).map(|(name, &idx)| {
+                    (name.clone(), sc.apparent_mag.get(&s.bands[idx]).copied().flatten())
+                }).collect();
                 smooth.push(sc);
             }
         } else if !s.smooth.is_empty() {

@@ -13,4 +13,6 @@ POP=$("$B" "${A[@]}" population build --input examples/population.json --set "is
 SRC=$("$B" "${A[@]}" source build --input examples/source-sersic.json --set "population.artifact_id=$POP" --seed 000000000000002b --get /result/source_artifact_id)
 "$B" "${A[@]}" source query --set "artifact_id=$SRC" --set 'columns=["x","y","LSST_i","label"]' --set 'page={"limit":5}' --format text
 "$B" "${A[@]}" simulate run --input examples/simulate-artificial.json --set "population.isochrone.artifact_id=$ISO" --set "outputs.directory=$OUT/simulation" --format text
+"$B" "${A[@]}" simulate scene --input examples/simulate-scene.json --override "outputs.directory=$OUT/scene" --format text
+test -s "$OUT/scene/scene.png"
 ls "$OUT/simulation"

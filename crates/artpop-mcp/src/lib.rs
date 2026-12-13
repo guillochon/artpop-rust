@@ -33,7 +33,7 @@ const MAX_INLINE_PREVIEW_BYTES: usize = 512 * 1024;
 
 /// Tool surface advertised by `tools/list`.
 /// - `Full` exposes every registered operation (default).
-/// - `Core` exposes a curated 23-tool subset for lean agent context windows;
+/// - `Core` exposes a curated 25-tool subset for lean agent context windows;
 ///   any operation can still be called directly if referenced by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum McpProfile {
@@ -55,6 +55,7 @@ pub const CORE_OPERATIONS: &[&str] = &[
     "population.build",
     "population.photometry",
     "source.build",
+    "source.catalog",
     "source.compose",
     "psf.build",
     "psf.import",
@@ -62,6 +63,7 @@ pub const CORE_OPERATIONS: &[&str] = &[
     "observe.ideal",
     "observe.artificial",
     "simulate.run",
+    "simulate.scene",
     "image.preview",
     "image.rgb",
     "artifact.import",

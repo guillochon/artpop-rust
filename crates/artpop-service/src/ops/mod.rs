@@ -1,6 +1,7 @@
 //! Operation handlers, one module per contract domain.
 
 pub mod artifact;
+pub mod catalog;
 pub mod data;
 pub mod filters;
 pub mod image;

@@ -154,7 +154,7 @@ async fn mcp_session_matches_cli_artifacts() {
     let info = client.peer_info().unwrap();
     assert_eq!(info.server_info.as_ref().unwrap().name, "artpop-rust");
     let tools = client.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 69);
+    assert_eq!(tools.len(), 71);
     let t = tools.iter().find(|t| t.name == "artpop_population_build").unwrap();
     assert!(t.output_schema.is_some());
     assert_eq!(t.input_schema["additionalProperties"], json!(false));
@@ -214,7 +214,7 @@ fn mcp_protocol_revisions_negotiate() {
         ]);
         let init = msgs.iter().find(|m| m["id"] == 1).unwrap();
         assert_eq!(init["result"]["protocolVersion"], v);
-        assert_eq!(msgs.iter().find(|m| m["id"] == 2).unwrap()["result"]["tools"].as_array().unwrap().len(), 69);
+        assert_eq!(msgs.iter().find(|m| m["id"] == 2).unwrap()["result"]["tools"].as_array().unwrap().len(), 71);
     }
     let meta = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": { "name": "raw", "version": "0" }, "io.modelcontextprotocol/clientCapabilities": {} });
     let msgs = run(&[
@@ -436,7 +436,7 @@ async fn mcp_core_profile_and_config_defaults() {
     let cmd_txt = String::from_utf8(cmd_out.stdout).unwrap();
     assert!(cmd_txt.trim().ends_with("mcp serve"), "{cmd_txt}");
 
-    // Default `mcp serve` uses `--profile core` (21 tools), defaults data/artifacts to $ARTPOP_HOME,
+    // Default `mcp serve` uses `--profile core` (25 tools), defaults data/artifacts to $ARTPOP_HOME,
     // and still executes non-core operations if called directly by name.
     let transport = TokioChildProcess::new(tokio::process::Command::new(BIN).configure(|c| {
         c.env("ARTPOP_HOME", &fake_home);
@@ -448,6 +448,8 @@ async fn mcp_core_profile_and_config_defaults() {
     assert_eq!(tools.len(), artpop_mcp::CORE_OPERATIONS.len());
     assert!(tools.iter().any(|t| t.name == "artpop_simulate_run"));
     assert!(tools.iter().any(|t| t.name == "artpop_psf_transform"));
+    assert!(tools.iter().any(|t| t.name == "artpop_source_catalog"));
+    assert!(tools.iter().any(|t| t.name == "artpop_simulate_scene"));
     assert!(tools.iter().any(|t| t.name == "artpop_artifact_import"));
     assert!(tools.iter().any(|t| t.name == "artpop_observe_ideal"));
 

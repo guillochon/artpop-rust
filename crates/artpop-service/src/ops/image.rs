@@ -422,7 +422,7 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
         .collect::<Result<_>>()?;
 
     const STRIP_ROWS: usize = 64;
-    let strip_sums: Vec<Vec<f64>> = image
+    let strip_sums: Vec<Vec<(usize, f64)>> = image
         .data
         .par_chunks_mut(width * STRIP_ROWS)
         .enumerate()
@@ -430,21 +430,19 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
             let sy0 = strip_idx * STRIP_ROWS;
             let n_rows = strip_data.len() / width;
             let sy1 = sy0 + n_rows;
-            let mut local_captured = vec![0.0f64; items.len()];
-            // Collect only components overlapping this horizontal strip `[sy0, sy1)`.
-            let active: Vec<usize> = items
+            // Sparse partial sums avoid multiplying the full catalog size
+            // by the number of strips for fields of compact sources.
+            let mut active: Vec<(usize, f64)> = items
                 .iter()
                 .enumerate()
                 .filter(|(_, it)| it.y0 < sy1 && it.y1 > sy0)
-                .map(|(idx, _)| idx)
+                .map(|(idx, _)| (idx, 0.0))
                 .collect();
-            if active.is_empty() {
-                return local_captured;
-            }
             for (r_off, row) in strip_data.chunks_exact_mut(width).enumerate() {
                 let y = sy0 + r_off;
                 let yf = y as f64;
-                for &idx in &active {
+                for (idx, captured) in &mut active {
+                    let idx = *idx;
                     let it = &items[idx];
                     if y < it.y0 || y >= it.y1 {
                         continue;
@@ -452,7 +450,11 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
                     match it.kind {
                         ItemKind::Analytic { .. } => {
                             let pm = prepared_models[idx].as_ref().unwrap();
-                            local_captured[idx] += pm.add_row_range(yf, it.x0, &mut row[it.x0..it.x1]);
+                            let dst = &mut row[it.x0..it.x1];
+                            *captured += match geometry.coordinates {
+                                Coordinates::PixelCentersV1 => pm.add_smooth_row_range(yf, it.x0, dst),
+                                Coordinates::ArtPop012 => pm.add_row_range(yf, it.x0, dst),
+                            };
                         }
                         ItemKind::Grid { grid_idx, scale, dx_int, dy_int } => {
                             let wg = &loaded_grids[grid_idx];
@@ -469,19 +471,19 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
                                     s += v;
                                 }
                             }
-                            local_captured[idx] += s;
+                            *captured += s;
                         }
                     }
                 }
             }
-            local_captured
+            active
         })
         .collect();
 
     let mut totals = vec![0.0f64; items.len()];
     for strip in strip_sums {
-        for (t, v) in totals.iter_mut().zip(strip) {
-            *t += v;
+        for (idx, value) in strip {
+            totals[idx] += value;
         }
     }
     for (idx, it) in items.iter().enumerate() {
