@@ -791,7 +791,7 @@ pub enum RgbPreset {
     /// `black_sigma=0.5`, PSF-matched chroma, `stars` WB `25..90%`, Malin diffuse HDR `0.5`, OKLab sat `1.12`, `tame_halos`).
     Cluster,
     /// Deep galaxy / LSB field (`q=4.5`, `hue_range=[218, 16]`, `auto_sky`, `black_sigma=-1.8` preserving two-sided sky grain,
-    /// `hdr_highlight_rolloff=0.80`, `desaturate_cores=0.90`, percentile WB, OKLab sat `1.15`).
+    /// `hdr_highlight_rolloff=0.80`, `desaturate_cores=0.90`, `white_balance=None` preserving intrinsic calibrated flux/AB colors, OKLab sat `1.15`).
     Galaxy,
     /// Wide multi-band mosaic overview (stronger Malin diffuse HDR `0.65` + bright-star halo taming).
     WideMosaic,
@@ -1060,7 +1060,7 @@ pub fn resolve_rgb_preset(preset: Option<RgbPreset>) -> (f64, f64, artpop_io::pr
                 auto_stretch: true,
                 black_sigma: Some(-1.8),
                 psf_match_chroma: false,
-                white_balance: Some(WhiteBalance::Percentile { q: 99.0 }),
+                white_balance: None,
                 hdr_diffuse_strength: None,
                 hdr_diffuse_scale: None,
                 hdr_diffuse_ref_percentile: None,
@@ -1148,6 +1148,88 @@ struct RenderedRgb {
     q: f64,
     inputs: Vec<String>,
     channels_meta: Value,
+    calibration_warnings: Vec<(&'static str, String)>,
+}
+
+/// Detect observation calibration mismatches when `white_balance` is off and per-band `scales`
+/// are uniform (so raw pixel values directly determine rendered color).
+fn collect_rgb_calibration_warnings(
+    loaded: &[LoadedImage],
+    planes: &[Option<&str>],
+    scales: &[f64],
+    adv: &artpop_io::preview::RgbAdvancedOptions,
+) -> Vec<(&'static str, String)> {
+    let mut warnings = Vec::new();
+    if adv.white_balance.is_some() || scales.len() < 2 {
+        return warnings;
+    }
+    let s0 = scales[0];
+    let uniform_scales = scales.iter().all(|s| (*s - s0).abs() <= 1e-12 * s0.abs().max(1.0));
+    if !uniform_scales {
+        return warnings;
+    }
+
+    let mut uncalibrated_planes: Vec<String> = Vec::new();
+    let mut zpts: Vec<f64> = Vec::new();
+    let mut mag_systems: Vec<String> = Vec::new();
+    for (im, plane_opt) in loaded.iter().zip(planes.iter()) {
+        if im.kind != "observation" {
+            continue;
+        }
+        let plane = plane_opt.unwrap_or("image");
+        if plane != "image" {
+            if !uncalibrated_planes.iter().any(|p| p == plane) {
+                uncalibrated_planes.push(plane.to_string());
+            }
+            continue;
+        }
+        if let Some(zpt) = im.meta.get("zpt").and_then(Value::as_f64)
+            && zpt.is_finite()
+        {
+            zpts.push(zpt);
+        }
+        if let Some(ms) = im.meta.get("magnitude_system").and_then(Value::as_str)
+            && !ms.is_empty()
+            && !ms.eq_ignore_ascii_case("unspecified")
+            && !mag_systems.iter().any(|m| m.eq_ignore_ascii_case(ms))
+        {
+            mag_systems.push(ms.to_string());
+        }
+    }
+
+    if !uncalibrated_planes.is_empty() {
+        warnings.push((
+            "UNCALIBRATED_RGB_INPUTS",
+            format!(
+                "Observation input(s) use uncalibrated plane(s) ({}) with white_balance disabled and uniform scales; per-band throughput and exposure times will skew colors. Pass calibrated \"image\" planes at a common output_zpt, supply explicit scales, or set white_balance (e.g. \"percentile\", \"stars\", or \"color\").",
+                uncalibrated_planes.join(", ")
+            ),
+        ));
+    }
+    if zpts.len() >= 2 {
+        let min_z = zpts.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_z = zpts.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        if max_z - min_z > 1e-6 {
+            let formatted: Vec<String> = zpts.iter().map(|z| format!("{z:.3}")).collect();
+            warnings.push((
+                "MIXED_BAND_ZEROPOINTS",
+                format!(
+                    "Calibrated observation inputs have different output zero points ([{}]) with white_balance disabled and uniform scales; colors will shift by 10^(0.4 * delta_zpt). Re-observe at a shared output_zpt, compensate via scales, or set white_balance.",
+                    formatted.join(", ")
+                ),
+            ));
+        }
+    }
+    if mag_systems.len() >= 2 {
+        warnings.push((
+            "MIXED_MAGNITUDE_SYSTEMS",
+            format!(
+                "Observation inputs mix magnitude systems ({}) with white_balance disabled and uniform scales; colors will not share a consistent flux zero point.",
+                mag_systems.join(", ")
+            ),
+        ));
+    }
+    warnings
 }
 
 fn render_rgb_request(ctx: &Ctx, req: &RgbRequest, max_size: usize) -> Result<RenderedRgb> {
@@ -1181,7 +1263,7 @@ fn render_rgb_request(ctx: &Ctx, req: &RgbRequest, max_size: usize) -> Result<Re
     );
     artpop_io::preview::validate_multiband_rgb_options(q, stretch, req.minimum, None, &adv)?;
     let has_rgb = req.red.is_some() || req.green.is_some() || req.blue.is_some();
-    let (loaded, scales, wavelengths, hues, known_sigs, band_labels, identity_3band, inputs, channels_meta) = match (&req.bands, has_rgb) {
+    let (loaded, planes, scales, wavelengths, hues, known_sigs, band_labels, identity_3band, inputs, channels_meta) = match (&req.bands, has_rgb) {
         (Some(_), true) => {
             return Err(Error::invalid("/bands", "Provide either `red`/`green`/`blue` OR `bands`, not both."));
         }
@@ -1195,6 +1277,7 @@ fn render_rgb_request(ctx: &Ctx, req: &RgbRequest, max_size: usize) -> Result<Re
             let r = load_image_ref(ctx, r_ref, "/red")?;
             let g = load_image_ref(ctx, g_ref, "/green")?;
             let b = load_image_ref(ctx, b_ref, "/blue")?;
+            let planes = vec![r_ref.plane.as_deref(), g_ref.plane.as_deref(), b_ref.plane.as_deref()];
             let wls = vec![
                 infer_wavelength_um(None, None, &r.meta),
                 infer_wavelength_um(None, None, &g.meta),
@@ -1212,7 +1295,7 @@ fn render_rgb_request(ctx: &Ctx, req: &RgbRequest, max_size: usize) -> Result<Re
             ];
             let inputs = vec![r_ref.artifact_id.clone(), g_ref.artifact_id.clone(), b_ref.artifact_id.clone()];
             let cmeta = json!([r_ref, g_ref, b_ref]);
-            (vec![r, g, b], req.scales.to_vec(), wls, vec![None; 3], ks, bls, true, inputs, cmeta)
+            (vec![r, g, b], planes, req.scales.to_vec(), wls, vec![None; 3], ks, bls, true, inputs, cmeta)
         }
         (Some(bands), false) => {
             if bands.len() < 2 {
@@ -1222,6 +1305,7 @@ fn render_rgb_request(ctx: &Ctx, req: &RgbRequest, max_size: usize) -> Result<Re
                 return Err(Error::invalid("/scales", "In N-band mode with != 3 bands, set per-band `scale` inside `bands` rather than 3-element `scales`."));
             }
             let mut loaded = Vec::with_capacity(bands.len());
+            let mut planes = Vec::with_capacity(bands.len());
             let mut scales = Vec::with_capacity(bands.len());
             let mut wls = Vec::with_capacity(bands.len());
             let mut hues = Vec::with_capacity(bands.len());
@@ -1230,6 +1314,7 @@ fn render_rgb_request(ctx: &Ctx, req: &RgbRequest, max_size: usize) -> Result<Re
             let mut inputs = Vec::with_capacity(bands.len());
             for (i, b) in bands.iter().enumerate() {
                 let im = load_image_ref(ctx, &b.image, &format!("/bands/{i}/image"))?;
+                planes.push(b.image.plane.as_deref());
                 wls.push(infer_wavelength_um(b.wavelength_um, b.bandpass.as_deref(), &im.meta));
                 ks.push(infer_known_sky_sigma(&im, b.image.plane.as_deref()));
                 bls.push(b.bandpass.clone().or_else(|| im.meta.get("bandpass").and_then(Value::as_str).map(String::from)));
@@ -1240,10 +1325,11 @@ fn render_rgb_request(ctx: &Ctx, req: &RgbRequest, max_size: usize) -> Result<Re
                 loaded.push(im);
             }
             let cmeta = serde_json::to_value(bands).unwrap_or(Value::Null);
-            (loaded, scales, wls, hues, ks, bls, false, inputs, cmeta)
+            (loaded, planes, scales, wls, hues, ks, bls, false, inputs, cmeta)
         }
     };
 
+    let calibration_warnings = collect_rgb_calibration_warnings(&loaded, &planes, &scales, &adv);
     let band_inputs: Vec<artpop_io::preview::BandInput<'_>> = loaded
         .iter()
         .enumerate()
@@ -1257,7 +1343,7 @@ fn render_rgb_request(ctx: &Ctx, req: &RgbRequest, max_size: usize) -> Result<Re
         })
         .collect();
     let (png, diag) = artpop_io::preview::render_multiband_rgb(&band_inputs, identity_3band, q, stretch, req.minimum, req.origin, max_size, &adv)?;
-    Ok(RenderedRgb { png, diag, adv, q, inputs, channels_meta })
+    Ok(RenderedRgb { png, diag, adv, q, inputs, channels_meta, calibration_warnings })
 }
 
 pub fn rgb(ctx: &Ctx, req: RgbRequest) -> Result<OpOutput> {
@@ -1272,6 +1358,9 @@ pub fn rgb(ctx: &Ctx, req: RgbRequest) -> Result<OpOutput> {
         None => None,
     };
     let rendered = render_rgb_request(ctx, &req, req.max_size.clamp(16, 8192))?;
+    for (code, msg) in &rendered.calibration_warnings {
+        ctx.warn(code, msg.clone());
+    }
     if rendered.adv.white_balance.is_some() && !rendered.diag.white_balance_applied {
         ctx.warn("WHITE_BALANCE_SKIPPED", "white_balance could not find enough positive reference flux in all bands; fell back to explicit scales.");
     }

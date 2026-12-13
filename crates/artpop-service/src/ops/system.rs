@@ -180,6 +180,18 @@ pub fn example(id: &str) -> Value {
             ],
             "magnitude_system": "AB"
         }),
+        "imager.inspect" => json!({
+            "schema_version": "1",
+            "instrument": { "kind": "physical", "photometric_systems": ["LSST"], "diameter": { "value": 6.4, "unit": "m" }, "efficiency": 0.45, "read_noise_electrons": 5.0 }
+        }),
+        "imager.convert" => json!({
+            "schema_version": "1",
+            "instrument": { "kind": "physical", "photometric_systems": ["LSST"], "diameter": { "value": 6.4, "unit": "m" }, "efficiency": 0.45, "read_noise_electrons": 5.0 },
+            "mode": "mag_counts",
+            "band": "LSST_i",
+            "values": [20.0, 24.0],
+            "exposure_s": 900.0
+        }),
         "image.histogram" => json!({ "schema_version": "1", "positions": { "artifact_id": "sha256:..." } }),
         "image.smooth" => json!({ "schema_version": "1", "source": { "artifact_id": "sha256:..." }, "bandpass": "LSST_i", "zpt": 27.0 }),
         "image.convolve" => json!({ "schema_version": "1", "image": { "artifact_id": "sha256:..." }, "psf": { "artifact_id": "sha256:..." } }),
@@ -202,7 +214,7 @@ pub fn example(id: &str) -> Value {
         "observe.artificial" => json!({
             "schema_version": "1",
             "source": { "artifact_id": "sha256:..." },
-            "instrument": { "kind": "physical", "photometric_systems": ["LSST"], "diameter": { "value": 6.4, "unit": "m" }, "read_noise_electrons": 4.0 },
+            "instrument": { "kind": "physical", "photometric_systems": ["LSST"], "diameter": { "value": 6.4, "unit": "m" }, "efficiency": 0.45, "read_noise_electrons": 5.0 },
             "bandpass": "LSST_i",
             "exposure_s": 900.0,
             "sky_sb_mag_arcsec2": 21.0,
@@ -225,7 +237,7 @@ pub fn example(id: &str) -> Value {
                 "geometry": { "width": 800, "height": 800, "pixel_scale_arcsec": 0.2 }
             },
             "psf": { "kind": "moffat", "fwhm": { "value": 0.65, "unit": "arcsec" }, "width": 35, "height": 35 },
-            "instrument": { "kind": "physical", "photometric_systems": ["LSST"], "diameter": { "value": 6.4, "unit": "m" }, "read_noise_electrons": 4.0 },
+            "instrument": { "kind": "physical", "photometric_systems": ["LSST"], "diameter": { "value": 6.4, "unit": "m" }, "efficiency": 0.45, "read_noise_electrons": 5.0 },
             "observations": [
                 { "bandpass": "LSST_g", "exposure_s": 900, "sky_sb_mag_arcsec2": 22.2 },
                 { "bandpass": "LSST_r", "exposure_s": 900, "sky_sb_mag_arcsec2": 21.2 },

@@ -13,11 +13,56 @@ use serde_json::json;
 fn d10() -> Quantity {
     Quantity::new(10.0, "m")
 }
-fn one() -> f64 {
-    1.0
-}
 fn ab() -> String {
     "AB".into()
+}
+
+/// End-to-end optical+detector throughput fraction (defaults to `1.0` for ArtPop 0.1.2 parity).
+///
+/// Tracks whether the caller omitted `efficiency` so [`InstrumentSpec::build`] can warn about
+/// implicit ideal 100% throughput while still copying the resolved `1.0` into `resolved_request`
+/// and exposing a plain JSON `number` (default `1.0`) in JSON Schema.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EfficiencySpec {
+    pub value: f64,
+    pub defaulted: bool,
+}
+
+impl Default for EfficiencySpec {
+    fn default() -> Self {
+        Self { value: 1.0, defaulted: true }
+    }
+}
+
+impl Serialize for EfficiencySpec {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_f64(self.value)
+    }
+}
+
+impl<'de> Deserialize<'de> for EfficiencySpec {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        f64::deserialize(deserializer).map(|value| Self { value, defaulted: false })
+    }
+}
+
+impl JsonSchema for EfficiencySpec {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "Efficiency".into()
+    }
+
+    fn json_schema(_gen: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "number",
+            "format": "double",
+            "default": 1.0,
+            "description": "End-to-end optical+detector throughput fraction (default 1.0 for ArtPop 0.1.2 parity; real observatories typically achieve ~0.35-0.45 ground optical or ~0.30-0.45 space when parameterized by aperture diameter. For effective_area_m2 filter_curves, effective area already includes throughput so 1.0 is physically exact)."
+        })
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -36,8 +81,8 @@ pub enum InstrumentSpec {
         photometric_systems: Vec<String>,
         #[serde(default = "d10")]
         diameter: Quantity,
-        #[serde(default = "one")]
-        efficiency: f64,
+        #[serde(default)]
+        efficiency: EfficiencySpec,
         #[serde(default)]
         read_noise_electrons: f64,
         #[serde(default = "ab")]
@@ -48,8 +93,8 @@ pub enum InstrumentSpec {
         bands: IndexMap<String, BandWidth>,
         #[serde(default = "d10")]
         diameter: Quantity,
-        #[serde(default = "one")]
-        efficiency: f64,
+        #[serde(default)]
+        efficiency: EfficiencySpec,
         #[serde(default)]
         read_noise_electrons: f64,
         #[serde(default = "ab")]
@@ -60,8 +105,8 @@ pub enum InstrumentSpec {
         catalog: ArtifactInput,
         #[serde(default = "d10")]
         diameter: Quantity,
-        #[serde(default = "one")]
-        efficiency: f64,
+        #[serde(default)]
+        efficiency: EfficiencySpec,
         #[serde(default)]
         read_noise_electrons: f64,
         #[serde(default = "ab")]
@@ -77,10 +122,27 @@ pub enum InstrumentSpec {
     },
 }
 
+fn warn_physical_efficiency(ctx: &Ctx, efficiency: EfficiencySpec) {
+    if efficiency.defaulted {
+        ctx.warn(
+            "DEFAULT_IDEAL_EFFICIENCY",
+            "instrument.efficiency was omitted and defaulted to 1.0 (ideal 100% throughput for ArtPop 0.1.2 parity). Real observatories typically achieve ~0.35-0.45 end-to-end throughput (ground optical) or ~0.30-0.45 (space when parameterized by aperture diameter); set instrument.efficiency explicitly (even 1.0 if ideal throughput is intended, or use kind: \"instrumental\" / effective_area_m2 filter_curves) for realistic telescope SNR.",
+        );
+    } else if efficiency.value > 1.0 {
+        ctx.warn(
+            "EFFICIENCY_ABOVE_UNITY",
+            format!(
+                "instrument.efficiency is {} (> 1.0, exceeding 100% photon throughput); physical end-to-end throughput lies in (0, 1].",
+                efficiency.value
+            ),
+        );
+    }
+}
+
 impl InstrumentSpec {
     pub fn build(&self, ctx: &Ctx, pointer: &str) -> Result<Instrument> {
         let meters = |q: &Quantity| -> Result<f64> { crate::units::length_m(q, &format!("{pointer}/diameter")) };
-        let inst = match self {
+        let (inst, warn_eff) = match self {
             InstrumentSpec::Physical { photometric_systems, diameter, efficiency, read_noise_electrons, magnitude_system } => {
                 let cat = catalog();
                 let mut bands = Vec::new();
@@ -88,7 +150,10 @@ impl InstrumentSpec {
                     let fs = cat.system_filters(s).ok_or_else(|| Error::invalid(&format!("{pointer}/photometric_systems/{i}"), format!("Unknown photometric system '{s}'.")).with_details(json!({ "available": cat.systems })))?;
                     bands.extend(fs.into_iter().map(|f| BandProperties { name: f.name.clone(), dlam_angstrom: f.dlam_angstrom, lam_eff_angstrom: f.lam_eff_angstrom }));
                 }
-                Instrument { calibration: Calibration::Physical { bands, diameter_m: meters(diameter)?, efficiency: *efficiency }, read_noise: *read_noise_electrons, magnitude_system: magnitude_system.clone() }
+                (
+                    Instrument { calibration: Calibration::Physical { bands, diameter_m: meters(diameter)?, efficiency: efficiency.value }, read_noise: *read_noise_electrons, magnitude_system: magnitude_system.clone() },
+                    Some(*efficiency),
+                )
             }
             InstrumentSpec::Bandpasses { bands, diameter, efficiency, read_noise_electrons, magnitude_system } => {
                 let b = bands
@@ -101,7 +166,10 @@ impl InstrumentSpec {
                         })
                     })
                     .collect::<Result<_>>()?;
-                Instrument { calibration: Calibration::Physical { bands: b, diameter_m: meters(diameter)?, efficiency: *efficiency }, read_noise: *read_noise_electrons, magnitude_system: magnitude_system.clone() }
+                (
+                    Instrument { calibration: Calibration::Physical { bands: b, diameter_m: meters(diameter)?, efficiency: efficiency.value }, read_noise: *read_noise_electrons, magnitude_system: magnitude_system.clone() },
+                    Some(*efficiency),
+                )
             }
             InstrumentSpec::FilterCurves { catalog: c, diameter, efficiency, read_noise_electrons, magnitude_system } => {
                 let l = ctx.store().load(&c.artifact_id, &format!("{pointer}/catalog/artifact_id"), &["filters"])?;
@@ -115,6 +183,7 @@ impl InstrumentSpec {
                 }
                 // If every curve was imported as an effective area in m^2, use its exact integrated
                 // AB zero point directly (matches synphot/Pandeia without top-hat peak approximations).
+                // Effective area already incorporates full throughput, so efficiency=1.0 is physically exact.
                 if with_zp > 0 {
                     if !magnitude_system.eq_ignore_ascii_case("AB") {
                         return Err(Error::invalid(
@@ -122,28 +191,40 @@ impl InstrumentSpec {
                             "Effective-area filter curves yield AB zero points and require magnitude_system = \"AB\" (convert Vega/ST magnitudes first).",
                         ));
                     }
-                    artpop_core::error::require_positive(*efficiency, &format!("{pointer}/efficiency"), "Efficiency")?;
-                    let eff_off = 2.5 * efficiency.log10();
+                    artpop_core::error::require_positive(efficiency.value, &format!("{pointer}/efficiency"), "Efficiency")?;
+                    let eff_off = 2.5 * efficiency.value.log10();
                     let zero_points = entries
                         .iter()
                         .map(|e| (e["name"].as_str().unwrap_or_default().to_string(), e["ab_zero_point"].as_f64().unwrap() + eff_off))
                         .collect();
-                    Instrument { calibration: Calibration::Instrumental { zero_points }, read_noise: *read_noise_electrons, magnitude_system: magnitude_system.clone() }
+                    (
+                        Instrument { calibration: Calibration::Instrumental { zero_points }, read_noise: *read_noise_electrons, magnitude_system: magnitude_system.clone() },
+                        None,
+                    )
                 } else {
                     let bands = entries
                         .iter()
                         .map(|e| BandProperties { name: e["name"].as_str().unwrap_or_default().to_string(), dlam_angstrom: e["dlam_angstrom"].as_f64().unwrap_or(f64::NAN), lam_eff_angstrom: e["lam_eff_angstrom"].as_f64().unwrap_or(f64::NAN) })
                         .collect();
-                    Instrument { calibration: Calibration::Physical { bands, diameter_m: meters(diameter)?, efficiency: *efficiency }, read_noise: *read_noise_electrons, magnitude_system: magnitude_system.clone() }
+                    (
+                        Instrument { calibration: Calibration::Physical { bands, diameter_m: meters(diameter)?, efficiency: efficiency.value }, read_noise: *read_noise_electrons, magnitude_system: magnitude_system.clone() },
+                        Some(*efficiency),
+                    )
                 }
             }
-            InstrumentSpec::Instrumental { zero_points, magnitude_system, read_noise_electrons } => Instrument {
-                calibration: Calibration::Instrumental { zero_points: zero_points.iter().map(|(k, v)| (k.clone(), *v)).collect() },
-                read_noise: *read_noise_electrons,
-                magnitude_system: magnitude_system.clone(),
-            },
+            InstrumentSpec::Instrumental { zero_points, magnitude_system, read_noise_electrons } => (
+                Instrument {
+                    calibration: Calibration::Instrumental { zero_points: zero_points.iter().map(|(k, v)| (k.clone(), *v)).collect() },
+                    read_noise: *read_noise_electrons,
+                    magnitude_system: magnitude_system.clone(),
+                },
+                None,
+            ),
         };
         inst.validate().map_err(|e| e.under(pointer))?;
+        if let Some(eff) = warn_eff {
+            warn_physical_efficiency(ctx, eff);
+        }
         Ok(inst)
     }
 }

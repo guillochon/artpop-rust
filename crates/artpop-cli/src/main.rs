@@ -386,7 +386,7 @@ struct RgbCliArgs {
     /// Two or more aligned FITS inputs or observation artifact IDs (`F062=path.fits`, `F062=sha256:...`, or `path.fits`).
     #[arg(required = true, num_args = 2..)]
     bands: Vec<String>,
-    /// Rendering preset (`cluster` default: Rector/STScI warm hues, auto-stretch, PSF-matched chroma, Malin HDR, OKLab).
+    /// Rendering preset (`cluster` default: stars WB, PSF-matched chroma, Malin HDR; `galaxy`: calibrated AB colors / no WB, sky-grain floor, highlight roll-off).
     #[arg(long, value_enum, default_value_t = RgbPresetArg::Cluster)]
     preset: RgbPresetArg,
     /// Hue endpoints `BLUE,RED` in degrees (e.g. `240,15`).
@@ -422,7 +422,7 @@ struct RgbCliArgs {
     /// Shadow neutralization threshold in `(0, 1)`.
     #[arg(long)]
     neutral_shadows: Option<f64>,
-    /// White-balance strategy override (`stars`, `percentile`, or `none`).
+    /// White-balance strategy override (`stars`, `percentile` for uncalibrated raw counts, or `none` for calibrated flux/AB colors).
     #[arg(long, value_enum)]
     wb: Option<RgbWbArg>,
     /// Disable chroma-only PSF matching.
