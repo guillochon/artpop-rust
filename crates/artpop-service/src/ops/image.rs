@@ -788,9 +788,11 @@ fn ones3() -> [f64; 3] {
 #[serde(rename_all = "snake_case")]
 pub enum RgbPreset {
     /// Crowded globular cluster / rich starfield (Rector/STScI: warm amber hue_range `[240, 15]`,
-    /// `auto_sky`, `black_sigma=0.5`, PSF-matched chroma, star-peak WB, Malin diffuse HDR `0.5`, OKLab sat `1.25`).
+    /// Resolved star cluster / globular cluster core (`hue_range=[218, 16]`, `auto_sky`,
+    /// `black_sigma=0.5`, PSF-matched chroma, `stars` WB `25..90%`, Malin diffuse HDR `0.5`, OKLab sat `1.12`, `tame_halos`).
     Cluster,
-    /// Deep galaxy / LSB field (`hue_range=[240, 15]`, `auto_sky`, `black_sigma=0.3`, percentile WB, OKLab sat `1.15`).
+    /// Deep galaxy / LSB field (`hue_range=[218, 16]`, `auto_sky`, `black_sigma=-1.8` preserving two-sided sky grain,
+    /// `hdr_highlight_rolloff=0.80`, `desaturate_cores=0.90`, percentile WB, OKLab sat `1.15`).
     Galaxy,
     /// Wide multi-band mosaic overview (stronger Malin diffuse HDR `0.65` + bright-star halo taming).
     WideMosaic,
@@ -860,7 +862,9 @@ pub struct RgbRequest {
     /// (default `true` for `cluster`, `galaxy`, and `wide_mosaic` presets when `stretch` is omitted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_stretch: Option<bool>,
-    /// Black-point offset in units of measured luminance sky sigma (`black = black_sigma * sigma_L`, e.g. `0.5`; set `0.0` with negative `minimum` to preserve sky noise).
+    /// Black-point offset in units of measured luminance sky sigma (`black = black_sigma * sigma_L`).
+    /// Positive values (e.g. `0.5`) clip faint sky to pure black for high cluster contrast; negative values
+    /// (e.g. `-1.8`, default in `galaxy` preset) lift luminance before clamping to preserve natural two-sided sky grain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub black_sigma: Option<f64>,
     #[serde(default = "lower")]
@@ -933,40 +937,40 @@ pub fn resolve_rgb_preset(preset: Option<RgbPreset>) -> (f64, f64, artpop_io::pr
                 auto_stretch: true,
                 black_sigma: Some(0.5),
                 psf_match_chroma: true,
-                white_balance: Some(WhiteBalance::Stars { percentile_low: 70.0, percentile_high: 96.0 }),
+                white_balance: Some(WhiteBalance::Stars { percentile_low: 25.0, percentile_high: 90.0 }),
                 hdr_diffuse_strength: Some(0.5),
                 hdr_diffuse_scale: Some(30.0),
                 hdr_diffuse_ref_percentile: None,
                 hdr_highlight_rolloff: None,
                 chroma_sigma: Some(0.7),
-                saturation: Some(1.25),
+                saturation: Some(1.12),
                 gamma: None,
                 neutral_shadows: Some(0.12),
                 desaturate_cores: Some(0.88),
-                tame_halos: None,
+                tame_halos: Some(HaloTaming { threshold: 15.0, radius: 50.0, strength: 0.80 }),
                 crop: None,
                 bit_depth: None,
             },
         ),
         Some(RgbPreset::Galaxy) => (
-            8.0,
+            4.5,
             5.0,
             RgbAdvancedOptions {
                 hue_range: Some([218.0, 16.0]),
                 auto_sky: true,
                 auto_stretch: true,
-                black_sigma: Some(0.3),
+                black_sigma: Some(-1.8),
                 psf_match_chroma: false,
                 white_balance: Some(WhiteBalance::Percentile { q: 99.0 }),
                 hdr_diffuse_strength: None,
                 hdr_diffuse_scale: None,
                 hdr_diffuse_ref_percentile: None,
-                hdr_highlight_rolloff: None,
+                hdr_highlight_rolloff: Some(0.80),
                 chroma_sigma: Some(0.5),
                 saturation: Some(1.15),
                 gamma: None,
                 neutral_shadows: Some(0.10),
-                desaturate_cores: None,
+                desaturate_cores: Some(0.90),
                 tame_halos: None,
                 crop: None,
                 bit_depth: None,

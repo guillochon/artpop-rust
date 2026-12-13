@@ -523,7 +523,7 @@ pub fn render_brief(opts: &GenerateOptions) -> (String, Value) {
         }
         md.push_str("  ```\n");
         if let Some(ref hints) = observatory_hints {
-            md.push_str("- **Roman WFI plug-and-play blocks** *(native MIST v2.5 `Roman` filters `F062`/`F106`/`F184`, `0.11\"/px`, coadd PSF FWHMs `0.26\"` / `0.23\"` / `0.19\"`)*:\n");
+            md.push_str("- **Roman WFI plug-and-play blocks** *(quick-start default — zero extra downloads; native MIST v2.5 `Roman` filters `F062`/`F106`/`F184`, `0.11\"/px`, coadd PSF FWHMs `0.26\"` / `0.23\"` / `0.19\"`. Use `observatory-roman-wfi/scripts/fetch_roman_kit.py` [101 MiB NASA GSFC FITS PSFs] only when maximum optical PSF authenticity is requested)*:\n");
             md.push_str("  ```json\n");
             let roman_snip = serde_json::to_string_pretty(&json!({
                 "instrument": hints["instrument"],
@@ -662,7 +662,7 @@ pub fn render_brief(opts: &GenerateOptions) -> (String, Value) {
             ));
         }
         md.push_str(&format!(
-            "4. Run the simulation (`{cmd} simulate run` for single populations, or `{cmd} batch --jobs 8` + `source compose` + `observe artificial` + `image rgb` for multi-component scenes).\n"
+            "4. Run the simulation (`{cmd} simulate run` for single populations, or `{cmd} batch --jobs 8` + `source compose` + `observe artificial` + `image rgb` for multi-component scenes; inspect nested fields anytime via `{cmd} simulate run --help` or `{cmd} system schema --set operation=simulate.run`).\n"
         ));
         md.push_str("5. Check the returned `diagnostics` **and** visually inspect the PNG with your image viewer tool; refine stretch, framing, or color balance once if needed.\n");
         if wants_fits {

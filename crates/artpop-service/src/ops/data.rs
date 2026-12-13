@@ -23,6 +23,11 @@ pub const DEFAULT_MIST_V2_5_BASE_URL: &str = "https://mist.science/data/tarballs
 pub const DEFAULT_MIST_V2_5_MIRROR_INDEX_URL: &str =
     "https://github.com/johnnygreco/artpop-rust-mist-data/releases/download/v2.5-r1/mist-v2.5-index.json";
 
+/// Pinned SHA-256 digest of the published `v2.5-r1` `mist-v2.5-index.json` at
+/// `DEFAULT_MIST_V2_5_MIRROR_INDEX_URL` (6 hero systems, 180 `.zst` assets).
+pub const PINNED_MIST_V2_5_MIRROR_INDEX_SHA256: &str =
+    "e80900964b96ce5523e202ef37ecc363c5eb8e84ab684233e4053a35cd3f949a";
+
 /// Curated hero photometric systems served by the default MIST v2.5 fast mirror
 /// (`rotation = 0.4`, `[a/Fe] in {0.0, +0.4}`, full 15-point `[Fe/H]` grid).
 pub const FAST_MIRROR_SYSTEMS: &[&str] = &[
@@ -77,6 +82,19 @@ pub struct FileEntry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FetchSourceRecord {
+    pub fetch_source: String,
+    pub source_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_bytes: Option<u64>,
+    pub files_added: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DatasetManifest {
     pub schema_version: String,
     pub dataset_id: String,
@@ -100,6 +118,8 @@ pub struct DatasetManifest {
     pub archive_sha256: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<FetchSourceRecord>,
     pub manifest_id: String,
 }
 
@@ -193,7 +213,7 @@ pub fn load_manifest_for(ctx: &Ctx, data_dir_override: &Option<String>, ver: Mis
     let dir = data_dir(ctx, data_dir_override, pointer)?;
     let p = manifest_path(&dir, &id);
     let bytes = std::fs::read(&p).map_err(|_| {
-        let fetch_req = match ver {
+        let mut fetch_req = match ver {
             MistVersion::V2_5 => json!({
                 "schema_version": "1",
                 "version": "2.5",
@@ -203,6 +223,9 @@ pub fn load_manifest_for(ctx: &Ctx, data_dir_override: &Option<String>, ver: Mis
             }),
             MistVersion::V1_2 => json!({ "schema_version": "1", "version": "1.2", "photometric_system": system, "rotation": rotation }),
         };
+        if let Some(d) = data_dir_override {
+            fetch_req["data_dir"] = json!(d);
+        }
         let mut details = json!({
             "dataset_id": id,
             "version": ver.as_str(),
@@ -330,6 +353,7 @@ fn build_v2_5_manifest(root: &Path, system: String, mut files: Vec<FileEntry>, r
         source_url: None,
         archive_sha256: None,
         archive_bytes: None,
+        sources: Vec::new(),
         manifest_id: String::new(),
     };
     m.manifest_id = content_id(&m);
@@ -403,6 +427,7 @@ fn scan(root: &Path, registered_by: &str) -> Result<DatasetManifest> {
             source_url: None,
             archive_sha256: None,
             archive_bytes: None,
+            sources: Vec::new(),
             manifest_id: String::new(),
         };
         m.manifest_id = content_id(&m);
@@ -656,6 +681,9 @@ pub struct FetchRequest {
     /// Override the fast-mirror `mist-v2.5-index.json` URL (also configurable via `ARTPOP_MIST_MIRROR_URL`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror_index_url: Option<String>,
+    /// Optional pinned SHA-256 digest of the mirror index JSON (the default `v2.5-r1` index is pinned automatically).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_mirror_index_sha256: Option<String>,
     /// Pinned archive SHA-256 for upstream `.txz` downloads (in `"auto"` mode, setting this targets
     /// upstream directly; incompatible with `source: "mirror"`, which verifies per-file index digests).
     #[serde(default)]
@@ -775,6 +803,7 @@ enum MirrorOutcome {
     Fetched {
         entries: Vec<FileEntry>,
         index_url: String,
+        index_sha256: String,
         compressed_bytes: u64,
     },
     Unavailable(String),
@@ -798,10 +827,17 @@ fn is_retryable_ureq_err(err: &ureq::Error) -> bool {
     }
 }
 
+struct ExistingV25State {
+    files: std::collections::BTreeMap<String, FileEntry>,
+    sources: Vec<FetchSourceRecord>,
+    replaced_import_root: Option<PathBuf>,
+}
+
 /// Read manifest entries whose files are currently present in `final_dir` with matching byte length.
 /// (Size-only fast check; full SHA-256 verification runs on every read or via `data.verify` / `force=true`.)
-fn read_existing_present_v2_5(dir: &Path, id: &str, final_dir: &Path) -> (std::collections::BTreeMap<String, FileEntry>, Option<PathBuf>) {
-    let mut by_name = std::collections::BTreeMap::new();
+fn read_existing_present_v2_5(dir: &Path, id: &str, final_dir: &Path) -> ExistingV25State {
+    let mut files = std::collections::BTreeMap::new();
+    let mut sources = Vec::new();
     let mut replaced_import_root = None;
     if let Ok(existing_bytes) = std::fs::read(manifest_path(dir, id))
         && let Ok(existing_manifest) = serde_json::from_slice::<DatasetManifest>(&existing_bytes)
@@ -809,14 +845,15 @@ fn read_existing_present_v2_5(dir: &Path, id: &str, final_dir: &Path) -> (std::c
         if existing_manifest.root != final_dir {
             replaced_import_root = Some(existing_manifest.root);
         } else if final_dir.is_dir() {
+            sources = existing_manifest.sources;
             for f in existing_manifest.files {
                 if std::fs::metadata(final_dir.join(&f.name)).is_ok_and(|meta| meta.is_file() && meta.len() == f.bytes) {
-                    by_name.insert(f.name.clone(), f);
+                    files.insert(f.name.clone(), f);
                 }
             }
         }
     }
-    (by_name, replaced_import_root)
+    ExistingV25State { files, sources, replaced_import_root }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -829,9 +866,10 @@ fn commit_v2_5_entries(
     grid_name: &str,
     system: String,
     new_entries: Vec<FileEntry>,
+    record: FetchSourceRecord,
 ) -> Result<DatasetManifest> {
-    let (mut by_name, replaced_import_root) = read_existing_present_v2_5(dir, id, final_dir);
-    if let Some(old_root) = replaced_import_root {
+    let mut existing = read_existing_present_v2_5(dir, id, final_dir);
+    if let Some(old_root) = existing.replaced_import_root {
         ctx.warn(
             "IMPORTED_ROOT_REPLACED",
             format!(
@@ -846,14 +884,17 @@ fn commit_v2_5_entries(
             let src = extract_dir.join(&f.name);
             let dst = final_dir.join(&f.name);
             std::fs::rename(&src, &dst).map_err(|e| Error::io(e.to_string()))?;
-            by_name.insert(f.name.clone(), f);
+            existing.files.insert(f.name.clone(), f);
         }
-        by_name.into_values().collect()
+        existing.files.into_values().collect()
     } else {
         swap_in_dir(dir, extract_dir, final_dir, grid_name)?;
         new_entries
     };
-    build_v2_5_manifest(final_dir, system, merged_entries, "data.fetch")
+    let mut m = build_v2_5_manifest(final_dir, system, merged_entries, "data.fetch")?;
+    existing.sources.push(record);
+    m.sources = existing.sources;
+    Ok(m)
 }
 
 fn validate_v2_5_header(
@@ -1043,13 +1084,16 @@ fn download_mirror_file(
     Ok(FileEntry { name: item.name.clone(), bytes: written, sha256: file_sha, feh: f_feh, afe: f_afe, rotation: f_rot })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn try_fetch_v2_5_mirror(
+    ctx: &Ctx,
     id: &str,
     system: &str,
     needed_targets: &[(f64, f64, f64)],
     extract_dir: &Path,
     max_bytes: u64,
     mirror_override: &Option<String>,
+    expected_index_sha256: Option<&str>,
     strict: bool,
 ) -> Result<MirrorOutcome> {
     use std::sync::Mutex;
@@ -1080,6 +1124,19 @@ fn try_fetch_v2_5_mirror(
     if let Err(e) = index_resp.into_body().into_with_config().limit(16 * 1024 * 1024).reader().read_to_end(&mut index_bytes) {
         let msg = format!("Failed reading fast mirror index {index_url}: {e}");
         return if strict { Err(Error::new(ErrorCode::NetworkError, msg)) } else { Ok(MirrorOutcome::Unavailable(msg)) };
+    }
+    let index_sha256 = sha256_hex(&index_bytes);
+    let pinned_index = if index_url == DEFAULT_MIST_V2_5_MIRROR_INDEX_URL {
+        Some(PINNED_MIST_V2_5_MIRROR_INDEX_SHA256)
+    } else {
+        None
+    };
+    let expected_idx = expected_index_sha256.or(pinned_index);
+    if let Some(expected) = expected_idx
+        && !expected.eq_ignore_ascii_case(&index_sha256)
+    {
+        return Err(Error::new(ErrorCode::DataCorrupt, "Downloaded mirror index does not match its pinned SHA-256.")
+            .with_details(json!({ "expected": expected, "received": index_sha256, "mirror_index_url": index_url })));
     }
     let index: MirrorIndex = match serde_json::from_slice::<MirrorIndex>(&index_bytes) {
         Ok(v) if v.schema_version == "1" && v.mist_version == "2.5" => v,
@@ -1134,6 +1191,12 @@ fn try_fetch_v2_5_mirror(
             "Requested mirror slice expands beyond max_extracted_bytes; pass rotation/alpha_enhancements/feh_values or raise max_extracted_bytes.",
         )
         .with_details(json!({ "max_extracted_bytes": max_bytes, "required_bytes": total_uncompressed })));
+    }
+    if expected_idx.is_none() {
+        ctx.warn(
+            "UNPINNED_CHECKSUM",
+            format!("Custom mirror index {index_url} is not pinned (SHA-256 {index_sha256}); pass expected_mirror_index_sha256 to verify."),
+        );
     }
     let total_compressed: u64 = matched.iter().map(|f| f.compressed_bytes).sum();
     let total_files = matched.len();
@@ -1226,6 +1289,7 @@ fn try_fetch_v2_5_mirror(
     Ok(MirrorOutcome::Fetched {
         entries,
         index_url,
+        index_sha256,
         compressed_bytes: total_compressed,
     })
 }
@@ -1365,10 +1429,25 @@ pub fn fetch(ctx: &Ctx, req: FetchRequest) -> Result<OpOutput> {
     if ver == MistVersion::V1_2 && req.mirror_index_url.is_some() {
         return Err(Error::invalid("/mirror_index_url", "mirror_index_url is only supported for MIST v2.5."));
     }
+    if req.expected_mirror_index_sha256.is_some() && (ver == MistVersion::V1_2 || req.source == FetchSource::Upstream) {
+        return Err(Error::invalid(
+            "/expected_mirror_index_sha256",
+            "expected_mirror_index_sha256 is only supported for MIST v2.5 mirror fetches (use source=\"auto\" or source=\"mirror\").",
+        ));
+    }
 
     let eff_rot = req.rotation.unwrap_or(0.4);
     let dir = data_dir(ctx, &req.data_dir, "/data_dir")?;
     let id = dataset_id_for(ver, eff_rot, &system);
+
+    let annotate_slice_status = |out: &mut Value| {
+        let full_complete = out["complete"].as_bool().unwrap_or(false);
+        out["requested_slice_complete"] = json!(true);
+        out["full_grid_complete"] = json!(full_complete);
+        if let Some(ref fehs) = req.feh_values {
+            out["requested_feh_values"] = json!(fehs);
+        }
+    };
 
     // Idempotent fast path: skip network download when a registered manifest already covers the requested slice.
     let mp = manifest_path(&dir, &id);
@@ -1379,6 +1458,7 @@ pub fn fetch(ctx: &Ctx, req: FetchRequest) -> Result<OpOutput> {
     {
         ctx.note_data(existing.manifest_id.clone());
         let mut out = summary(&existing);
+        annotate_slice_status(&mut out);
         out["manifest_path"] = json!(mp);
         out["already_registered"] = json!(true);
         if let Some(u) = existing.source_url {
@@ -1389,6 +1469,9 @@ pub fn fetch(ctx: &Ctx, req: FetchRequest) -> Result<OpOutput> {
         }
         if let Some(b) = existing.archive_bytes {
             out["archive_bytes"] = json!(b);
+        }
+        if !existing.sources.is_empty() {
+            out["sources"] = json!(existing.sources);
         }
         return Ok(OpOutput::new(out));
     }
@@ -1427,7 +1510,7 @@ pub fn fetch(ctx: &Ctx, req: FetchRequest) -> Result<OpOutput> {
         let existing_files = if req.force {
             std::collections::BTreeMap::new()
         } else {
-            read_existing_present_v2_5(&dir, &id, &final_dir).0
+            read_existing_present_v2_5(&dir, &id, &final_dir).files
         };
         let needed_targets: Vec<(f64, f64, f64)> = all_targets
             .into_iter()
@@ -1439,10 +1522,28 @@ pub fn fetch(ctx: &Ctx, req: FetchRequest) -> Result<OpOutput> {
             .collect();
         let extract_dir = staging.join(&grid_name);
         std::fs::create_dir_all(&extract_dir).map_err(|e| Error::io(e.to_string()))?;
-        match try_fetch_v2_5_mirror(&id, &system, &needed_targets, &extract_dir, limit, &req.mirror_index_url, req.source == FetchSource::Mirror)? {
-            MirrorOutcome::Fetched { entries, index_url, compressed_bytes } => {
+        match try_fetch_v2_5_mirror(
+            ctx,
+            &id,
+            &system,
+            &needed_targets,
+            &extract_dir,
+            limit,
+            &req.mirror_index_url,
+            req.expected_mirror_index_sha256.as_deref(),
+            req.source == FetchSource::Mirror,
+        )? {
+            MirrorOutcome::Fetched { entries, index_url, index_sha256, compressed_bytes } => {
                 let downloaded_count = entries.len();
-                let mut m = commit_v2_5_entries(ctx, &dir, &id, &final_dir, &extract_dir, &grid_name, system, entries)?;
+                let rec = FetchSourceRecord {
+                    fetch_source: "mirror".into(),
+                    source_url: index_url.clone(),
+                    archive_sha256: None,
+                    index_sha256: Some(index_sha256.clone()),
+                    archive_bytes: Some(compressed_bytes),
+                    files_added: downloaded_count,
+                };
+                let mut m = commit_v2_5_entries(ctx, &dir, &id, &final_dir, &extract_dir, &grid_name, system, entries, rec)?;
                 m.source_url = Some(index_url.clone());
                 m.archive_sha256 = None;
                 m.archive_bytes = Some(compressed_bytes);
@@ -1450,11 +1551,14 @@ pub fn fetch(ctx: &Ctx, req: FetchRequest) -> Result<OpOutput> {
                 drop(cleanup);
                 ctx.note_data(m.manifest_id.clone());
                 let mut out = summary(&m);
+                annotate_slice_status(&mut out);
                 out["manifest_path"] = json!(p);
                 out["source_url"] = json!(index_url);
                 out["fetch_source"] = json!("mirror");
+                out["mirror_index_sha256"] = json!(index_sha256);
                 out["files_downloaded"] = json!(downloaded_count);
                 out["archive_bytes"] = json!(compressed_bytes);
+                out["sources"] = json!(m.sources);
                 return Ok(OpOutput::new(out));
             }
             MirrorOutcome::Unavailable(reason) => {
@@ -1605,7 +1709,15 @@ pub fn fetch(ctx: &Ctx, req: FetchRequest) -> Result<OpOutput> {
             let (hasher_bytes, digest) = dl_res?;
             let new_entries = extract_res?;
             verify_archive_digest(ctx, &id, &url, &digest, req.expected_sha256.as_deref())?;
-            let manifest = commit_v2_5_entries(ctx, &dir, &id, &final_dir, &extract_dir, &grid_name, system, new_entries)?;
+            let rec = FetchSourceRecord {
+                fetch_source: "upstream".into(),
+                source_url: url.clone(),
+                archive_sha256: Some(digest.clone()),
+                index_sha256: None,
+                archive_bytes: Some(hasher_bytes),
+                files_added: new_entries.len(),
+            };
+            let manifest = commit_v2_5_entries(ctx, &dir, &id, &final_dir, &extract_dir, &grid_name, system, new_entries, rec)?;
             (manifest, hasher_bytes, digest)
         }
     };
@@ -1613,10 +1725,21 @@ pub fn fetch(ctx: &Ctx, req: FetchRequest) -> Result<OpOutput> {
     m.source_url = Some(url.clone());
     m.archive_sha256 = Some(digest.clone());
     m.archive_bytes = Some(hasher_bytes);
+    if ver == MistVersion::V1_2 {
+        m.sources = vec![FetchSourceRecord {
+            fetch_source: "upstream".into(),
+            source_url: url.clone(),
+            archive_sha256: Some(digest.clone()),
+            index_sha256: None,
+            archive_bytes: Some(hasher_bytes),
+            files_added: m.files.len(),
+        }];
+    }
     let p = write_manifest(&dir, &m)?;
     drop(cleanup);
     ctx.note_data(m.manifest_id.clone());
     let mut out = summary(&m);
+    annotate_slice_status(&mut out);
     out["manifest_path"] = json!(p);
     out["source_url"] = json!(url);
     out["fetch_source"] = json!("upstream");
@@ -1625,6 +1748,9 @@ pub fn fetch(ctx: &Ctx, req: FetchRequest) -> Result<OpOutput> {
     }
     out["archive_sha256"] = json!(digest);
     out["archive_bytes"] = json!(hasher_bytes);
+    if !m.sources.is_empty() {
+        out["sources"] = json!(m.sources);
+    }
     Ok(OpOutput::new(out))
 }
 

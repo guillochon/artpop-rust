@@ -1919,10 +1919,17 @@ pub fn render_multiband_rgb(
         }
     }
 
+    // Optional negative `black_sigma` lifts luminance BEFORE clamping at 0.0 so two-sided
+    // Gaussian sky noise survives in a single pass without clipping empty sky to pure black.
+    // Positive `black_sigma` behaves identically to before: clamp at 0.0 then subtract `black_sigma * sig_l`.
+    let raw_black_offset = adv.black_sigma.unwrap_or(0.0) * sig_l;
+    let neg_sky_lift = (-raw_black_offset).max(0.0);
+    let black_offset = raw_black_offset.max(0.0);
+
     // Optional Malin diffuse-light HDR compression (`Lw /= (1 + model / ref)^strength`).
     let mut lw = Image::zeros(dw, dh);
     for i in 0..npix {
-        lw.data[i] = lum_plane.data[i].max(0.0);
+        lw.data[i] = (lum_plane.data[i] + neg_sky_lift).max(0.0);
     }
     if let Some(hdr_str) = adv.hdr_diffuse_strength
         && hdr_str > 0.0
@@ -1944,9 +1951,8 @@ pub fn render_multiband_rgb(
         }
     }
 
-    let black_offset = adv.black_sigma.unwrap_or(0.0) * sig_l;
     let (resolved_stretch, auto_stretch_applied) = if adv.auto_stretch {
-        compute_auto_stretch(&lw.data, &valid, black_offset, sig_l, q, stretch_value)
+        compute_auto_stretch(&lw.data, &valid, black_offset, neg_sky_lift, sig_l, q, stretch_value)
     } else {
         (stretch_value, false)
     };
@@ -2164,8 +2170,8 @@ pub fn render_multiband_rgb(
 
 /// Calibrate a scale-invariant Lupton asinh `stretch` from sky noise and signal percentiles
 /// so any object/zero-point renders cleanly without manual trial-and-error.
-fn compute_auto_stretch(lw: &[f64], valid: &[bool], black_offset: f64, sig_l: f64, q: f64, fallback: f64) -> (f64, bool) {
-    let thresh = (4.0 * sig_l).max(0.0);
+fn compute_auto_stretch(lw: &[f64], valid: &[bool], black_offset: f64, neg_sky_lift: f64, sig_l: f64, q: f64, fallback: f64) -> (f64, bool) {
+    let thresh = (4.0 * sig_l).max(0.0) + neg_sky_lift;
     let mut sig_pos = Vec::new();
     let mut all_pos = Vec::new();
     for (i, &v) in lw.iter().enumerate() {
@@ -2196,7 +2202,13 @@ fn compute_auto_stretch(lw: &[f64], valid: &[bool], black_offset: f64, sig_l: f6
     let s_mid = if p_mid > 0.0 { p_mid * q / (0.30 * q).sinh().max(1e-12) } else { s_hi };
     let mut s = (s_mid * s_hi).sqrt();
     if sig_l > 0.0 && sig_l.is_finite() {
-        let sky_floor = 14.0 * sig_l;
+        // When `neg_sky_lift > 0` (negative `black_sigma`), keep sky median near dark charcoal (~0.03-0.05)
+        // and display sky RMS near ~3-5 DN rather than washing out the lifted sky pedestal.
+        let sky_floor = if neg_sky_lift > 0.0 {
+            (48.0 * sig_l).max(neg_sky_lift / 0.045)
+        } else {
+            14.0 * sig_l
+        };
         if s < sky_floor {
             s = sky_floor;
         }
@@ -2670,6 +2682,19 @@ mod tests {
         let (_, d_noise) = render_multiband_rgb(&sparse_bands, false, 5.0, 0.8, -0.15, Origin::Lower, 256, &adv_noise).unwrap();
         assert!(d_noise.display_sky_rms_dn > 0.5, "expected measurable sky noise RMS, got {}", d_noise.display_sky_rms_dn);
         assert!(d_noise.zero_fraction < 0.05, "expected low zero clipping with negative minimum, got {}", d_noise.zero_fraction);
+
+        // Negative black_sigma preserves two-sided sky noise in a single auto-stretch pass (default in galaxy preset).
+        let adv_neg_bs = RgbAdvancedOptions {
+            auto_sky: true,
+            auto_stretch: true,
+            black_sigma: Some(-1.8),
+            hdr_highlight_rolloff: Some(0.80),
+            ..Default::default()
+        };
+        let (_, d_neg_bs) = render_multiband_rgb(&sparse_bands, false, 8.0, 5.0, 0.0, Origin::Lower, 256, &adv_neg_bs).unwrap();
+        assert!(d_neg_bs.auto_stretch_applied);
+        assert!(d_neg_bs.zero_fraction < 0.06, "expected low zero clipping with negative black_sigma, got {}", d_neg_bs.zero_fraction);
+        assert!(d_neg_bs.display_sky_rms_dn > 0.5, "expected natural sky noise RMS, got {}", d_neg_bs.display_sky_rms_dn);
 
         // Validation guardrails.
         assert!(render_multiband_rgb(&bands[..1], false, 8.0, 5.0, 0.0, Origin::Lower, 256, &RgbAdvancedOptions::default()).is_err());

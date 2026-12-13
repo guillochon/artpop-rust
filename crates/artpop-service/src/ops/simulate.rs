@@ -123,6 +123,9 @@ fn default_rgb_preset() -> RgbPreset {
 fn default_rgb_max_size() -> usize {
     1200
 }
+fn default_rgb_origin() -> Origin {
+    Origin::Lower
+}
 
 /// Directly render a presentation-grade color RGB PNG from the simulated bands in memory
 /// (no intermediate FITS files required).
@@ -141,12 +144,18 @@ pub struct SimulateRgbSpec {
     /// Maximum output side in pixels (default: `1200`).
     #[serde(default = "default_rgb_max_size")]
     pub max_size: usize,
+    /// Image vertical origin (`lower` FITS convention [default] or `upper`).
+    #[serde(default = "default_rgb_origin")]
+    pub origin: Origin,
     /// Optional explicit asinh stretch scale (omit to use automatic scale-invariant `auto_stretch`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stretch: Option<f64>,
     /// Optional asinh softening Q (overrides preset).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub q: Option<f64>,
+    /// Flux floor subtracted from every scaled band before combining luminance (`I_k * eff_scale_k - minimum`; negative values preserve two-sided sky grain).
+    #[serde(default)]
+    pub minimum: f64,
     /// Optional perceptual OKLab saturation multiplier (overrides preset).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub saturation: Option<f64>,
@@ -162,7 +171,7 @@ pub struct SimulateRgbSpec {
     /// Optional per-band multiplicative flux scales (matching `bands` or `observations` order).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scales: Option<Vec<f64>>,
-    /// Optional white-balance override (`stars`, `region`, `percentile`, or omit/null to keep preset).
+    /// Optional white-balance override (`stars`, `region`, `percentile`, `color`, `none`, or omit/null to keep preset).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub white_balance: Option<artpop_io::preview::WhiteBalance>,
     /// Set `true` to disable white balancing from the preset.
@@ -171,7 +180,7 @@ pub struct SimulateRgbSpec {
     /// Optional full-frame block sky subtraction override.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_sky: Option<bool>,
-    /// Optional black-point offset in units of luminance sky sigma.
+    /// Optional black-point offset in units of luminance sky sigma (positive clips faint sky; negative e.g. `-1.8` preserves two-sided sky grain).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub black_sigma: Option<f64>,
     /// Optional chroma-only PSF matching override.
@@ -180,6 +189,9 @@ pub struct SimulateRgbSpec {
     /// Optional diffuse-light HDR smoothing scale (output pixels).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdr_diffuse_scale: Option<f64>,
+    /// Optional percentile of the diffuse-light HDR model above which compression engages (default `99.0`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hdr_diffuse_ref_percentile: Option<f64>,
     /// Optional soft highlight roll-off knee in `(0, 1)`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hdr_highlight_rolloff: Option<f64>,
@@ -1025,6 +1037,9 @@ pub fn run(ctx: &Ctx, mut req: RunRequest) -> Result<OpOutput> {
         if let Some(hs) = rgb_spec.hdr_diffuse_scale {
             adv.hdr_diffuse_scale = Some(hs);
         }
+        if let Some(hp) = rgb_spec.hdr_diffuse_ref_percentile {
+            adv.hdr_diffuse_ref_percentile = Some(hp);
+        }
         if let Some(hr) = rgb_spec.hdr_highlight_rolloff {
             adv.hdr_highlight_rolloff = if hr > 0.0 { Some(hr) } else { None };
         }
@@ -1084,7 +1099,7 @@ pub fn run(ctx: &Ctx, mut req: RunRequest) -> Result<OpOutput> {
             });
         }
         let identity_3band = matches!(rgb_spec.preset, RgbPreset::Lupton) && band_inputs.len() == 3 && adv.hue_range.is_none();
-        let (png, diag) = artpop_io::preview::render_multiband_rgb(&band_inputs, identity_3band, q, stretch, 0.0, Origin::Lower, rgb_spec.max_size.clamp(16, 8192), &adv)?;
+        let (png, diag) = artpop_io::preview::render_multiband_rgb(&band_inputs, identity_3band, q, stretch, rgb_spec.minimum, rgb_spec.origin, rgb_spec.max_size.clamp(16, 8192), &adv)?;
         let png_bytes = png.len();
         if let Some((ref dir_raw, ref dir_path)) = out_dir_path {
             let dest = dir_path.join(&rgb_spec.filename);
@@ -1101,6 +1116,8 @@ pub fn run(ctx: &Ctx, mut req: RunRequest) -> Result<OpOutput> {
                 "preset": rgb_spec.preset,
                 "q": q,
                 "stretch": diag.resolved_stretch,
+                "minimum": rgb_spec.minimum,
+                "origin": rgb_spec.origin,
                 "advanced": adv,
                 "diagnostics": diag,
                 "media_type": "image/png"

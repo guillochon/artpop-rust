@@ -757,6 +757,38 @@ fn text_summary(v: &Value) -> String {
     s
 }
 
+fn resolve_schema_ref<'a>(root: &'a Value, node: &'a Value) -> Option<&'a Value> {
+    let r = node
+        .get("$ref")
+        .and_then(Value::as_str)
+        .or_else(|| node.get("anyOf").and_then(Value::as_array).and_then(|arr| arr.iter().find_map(|v| v.get("$ref").and_then(Value::as_str))))
+        .or_else(|| node.get("allOf").and_then(Value::as_array).and_then(|arr| arr.iter().find_map(|v| v.get("$ref").and_then(Value::as_str))))?;
+    let key = r.strip_prefix("#/$defs/").or_else(|| r.strip_prefix("#/definitions/"))?;
+    root.get("$defs").or_else(|| root.get("definitions")).and_then(|d| d.get(key))
+}
+
+fn summarize_nested_fields(root: &Value, node: &Value, depth: usize) -> Option<String> {
+    let target = resolve_schema_ref(root, node).unwrap_or(node);
+    let props = target.get("properties").and_then(Value::as_object)?;
+    if props.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for (k, v) in props {
+        if k == "schema_version" {
+            continue;
+        }
+        if depth > 0
+            && let Some(sub) = summarize_nested_fields(root, v, depth - 1)
+        {
+            parts.push(format!("{k} {{ {sub} }}"));
+        } else {
+            parts.push(k.clone());
+        }
+    }
+    if parts.is_empty() { None } else { Some(parts.join(", ")) }
+}
+
 /// Format schema-driven human help for a single operation.
 fn print_operation_help(d: &registry::OperationDef) {
     let (domain, action) = d.id.split_once('.').unwrap_or((d.id, ""));
@@ -788,8 +820,11 @@ fn print_operation_help(d: &registry::OperationDef) {
             if !desc.is_empty() {
                 println!("      {desc}");
             }
+            if let Some(nested) = summarize_nested_fields(&schema, prop, 1) {
+                println!("      fields: {nested}");
+            }
         }
-        println!();
+        println!("  (Full JSON Schema: `artpop-rust system schema --set operation={}`)\n", d.id);
     }
     let lim = artpop_service::config::Limits::default();
     let mut lim_parts: Vec<String> = Vec::new();

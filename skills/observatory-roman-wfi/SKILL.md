@@ -7,9 +7,10 @@ description: Simulate Roman Space Telescope WFI observations in artpop-rust.
 
 Use this skill whenever simulating Nancy Grace Roman Space Telescope Wide Field Instrument (WFI) observations in `artpop-rust`.
 
-## 1. Quick Fetch & Import (Zero Dependencies)
+## 1. Quick-Start Analytic PSF vs. Official NASA GSFC PSF Kit
 
-Run the bundled stdlib script (`scripts/fetch_roman_kit.py`, located alongside this `SKILL.md`) to download verified NASA GSFC PSFs, NASA Technical Information v1.6 effective areas & zero points, and optionally MIST v2.5 native AB Roman isochrones. By default it writes into `~/.artpop-rust/{artifacts,data}`, matching `artpop-rust mcp serve` and CLI defaults (override with `--artifact-dir` / `--data-dir` if customized):
+- **Fast one-shot / quick-start default (zero extra downloads):** Use inline Moffat PSFs with 6 spider vanes (`spider_vanes: 6`, coadd FWHMs `F062 = 0.26"`, `F106 = 0.23"`, `F184 = 0.19"`) and `instrument: {"kind": "instrumental", "zero_points": {"F062": 26.607, "F106": 26.352, "F184": 25.913}, "read_noise_electrons": 5.6}`.
+- **Maximum optical authenticity (official NASA GSFC FITS PSFs + effective-area curves, ~101 MiB download):** Run the bundled stdlib script (`scripts/fetch_roman_kit.py`, located alongside this `SKILL.md`) to download verified NASA GSFC PSFs, NASA Technical Information v1.6 effective areas & zero points, and optionally MIST v2.5 native AB Roman isochrones. By default it writes into `~/.artpop-rust/{artifacts,data}`, matching `artpop-rust mcp serve` and CLI defaults (override with `--artifact-dir` / `--data-dir` if customized):
 
 ```bash
 python3 <skill-dir>/scripts/fetch_roman_kit.py \

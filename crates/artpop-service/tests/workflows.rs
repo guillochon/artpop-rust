@@ -599,6 +599,7 @@ fn simulate_run_rgb_only_optional_clean_fits_grid_smooth_light_and_stale_lock() 
     let diag = &sim_png["result"]["stages"]["rgb"]["diagnostics"];
     assert_eq!(diag["auto_stretch_applied"], true);
     assert!(diag["luma_percentiles"][2].as_f64().unwrap() > 0.15, "diag={diag}");
+    assert!(diag["zero_fraction"].as_f64().unwrap() < 0.08, "galaxy preset should preserve sky grain instead of black-clipping: diag={diag}");
 
     // 2. Optional clean FITS via `fits_planes: ["image"]` alongside RGB PNG:
     //    writes calibrated `*_image.fits` ONLY (no `*_source_counts.fits` or `*_raw_counts.fits`).
@@ -875,6 +876,9 @@ fn spiral_model_inline_pop_inline_psf_fits_wcs_numeric_version_and_zero_artifact
                     "preset": "galaxy",
                     "disable_white_balance": true,
                     "scales": [1.05, 1.0, 0.95],
+                    "minimum": -0.02,
+                    "origin": "lower",
+                    "hdr_diffuse_ref_percentile": 98.5,
                     "neutral_shadows": 0.12,
                     "desaturate_cores": 0.9
                 }
@@ -1378,6 +1382,7 @@ fn mist_v2_5_fast_mirror_targeted_fetch_merge_and_fallback() {
         "systems": { "Roman": { "files": index_files } },
     }))
     .unwrap();
+    let index_sha = sha_hex(&index_json);
     routes.insert("/mist-v2.5-index.json".into(), index_json);
     routes.insert("/bad-index.json".into(), b"{not valid json".to_vec());
 
@@ -1468,7 +1473,21 @@ fn mist_v2_5_fast_mirror_targeted_fetch_merge_and_fallback() {
 
     let e = Env::new_with_network("mist-v25-mirror");
 
-    // 1. Targeted 1-file mirror fetch (`feh_values: [-1.5]`) succeeds with zero UNPINNED_CHECKSUM warnings.
+    // 1. Targeted 1-file mirror fetch (`feh_values: [-1.5]`) with pinned `expected_mirror_index_sha256`
+    //    succeeds with zero UNPINNED_CHECKSUM warnings, `requested_slice_complete: true`, and rejects bad index SHA.
+    let bad_idx_sha = e.err(
+        "data.fetch",
+        json!({
+            "photometric_system": "Roman",
+            "rotation": 0.4,
+            "alpha_enhancements": [0.4],
+            "feh_values": [-1.5],
+            "mirror_index_url": mirror_url,
+            "expected_mirror_index_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        }),
+    );
+    assert_eq!(bad_idx_sha["code"], "DATA_CORRUPT");
+
     let f1 = e.ok(
         "data.fetch",
         json!({
@@ -1477,22 +1496,31 @@ fn mist_v2_5_fast_mirror_targeted_fetch_merge_and_fallback() {
             "alpha_enhancements": [0.4],
             "feh_values": [-1.5],
             "mirror_index_url": mirror_url,
+            "expected_mirror_index_sha256": index_sha,
         }),
     );
     assert_eq!(f1["result"]["fetch_source"], "mirror");
     assert_eq!(f1["result"]["files_downloaded"], 1);
     assert_eq!(f1["result"]["files"], 1);
+    assert_eq!(f1["result"]["requested_slice_complete"], true);
+    assert_eq!(f1["result"]["full_grid_complete"], false);
+    assert_eq!(f1["result"]["requested_feh_values"], json!([-1.5]));
+    assert_eq!(f1["result"]["mirror_index_sha256"], index_sha);
+    assert_eq!(f1["result"]["sources"].as_array().unwrap().len(), 1);
     assert!(!f1["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "UNPINNED_CHECKSUM"));
 
-    // On-grid `isochrone.mist` works immediately; off-grid reports exact missing [Fe/H] corner hint.
+    // On-grid `isochrone.mist` works immediately; off-grid reports exact missing [Fe/H] corner hint (including explicit `data_dir`).
+    let custom_data_dir = e.path("data");
     let iso_on = e.ok("isochrone.mist", json!({ "log_age_yr": 10.0, "feh": -1.5, "alpha_enhancement": 0.4, "photometric_systems": ["Roman"], "magnitude_system": "AB" }));
     assert_eq!(iso_on["status"], "completed");
-    let miss_feh = e.err("isochrone.mist", json!({ "log_age_yr": 10.0, "feh": -1.625, "alpha_enhancement": 0.4, "photometric_systems": ["Roman"], "magnitude_system": "AB" }));
+    let miss_feh = e.err("isochrone.mist", json!({ "log_age_yr": 10.0, "feh": -1.625, "alpha_enhancement": 0.4, "photometric_systems": ["Roman"], "magnitude_system": "AB", "data_dir": custom_data_dir }));
     assert_eq!(miss_feh["code"], "DATA_MISSING");
     assert_eq!(miss_feh["details"]["missing_feh_values"], json!([-1.75]));
     assert_eq!(miss_feh["details"]["fetch_request"]["request"]["feh_values"], json!([-1.75]));
+    assert_eq!(miss_feh["details"]["fetch_request"]["request"]["data_dir"], json!(custom_data_dir));
 
-    // 2. Incremental merge skips already-verified `-1.5` and downloads only `-1.75`.
+    // 2. Incremental merge via unpinned custom mirror warns UNPINNED_CHECKSUM, skips `-1.5`, downloads `-1.75`,
+    //    and preserves both fetch records in `sources[]`.
     let f2 = e.ok(
         "data.fetch",
         json!({
@@ -1506,6 +1534,8 @@ fn mist_v2_5_fast_mirror_targeted_fetch_merge_and_fallback() {
     assert_eq!(f2["result"]["fetch_source"], "mirror");
     assert_eq!(f2["result"]["files_downloaded"], 1);
     assert_eq!(f2["result"]["files"], 2);
+    assert_eq!(f2["result"]["sources"].as_array().unwrap().len(), 2);
+    assert!(f2["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "UNPINNED_CHECKSUM"));
     let m150_asset = format!("/assets/{}.zst", artpop_core::mist::file_name_for(artpop_core::mist::MistVersion::V2_5, -1.5, 0.4, 0.4, "Roman"));
     assert_eq!(hits.lock().unwrap().get(&m150_asset).copied().unwrap_or(0), 1, "-1.5 asset must not be re-downloaded");
 
