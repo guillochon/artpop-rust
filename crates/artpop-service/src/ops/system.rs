@@ -422,16 +422,17 @@ pub fn estimate(ctx: &Ctx, mut req: EstimateRequest) -> Result<OpOutput> {
     let (obj, exec) = ctx.svc.prepare(req.request).map_err(|e| e.under("/request"))?;
     let resolved = (d.validate)(Value::Object(obj)).map_err(|e| e.under("/request"))?;
     let mut est = json!({ "operation": d.id, "cost": d.cost, "stochastic": d.stochastic });
-    if matches!(d.id, "simulate.run" | "simulate.scene") && resolved["field"].is_object() {
+    if matches!(d.id, "simulate.run" | "simulate.scene") {
         let nested = Ctx {
             svc: ctx.svc, exec: exec.clone(), operation: d.id,
             warnings: Default::default(), seed_used: Default::default(), data_ids: Default::default(),
         };
-        est["field"] = super::simulate::preflight(&nested, d.id, resolved.clone()).map_err(|e| e.under("/request"))?;
+        let summary = super::simulate::preflight(&nested, d.id, resolved.clone()).map_err(|e| e.under("/request"))?;
+        if let Value::Object(fields) = summary {
+            est.as_object_mut().unwrap().extend(fields);
+        }
     }
     let image_bytes = |w: u64, h: u64, planes: u64| w * h * 8 * planes;
-    let band_count = || resolved.pointer("/telescope/filters").or_else(|| resolved.get("observations"))
-        .and_then(Value::as_array).map_or(0, Vec::len) as u64;
     match d.id {
         "population.build" => {
             match try_estimate_population(ctx, &resolved, exec.max_stars) {
@@ -464,32 +465,11 @@ pub fn estimate(ctx: &Ctx, mut req: EstimateRequest) -> Result<OpOutput> {
                 }
             }
         }
-        "source.catalog" | "simulate.scene" => {
-            let source = if d.id == "source.catalog" { &resolved } else { &resolved["source"] };
-            let (geometry, rows) = if let Some(id) = source["artifact_id"].as_str() {
-                let l = ctx.store().load(id, "/request/source/artifact_id", &["source"])?;
-                (l.meta::<crate::types::Geometry>("geometry")?, None)
-            } else {
-                let mut catalog: super::catalog::CatalogRequest = crate::parse_request(source.clone(), "/request")?;
-                if let Some(telescope) = resolved.get("telescope").filter(|v| v.is_object()) {
-                    let preset: super::telescope::Preset = crate::parse_request(telescope.clone(), "/request/telescope")?;
-                    let mut obs = crate::parse_request(resolved["observations"].clone(), "/request/observations")?;
-                    let (scale, _) = preset.apply(ctx, &mut obs, &mut None, !resolved["psf"].is_null())
-                        .map_err(|e| e.under("/request"))?;
-                    catalog.geometry.pixel_scale_arcsec.get_or_insert(scale);
-                }
-                let s = catalog.prepare(ctx, exec.max_stars).map_err(|e| e.under("/request"))?;
-                (s.geometry, Some(s.components.len()))
-            };
-            let pixels = geometry.width as u64 * geometry.height as u64;
-            est["image_pixels"] = json!(pixels);
-            est["catalog_rows_retained"] = json!(rows);
-            if d.id == "simulate.scene" {
-                let nb = band_count();
-                let planes = if resolved["render"]["kind"] != "ideal" { 2 } else { 1 };
-                est["num_bands"] = json!(nb);
-                est["working_image_bytes"] = json!(pixels * 8 * nb * planes);
-            }
+        "source.catalog" => {
+            let catalog: super::catalog::CatalogRequest = crate::parse_request(resolved, "/request")?;
+            let s = catalog.prepare(ctx, exec.max_stars).map_err(|e| e.under("/request"))?;
+            est["image_pixels"] = json!(s.geometry.width as u64 * s.geometry.height as u64);
+            est["catalog_rows_retained"] = json!(s.components.len());
         }
         "spatial.grid-build" | "spatial.sample" | "source.build" => {
             let w = resolved.get("width").or_else(|| resolved.pointer("/geometry/width")).and_then(Value::as_u64).unwrap_or(0);
@@ -517,13 +497,6 @@ pub fn estimate(ctx: &Ctx, mut req: EstimateRequest) -> Result<OpOutput> {
             }
         }
         "simulate.run" => {
-            let w = resolved.pointer("/source/geometry/width").and_then(Value::as_u64).unwrap_or(0);
-            let h = resolved.pointer("/source/geometry/height").and_then(Value::as_u64).unwrap_or(0);
-            let nb = band_count();
-            let planes_per_band = if resolved.pointer("/render/kind").and_then(Value::as_str).unwrap_or("artificial") == "artificial" { 2 } else { 1 };
-            est["image_pixels"] = json!(w * h);
-            est["num_bands"] = json!(nb);
-            est["working_image_bytes"] = json!(image_bytes(w, h, nb * planes_per_band));
             match try_estimate_population(ctx, &resolved["population"], exec.max_stars) {
                 Ok(exact) => {
                     est["exceeds_max_stars"] = exact["exceeds_max_stars"].clone();

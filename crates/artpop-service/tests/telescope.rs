@@ -508,3 +508,29 @@ fn spike_preflight_checks_budget_and_conflicting_options() {
     spec["execution"] = json!({"max_memory_bytes":5000000});
     assert_eq!(e.err("psf.build", spec)["code"], "RESOURCE_LIMIT");
 }
+
+#[test]
+fn estimate_and_validate_check_the_same_camera_plan_as_rendering() {
+    let e = Env::new("telescope-preflight");
+    for (path, value, expected) in [
+        ("/telescope/exposure_s", Value::Null, "/observations/0/exposure_s"),
+        ("/telescope/target_fwhm_arcsec", json!(42), "/observations/0/psf/target_fwhm_arcsec"),
+        ("/source/magnitude_system", json!("Vega"), "/telescope"),
+    ] {
+        let mut req = ground();
+        let (object, key) = path.rsplit_once('/').unwrap();
+        req.pointer_mut(object).unwrap()[key] = value;
+        for op in ["system.validate", "system.estimate"] {
+            let err = e.err(op, json!({"operation":"simulate.scene", "request":req}));
+            assert_eq!(err["path"], format!("/request{expected}"));
+        }
+        assert_eq!(e.err("simulate.scene", req)["path"], expected);
+    }
+    let mut req = ground();
+    req["telescope"]["filters"] = json!([]);
+    req["observations"] = json!([{"bandpass":"i"}]);
+    let est = e.ok("system.estimate", json!({"operation":"simulate.scene","request":req}));
+    assert_eq!(est["result"]["catalog_rows_retained"], 1);
+    assert_eq!(est["result"]["num_bands"], 1);
+    assert_eq!(est["result"]["working_image_bytes"], 321 * 321 * 8 * 2);
+}

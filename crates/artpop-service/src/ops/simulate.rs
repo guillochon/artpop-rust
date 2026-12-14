@@ -508,11 +508,13 @@ fn prepare_population(
     Ok((PreparedSource::Recipe(Box::new(rs), prep_spatial), src_id, rp, pop_ref))
 }
 
-fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput> {
+// Resolve the band names before constructing per-band PSFs. The same
+// geometry and observations drive validation, cost estimates and rendering.
+fn resolve_optics(ctx: &Ctx, req: &mut Plan) -> Result<Option<Value>> {
     let mut telescope_stage = None;
     if let Some(telescope) = &mut req.telescope {
-        // The artifact or catalog determines whether a short or qualified column
-        // is actually available. Resolve this before binding the per-band PSFs.
+        // MIST names were bound by population_plan. Imported tables may have
+        // either short or camera-qualified column names.
         let available: Option<Vec<String>> = match &req.input {
             Input::Population(build) => match &build.0.isochrone {
                 super::population::IsochroneInput::Artifact(a) => Some(ctx.store().load(&a.artifact_id, "/population/isochrone/artifact_id", &["isochrone"])?.meta("filters")?),
@@ -552,6 +554,11 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
         super::psf::bind_reference(&mut obs.psf, &obs.bandpass)
             .map_err(|e| e.under(&format!("/observations/{i}/psf")))?;
     }
+    Ok(telescope_stage)
+}
+
+fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput> {
+    let mut telescope_stage = resolve_optics(ctx, &mut req)?;
     let stored_geometry: Geometry;
     let (geometry, source_spec) = match &req.input {
         Input::Population(build) => (&build.1.geometry, Some(&build.1)),
@@ -690,7 +697,8 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
     for (i, obs) in req.observations.iter().enumerate() {
         validate_psf(&obs.psf).map_err(|e| e.under(&format!("/observations/{i}/psf")))?;
     }
-    if req.field.is_some() {
+    let calibrated = telescope_stage.is_some() && req.render.kind == RenderKind::Artificial;
+    if req.field.is_some() || calibrated {
         let system: String = match &req.input {
             Input::Population(build) => match &build.0.isochrone {
                 super::population::IsochroneInput::Mist(m) => m.magnitude_system.clone(),
@@ -700,7 +708,13 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
             Input::Scene(SceneInput::Artifact(a)) => ctx.store().load(&a.artifact_id, "/source/artifact_id", &["source"])?.meta("magnitude_system")?,
         };
         if !system.eq_ignore_ascii_case("AB") {
-            return Err(Error::new(artpop_core::ErrorCode::UnitMismatch, "A field requires a source in AB magnitudes.").at("/field"));
+            if req.field.is_some() {
+                return Err(Error::new(artpop_core::ErrorCode::UnitMismatch, "A field requires a source in AB magnitudes.").at("/field"));
+            }
+            if system != "unspecified" {
+                return Err(Error::new(artpop_core::ErrorCode::UnitMismatch,
+                    "Telescope calibrations use AB magnitudes. Supply source photometry in AB.").at("/telescope"));
+            }
         }
     }
     let field = req.field.take().map(|f| f.prepare(ctx, geometry, &req.observations, telescope_stage.as_ref(), validate_only)).transpose()?;
@@ -848,6 +862,13 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
     };
 
     if validate_only {
+        let pixels = geometry.width as u64 * geometry.height as u64;
+        let num_bands = req.observations.len() as u64;
+        let planes = if req.render.kind == RenderKind::Artificial { 2 } else { 1 };
+        let mut estimate = json!({
+            "image_pixels": pixels, "num_bands": num_bands,
+            "working_image_bytes": pixels * 8 * num_bands * planes,
+        });
         let bands = match req.input {
             Input::Population(build) => {
                 let (pop, source) = *build;
@@ -858,8 +879,15 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
                     _ => None,
                 }
             }
-            Input::Scene(SceneInput::Catalog(c)) => Some(c.prepare(ctx, ctx.exec.max_stars).map_err(|e| e.under("/source"))?.bands),
-            Input::Scene(SceneInput::Artifact(a)) => Some(ctx.store().load(&a.artifact_id, "/source/artifact_id", &["source"])?.meta("bands")?),
+            Input::Scene(SceneInput::Catalog(c)) => {
+                let catalog = c.prepare(ctx, ctx.exec.max_stars).map_err(|e| e.under("/source"))?;
+                estimate["catalog_rows_retained"] = json!(catalog.components.len());
+                Some(catalog.bands)
+            }
+            Input::Scene(SceneInput::Artifact(a)) => {
+                estimate["catalog_rows_retained"] = Value::Null;
+                Some(ctx.store().load(&a.artifact_id, "/source/artifact_id", &["source"])?.meta("bands")?)
+            }
         };
         if let Some(bands) = bands {
             for (i, obs) in req.observations.iter().enumerate() {
@@ -868,9 +896,8 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
                 }
             }
         }
-        let mut estimate = Value::Null;
         if let Some(f) = field {
-            estimate = json!({"stars":f.info["stars"], "galaxies":f.info["galaxies"], "area_arcmin2":f.info["area_arcmin2"],
+            estimate["field"] = json!({"stars":f.info["stars"], "galaxies":f.info["galaxies"], "area_arcmin2":f.info["area_arcmin2"],
                 "csv_rows":f.info["csv"]["rows"], "working_bytes_estimate":f.info["working_bytes_estimate"]});
         }
         return Ok(OpOutput::new(estimate));
