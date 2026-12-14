@@ -21,7 +21,7 @@ use crate::recipe::{PreparedSpatial, RecipePopulation, RecipeSource};
 use crate::store::{AffineTransform, Bundle, Member};
 use crate::types::Geometry;
 use crate::{Ctx, OpOutput};
-use artpop_core::convolve::{self, Boundary, Method};
+use artpop_core::convolve::{Boundary, Method};
 use artpop_core::error::{Error, Result};
 use artpop_core::image::{Image, InvalidPolicy};
 use artpop_core::imager;
@@ -1387,13 +1387,10 @@ fn execute_plan(ctx: &Ctx, mut req: Plan, camera: Camera) -> Result<OpOutput> {
             timings.lap("smooth");
 
             let mut inputs: Vec<_> = src_id.iter().cloned().collect();
-            let mut convolution = Value::Null;
-            if let Some(ResolvedPsf { artifact_id: pid, kernel: k, metadata: kmeta }) = kernel {
-                let (out, info) = convolve::convolve(&img, k, boundary, Method::Auto, true).map_err(|e| e.under(&p))?;
-                img = out;
-                convolution = json!({ "psf_artifact_id": pid, "info": info, "psf": kmeta });
-                inputs.extend(pid.iter().cloned());
-            }
+            let convolution = match kernel {
+                Some(psf) => psf.apply(&mut img, boundary, Method::Auto, &mut inputs).map_err(|e| e.under(&p))?,
+                None => Value::Null,
+            };
             timings.lap("convolve");
 
             let (oid, meta, mut summary, src_opt, raw_opt, ideal_opt, sky, cal, rn2) = match render_kind {

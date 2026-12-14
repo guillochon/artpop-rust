@@ -4,6 +4,7 @@ use crate::codec::{image_member, image_member_owned, read_image};
 use crate::ops::image::load_psf;
 use crate::types::{ArtifactInput, Quantity};
 use crate::{Ctx, OpOutput};
+use artpop_core::convolve::{self, Boundary, Method};
 use artpop_core::error::{Error, ErrorCode, Result};
 use artpop_core::image::Image;
 use artpop_core::psf::diffraction::Pupil;
@@ -269,8 +270,12 @@ pub struct ResolvedPsf {
 }
 
 impl ResolvedPsf {
-    pub fn stored(&self) -> Option<(&str, &Image, &Value)> {
-        Some((self.artifact_id.as_deref()?, &self.kernel, &self.metadata))
+    /// Apply the kernel and record a dependency only if the PSF is stored.
+    pub fn apply(&self, image: &mut Image, boundary: Boundary, method: Method, inputs: &mut Vec<String>) -> Result<Value> {
+        let (out, info) = convolve::convolve(image, &self.kernel, boundary, method, true)?;
+        *image = out;
+        inputs.extend(self.artifact_id.iter().cloned());
+        Ok(json!({ "psf_artifact_id": self.artifact_id, "info": info, "psf": self.metadata }))
     }
 }
 
