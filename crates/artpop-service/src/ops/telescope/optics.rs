@@ -50,13 +50,19 @@ pub struct Reference {
     /// Omit to inherit the scene scale or use the native plate scale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pixel_scale_arcsec: Option<f64>,
+    /// Rubin only. Defaults to true. Set false for circular Moffat seeing alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diffraction_spikes: Option<bool>,
+    /// Additional CCW offsets for equal-weight Rubin exposures (1–128, default [0]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spike_rotations_deg: Option<Vec<f64>>,
     /// Override the Moffat seeing FWHM for ground-based instruments.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seeing_fwhm_arcsec: Option<f64>,
 }
 
 enum Model {
-    Ground { seeing: f64, side: usize },
+    Ground { seeing: f64, side: usize, spikes: Option<super::rubin::Spikes> },
     Space { psf: &'static Psf, asset: &'static Asset, input_scale: f64, extension: Option<Extension> },
 }
 
@@ -89,13 +95,18 @@ impl Reference {
         if self.extended_size_pixels.is_some() && self.variant != Variant::Extended {
             return Err(Error::invalid("/extended_size_pixels", "An explicit wing size requires variant=extended."));
         }
-        if let Some(default) = band.seeing() {
-            if self.variant != Variant::Native || self.rotation_deg != 0. {
+        if self.instrument != Instrument::Rubin {
+            if self.diffraction_spikes.is_some() {
                 return Err(Error::invalid(
-                    "/variant",
-                    "Ground references use circular Moffat seeing. Omit variant and rotation_deg.",
+                    "/diffraction_spikes",
+                    "Only Rubin has a modeled ground diffraction pattern.",
                 ));
             }
+            if self.spike_rotations_deg.is_some() {
+                return Err(Error::invalid("/spike_rotations_deg", "Only Rubin supports stacked spike rotations."));
+            }
+        }
+        if let Some(default) = band.seeing() {
             let seeing = self.seeing_fwhm_arcsec.unwrap_or(default);
             require_positive(seeing, "/seeing_fwhm_arcsec", "Seeing")?;
             // At 15 FWHM the Moffat (alpha=3.5) is below 1e-8 of
@@ -107,8 +118,9 @@ impl Reference {
                 return Err(Error::new(ErrorCode::ResourceLimit, "Seeing kernel exceeds 2047 pixels or memory limit.")
                     .at("/pixel_scale_arcsec"));
             }
-            self.check_matching(side, scale, budget)?;
-            return Ok((band, scale, Model::Ground { seeing, side }));
+            let spikes = self.plan_spikes(side, scale, band.filter.pivot_nm, budget)?;
+            self.check_matching(spikes.as_ref().map_or(side, |s| s.cross().side), scale, budget)?;
+            return Ok((band, scale, Model::Ground { seeing, side, spikes }));
         }
         if self.seeing_fwhm_arcsec.is_some() {
             return Err(Error::invalid("/seeing_fwhm_arcsec", "Seeing applies to Rubin and HSC only."));
@@ -169,7 +181,7 @@ impl Reference {
             "variant":self.variant,"rotation_deg":self.rotation_deg,"pixel_scale_arcsec":scale});
         let mut boundary = None;
         let k = match model {
-            Model::Ground { seeing, side } => {
+            Model::Ground { seeing, side, spikes } => {
                 let mode = if seeing / scale < 1.5 { Discretization::Integrate } else { Discretization::Oversample };
                 let options = KernelOptions { mode, factor: 8, ..Default::default() };
                 let profile = Profile::moffat_from_fwhm(seeing / scale, 3.5);
@@ -179,7 +191,16 @@ impl Reference {
                 if seeing / scale < 1.5 {
                     ctx.warn("PSF_UNDERSAMPLED", "The seeing FWHM is below 1.5 pixels. Check the output scale.");
                 }
-                k
+                if let Some(spikes) = spikes {
+                    let (kernel, retained) = spikes.cross().apply(&k, budget)?;
+                    meta["model"]["diffraction"] = spikes.metadata(retained);
+                    if self.variant == Variant::Extended {
+                        meta["extended_size_pixels"] = json!(kernel.width);
+                    }
+                    kernel
+                } else {
+                    k
+                }
             }
             Model::Space { psf, asset, input_scale, extension } => {
                 let [h, w] = asset.shape.unwrap();

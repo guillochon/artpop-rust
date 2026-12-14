@@ -599,7 +599,7 @@ fn transpose(src: &[Complex<f64>], dst: &mut [Complex<f64>], w: usize, h: usize)
     });
 }
 
-fn fft_convolve(image: &Image, k: &Image, boundary: Boundary) -> Result<(Image, [usize; 2])> {
+pub(crate) fn fft_convolve(image: &Image, k: &Image, boundary: Boundary) -> Result<(Image, [usize; 2])> {
     let (nw, nh, ox, oy) = match boundary {
         Boundary::Wrap => {
             let ([nw, nh], [ox, oy]) = wrap_domain(image, k);

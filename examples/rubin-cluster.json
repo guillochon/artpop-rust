@@ -1,0 +1,91 @@
+{
+  "schema_version": "1",
+  "population": {
+    "isochrone": {
+      "kind": "mist",
+      "version": "2.5",
+      "rotation": 0.4,
+      "alpha_enhancement": 0.0,
+      "log_age_yr": 9.2,
+      "feh": -0.1,
+      "photometric_systems": [
+        "LSST"
+      ],
+      "magnitude_system": "AB"
+    },
+    "normalization": {
+      "kind": "current_mass",
+      "value": 5000,
+      "unit": "Msun"
+    },
+    "imf": {
+      "kind": "kroupa"
+    },
+    "distance": {
+      "value": 3.0,
+      "unit": "kpc"
+    },
+    "extinction_mag": {
+      "LSST_g": 0.85,
+      "LSST_r": 0.6,
+      "LSST_i": 0.44
+    },
+    "mag_limit": {
+      "magnitude": 24.5,
+      "band": "LSST_r"
+    },
+    "label": "Intermediate-age open cluster"
+  },
+  "source": {
+    "spatial_model": {
+      "kind": "plummer",
+      "scale_radius": {
+        "value": 1.4,
+        "unit": "pc"
+      }
+    },
+    "geometry": {
+      "width": 1000,
+      "height": 1000
+    },
+    "smooth_light": true
+  },
+  "telescope": {
+    "instrument": "Rubin_LSST",
+    "filters": [
+      "g",
+      "r",
+      "i"
+    ],
+    "exposure_s": 300,
+    "spike_rotations_deg": {
+      "g": [
+        -13,
+        -8
+      ],
+      "r": [
+        0,
+        5
+      ],
+      "i": [
+        13,
+        18
+      ]
+    }
+  },
+  "field": {
+    "preset": "galactic",
+    "seed": 227
+  },
+  "execution": {
+    "seed": 3503
+  },
+  "outputs": {
+    "directory": "./output",
+    "retain": [],
+    "rgb": {
+      "preset": "balanced",
+      "filename": "rubin-cluster.png"
+    }
+  }
+}

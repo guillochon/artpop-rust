@@ -6,6 +6,7 @@
 
 pub mod diffraction;
 pub mod resample;
+pub mod spikes;
 pub mod wings;
 
 use crate::error::{Error, Result};

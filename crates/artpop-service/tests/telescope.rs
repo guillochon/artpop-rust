@@ -108,8 +108,8 @@ fn pinned_effective_area_recovers_preset_count_scale() {
 }
 
 fn ground() -> Value {
-    // The flux calibration assertion needs the entire 0.9 arcsec seeing stamp in frame.
-    json!({"source":{"geometry":{"width":161,"height":161},"rows":[{"x":80,"y":80,"mags":{"LSST_g":22,"LSST_i":21}}]},
+    // Include the full 60 arcsec Rubin diffraction stamp in the flux calibration test.
+    json!({"source":{"geometry":{"width":321,"height":321},"rows":[{"x":160,"y":160,"mags":{"LSST_g":22,"LSST_i":21}}]},
         "telescope":{"instrument":"Rubin_LSST","filters":["LSST_g","LSST_i"],"exposure_s":120},
         "outputs":{"retain":[]},"execution":{"seed":42}})
 }
@@ -427,4 +427,84 @@ fn matching_and_extended_size_preflight_enforce_limits_before_download() {
         assert_eq!(err["path"], "/request/telescope/blur_sigma_pixels", "{err}");
     }
     assert!(!e.dir.join("data/references").exists());
+}
+
+#[test]
+fn rubin_spikes_use_the_band_pivot_and_angular_scale() {
+    let e = Env::new("rubin-spikes");
+    let mut req = json!({"kind":"reference","instrument":"Rubin","filter":"r"});
+    let built = e.ok("psf.build", req.clone());
+    let psf = &built["result"];
+    let cross = &psf["model"]["diffraction"];
+    assert_eq!(cross["first_arm_angles_deg"], json!([45.0]));
+    assert!((cross["radial_hwhm_pixels"].as_f64().unwrap() - 0.1192).abs() < 0.0002);
+    assert!(cross["retained_fraction"].as_f64().unwrap() > 0.999);
+    assert!((psf["sum"].as_f64().unwrap() - 1.).abs() < 1e-11);
+    assert_eq!(psf["width"], 301);
+    req["pixel_scale_arcsec"] = json!(0.1);
+    req["rotation_deg"] = json!(-45.);
+    let scaled = e.ok("psf.build", req.clone());
+    let other = &scaled["result"]["model"]["diffraction"];
+    assert_eq!(other["first_arm_angles_deg"], json!([0.0]));
+    assert_eq!(scaled["result"]["width"], 601);
+    assert_eq!(other["radial_hwhm_pixels"].as_f64().unwrap(), 2. * cross["radial_hwhm_pixels"].as_f64().unwrap());
+    req["variant"] = json!("extended");
+    req["extended_size_pixels"] = json!(701);
+    assert_eq!(e.ok("psf.build", req)["result"]["width"], 701);
+    for inst in ["Rubin", "Subaru_HSC"] {
+        let mut legacy = json!({"kind":"reference","instrument":inst,"filter":"r"});
+        if inst == "Rubin" {
+            legacy["diffraction_spikes"] = json!(false);
+        }
+        let seeing = e.ok("psf.build", legacy);
+        assert!(seeing["result"]["model"].get("diffraction").is_none());
+        assert!(seeing["result"]["width"].as_u64().unwrap() < 150);
+    }
+}
+
+#[test]
+fn rubin_stack_resolves_aliases_and_keeps_explicit_psfs() {
+    let e = Env::new("rubin-stack");
+    let mut req = ground();
+    req["telescope"]["spike_rotations_deg"] = json!({"g":[0,45,90]});
+    let result = e.ok("simulate.scene", req.clone());
+    let refs = &result["result"]["stages"]["reference_psfs"];
+    let g = &refs[0]["psf"]["model"]["diffraction"];
+    let i = &refs[1]["psf"]["model"]["diffraction"];
+    assert_eq!(g["first_arm_angles_deg"], json!([45., 0., 45.]));
+    assert_eq!(i["first_arm_angles_deg"], json!([45.]));
+    assert!(g["radial_hwhm_pixels"].as_f64().unwrap() < i["radial_hwhm_pixels"].as_f64().unwrap());
+    req["telescope"].as_object_mut().unwrap().remove("filters");
+    req["observations"] = json!([{"bandpass":"LSST_g"},{"bandpass":"LSST_i","psf":{"kind":"gaussian","fwhm":{"unit":"pixel","value":3.}}}]);
+    for bad in [json!([]), json!({"g":[0],"LSST_g":[90]}), json!({"i":[0]}), json!({"g":[]}), json!(vec![0.; 129])] {
+        req["telescope"]["spike_rotations_deg"] = bad;
+        e.err("system.validate", json!({"operation":"simulate.scene","request":req}));
+    }
+    req["telescope"]["spike_rotations_deg"] = json!([10., 20.]);
+    let result = e.ok("simulate.scene", req);
+    let refs = &result["result"]["stages"]["reference_psfs"];
+    assert_eq!(refs.as_array().unwrap().len(), 1);
+    assert_eq!(refs[0]["psf"]["model"]["diffraction"]["first_arm_angles_deg"], json!([55., 65.]));
+}
+
+#[test]
+fn spike_preflight_checks_budget_and_conflicting_options() {
+    let e = Env::new("rubin-preflight");
+    let base = json!({"kind":"reference","instrument":"Rubin","filter":"g"});
+    for bad in [
+        json!({"instrument":"HSC","diffraction_spikes":true}),
+        json!({"instrument":"HST_WFC3_IR","filter":"F160W","spike_rotations_deg":[0]}),
+        json!({"diffraction_spikes":false,"spike_rotations_deg":[0]}),
+        json!({"variant":"extended","extended_size_pixels":301}),
+        json!({"variant":"extended","extended_size_pixels":400}),
+        json!({"spike_rotations_deg":[]}),
+        json!({"pixel_scale_arcsec":0.02}),
+    ] {
+        let mut spec = base.clone();
+        spec.as_object_mut().unwrap().extend(bad.as_object().unwrap().clone());
+        e.err("system.validate", json!({"operation":"psf.build","request":spec}));
+    }
+    let mut spec = base;
+    spec["execution"] = json!({"max_memory_bytes":5000000});
+    assert_eq!(e.err("psf.build", spec)["code"], "RESOURCE_LIMIT");
 }

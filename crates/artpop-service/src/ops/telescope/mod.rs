@@ -6,6 +6,7 @@ mod library;
 mod matching;
 mod optics;
 mod preset;
+mod rubin;
 
 pub use fetch::{FetchRequest, fetch};
 use library::{Filter, Psf, filters, psfs};
@@ -207,6 +208,7 @@ pub fn list(_ctx: &Ctx, req: ListRequest) -> Result<OpOutput> {
             "psf_kind":psf.map(|p|p.kind.as_str()).or_else(||band.seeing().map(|_|"moffat")),
             "pixel_scale_arcsec":band.scale(),"zero_point_ab":f.zero_point_ab,"pivot_nm":f.pivot_nm,
             "sky_sb_mag_arcsec2":band.sky(),"read_noise_electrons":f.instrument.noise(),
+            "diffraction_spikes":f.instrument == Instrument::Rubin,
             "seeing_fwhm_arcsec":band.seeing(),"native_download_bytes":psf.map(|p|p.native.wire_len()),
             "optical_grid":psf.is_some_and(|p|p.oversampled.is_some())
         }));

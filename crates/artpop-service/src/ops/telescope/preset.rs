@@ -15,12 +15,12 @@ use serde_json::{Value, json};
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
-pub enum BandValue {
-    All(f64),
-    PerBand(indexmap::IndexMap<String, f64>),
+pub enum BandValue<T = f64> {
+    All(T),
+    PerBand(indexmap::IndexMap<String, T>),
 }
 
-impl BandValue {
+impl<T: Clone> BandValue<T> {
     // Resolve against just the references the preset will actually generate.
     // For example, a scalar leaves explicit PSFs alone, but naming an
     // overridden band in a map is almost certainly a mistake.
@@ -29,29 +29,29 @@ impl BandValue {
         instrument: Instrument,
         bands: &[(usize, &str)],
         path: &str,
-        validate: fn(f64, &str, &str) -> Result<()>,
-    ) -> Result<Vec<Option<f64>>> {
+        validate: impl Fn(&T, &str) -> Result<()>,
+    ) -> Result<Vec<Option<T>>> {
         if bands.is_empty() {
-            return Err(Error::invalid(path, "Matching needs at least one telescope-generated PSF."));
+            return Err(Error::invalid(path, "This setting needs at least one telescope-generated PSF."));
         }
         match self {
             Self::All(value) => {
-                validate(*value, path, "PSF matching value")?;
-                Ok(vec![Some(*value); bands.len()])
+                validate(value, path)?;
+                Ok(vec![Some(value.clone()); bands.len()])
             }
             Self::PerBand(map) => {
                 if map.is_empty() {
                     return Err(Error::invalid(path, "Supply at least one filter value."));
                 }
                 let mut values = vec![None; bands.len()];
-                for (name, &value) in map {
+                for (name, value) in map {
                     let Some(i) = bands.iter().position(|(_, band)| instrument.matches(name, band)) else {
                         return Err(Error::invalid(path, format!("No telescope-generated PSF for filter {name}.")));
                     };
-                    if values[i].replace(value).is_some() {
+                    if values[i].replace(value.clone()).is_some() {
                         return Err(Error::invalid(path, format!("Duplicate aliases for filter {}.", bands[i].1)));
                     }
-                    validate(value, &format!("{path}/{name}"), "PSF matching value")?;
+                    validate(value, &format!("{path}/{name}"))?;
                 }
                 Ok(values)
             }
@@ -88,6 +88,12 @@ pub struct Preset {
     pub rotation_deg: f64,
     #[serde(default)]
     pub seeing_fwhm_arcsec: Option<f64>,
+    /// Enable modeled diffraction on Rubin seeing PSFs (default true for Rubin).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diffraction_spikes: Option<bool>,
+    /// Equal-weight Rubin exposure offsets, shared list or partial filter map.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spike_rotations_deg: Option<BandValue<Vec<f64>>>,
     #[serde(default)]
     pub read_noise_electrons: Option<f64>,
     /// Override all default sky levels. Per-observation sky takes precedence.
@@ -288,13 +294,34 @@ impl Preset {
             ));
         }
         let widths = if let Some(sigma) = &self.blur_sigma_pixels {
-            sigma.resolve(self.instrument, &preset_bands, "/telescope/blur_sigma_pixels", require_nonnegative)?
+            sigma.resolve(self.instrument, &preset_bands, "/telescope/blur_sigma_pixels", |v, p| {
+                require_nonnegative(*v, p, "PSF matching value")
+            })?
         } else if let Some(target) = &self.target_fwhm_arcsec {
-            target.resolve(self.instrument, &preset_bands, "/telescope/target_fwhm_arcsec", require_positive)?
+            target.resolve(self.instrument, &preset_bands, "/telescope/target_fwhm_arcsec", |v, p| {
+                require_positive(*v, p, "PSF matching value")
+            })?
         } else {
             vec![None; preset_bands.len()]
         };
-        for ((i, filter), width) in preset_bands.into_iter().zip(widths) {
+        if self.diffraction_spikes.is_some() && (self.instrument != Instrument::Rubin || preset_bands.is_empty()) {
+            return Err(Error::invalid("/telescope/diffraction_spikes", "This option requires a Rubin preset PSF."));
+        }
+        let rotations = if let Some(angles) = &self.spike_rotations_deg {
+            let path = "/telescope/spike_rotations_deg";
+            if self.instrument != Instrument::Rubin || self.diffraction_spikes == Some(false) {
+                return Err(Error::invalid(path, "Rotations require Rubin diffraction spikes."));
+            }
+            angles.resolve(self.instrument, &preset_bands, path, |v, p| {
+                if !(1..=128).contains(&v.len()) {
+                    return Err(Error::invalid(p, "Use 1 to 128 orientations."));
+                }
+                Ok(())
+            })?
+        } else {
+            vec![None; preset_bands.len()]
+        };
+        for (((i, filter), width), spike_rotations_deg) in preset_bands.into_iter().zip(widths).zip(rotations) {
             observations[i].psf = Some(PsfSpec::Build(BuildRequest::Reference(Reference {
                 instrument: self.instrument,
                 filter: Some(filter.to_owned()),
@@ -304,6 +331,8 @@ impl Preset {
                 blur_sigma_pixels: self.blur_sigma_pixels.as_ref().and(width),
                 target_fwhm_arcsec: self.target_fwhm_arcsec.as_ref().and(width),
                 rotation_deg: self.rotation_deg,
+                diffraction_spikes: self.diffraction_spikes,
+                spike_rotations_deg,
                 pixel_scale_arcsec: None,
                 seeing_fwhm_arcsec: self.seeing_fwhm_arcsec,
             })));
