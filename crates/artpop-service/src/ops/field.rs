@@ -68,6 +68,7 @@ impl FieldSpec {
         obs: &[ObservationSpec],
         telescope: Option<&Value>,
         validate_only: bool,
+        available_bytes: u64,
     ) -> Result<Field> {
         let (stars, galaxies, stellar_range, extinction) = match self.preset {
             Some(FieldPreset::Deep) => (4., 85., [15., 25.], 0.),
@@ -140,7 +141,7 @@ impl FieldSpec {
             0
         };
         let galaxy_bytes = (galaxies as u64).saturating_mul(1024 + 2048 * obs.len() as u64);
-        if dust_bytes.saturating_add(galaxy_bytes) > ctx.exec.max_memory_bytes
+        if dust_bytes.saturating_add(galaxy_bytes) > available_bytes
             || (av > 0. && pixels > ctx.exec.max_grid_pixels)
         {
             return Err(limit(
@@ -184,7 +185,7 @@ impl FieldSpec {
             storage = storage.saturating_add(extra).saturating_add(
                 (c.smooth.len() as u64).saturating_mul(1024 + 2048 * obs.len() as u64),
             );
-            if storage > ctx.exec.max_memory_bytes {
+            if storage > available_bytes {
                 return Err(limit("Field CSV working planes exceed max_memory_bytes."));
             }
             catalogs.push(c);

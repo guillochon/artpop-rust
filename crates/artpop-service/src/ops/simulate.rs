@@ -85,16 +85,14 @@ pub enum RenderKind {
 fn zpt27() -> f64 {
     27.0
 }
-fn wrap() -> Boundary {
-    Boundary::Wrap
-}
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RenderSpec {
     pub kind: RenderKind,
-    #[serde(default = "wrap")]
-    pub boundary: Boundary,
+    /// Default to zero padding for a telescope preset, wrap otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boundary: Option<Boundary>,
     #[serde(default = "zpt27")]
     pub output_zpt: f64,
 }
@@ -351,7 +349,7 @@ pub fn run(ctx: &Ctx, req: RunRequest) -> Result<OpOutput> {
 fn resolve_render(render: Option<RenderSpec>, telescope: bool) -> Result<RenderSpec> {
     match render {
         Some(r) => Ok(r),
-        None if telescope => Ok(RenderSpec { kind: RenderKind::Artificial, boundary: Boundary::Fill, output_zpt: zpt27() }),
+        None if telescope => Ok(RenderSpec { kind: RenderKind::Artificial, boundary: None, output_zpt: zpt27() }),
         None => Err(Error::invalid("/render", "Supply a render specification or telescope preset.")),
     }
 }
@@ -736,7 +734,7 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
             }
         }
     }
-    let field = req.field.take().map(|f| f.prepare(ctx, geometry, &req.observations, telescope_stage.as_ref(), validate_only)).transpose()?;
+    let field = req.field.take().map(|f| f.prepare(ctx, geometry, &req.observations, telescope_stage.as_ref(), validate_only, ctx.exec.max_memory_bytes - working_image_bytes)).transpose()?;
     // Resolve output directory and preflight `overwrite: false` BEFORE running heavy simulation stages.
     let out_dir_path: Option<(String, PathBuf)> = match &req.outputs.directory {
         Some(raw) => Some((raw.clone(), ctx.read_path(raw, "/outputs/directory")?)),
@@ -881,12 +879,9 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
     };
 
     if validate_only {
-        let pixels = geometry.width as u64 * geometry.height as u64;
-        let num_bands = req.observations.len() as u64;
-        let planes = if req.render.kind == RenderKind::Artificial { 2 } else { 1 };
         let mut estimate = json!({
             "image_pixels": pixels, "num_bands": num_bands,
-            "working_image_bytes": pixels * 8 * num_bands * planes,
+            "working_image_bytes": working_image_bytes,
         });
         let bands = match req.input {
             Input::Population(build) => {
@@ -976,9 +971,6 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
     };
 
     if let Some(f) = &field {
-        if !magnitude_system.eq_ignore_ascii_case("AB") {
-            return Err(Error::new(artpop_core::ErrorCode::UnitMismatch, "A field requires a source in AB magnitudes.").at("/field"));
-        }
         stages.insert("field".into(), f.info.clone());
     }
 
@@ -1135,7 +1127,7 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
     let include_variance = req.outputs.include_variance;
     let overwrite = req.outputs.overwrite;
     let output_zpt = req.render.output_zpt;
-    let boundary = req.render.boundary;
+    let boundary = req.render.boundary.unwrap_or(if req.telescope.is_some() { Boundary::Fill } else { Boundary::Wrap });
     let render_kind = req.render.kind;
 
     let inline_meta_ref = inline_meta.as_ref();

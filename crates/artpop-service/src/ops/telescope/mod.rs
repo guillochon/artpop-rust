@@ -46,18 +46,17 @@ impl Instrument {
     // label on different cameras does not imply identical photometry.
     fn matches(self, name: &str, short: &str) -> bool {
         let prefixes: &[&str] = match self {
-            Self::Roman => {
-                return (!name.contains('_') || name.to_ascii_lowercase().starts_with("roman_"))
-                    && artpop_core::filters::bands_match(name, short);
-            }
-            Self::Nircam => &["NIRCAM_", "JWST_", "JWST_NIRCAM_"],
+            Self::Roman | Self::Nircam => return artpop_core::filters::bands_match(name, short),
             Self::Acs => &["ACS_WFC_", "HST_ACS_WFC_"],
             Self::Uvis => &["WFC3_UVIS_", "HST_WFC3_UVIS_"],
             Self::Ir => &["WFC3_IR_", "HST_WFC3_IR_"],
             Self::Rubin => &["LSST_", "Rubin_LSST_"],
             Self::Hsc => &["hsc_", "Subaru_HSC_"],
         };
-        name.eq_ignore_ascii_case(short) || prefixes.iter().any(|p| name.eq_ignore_ascii_case(&format!("{p}{short}")))
+        // A bare R, I or U can be Johnson photometry. Only a camera prefix
+        // disambiguates these names from the lowercase survey passbands.
+        let bare = if self.ground() { name == short } else { name.eq_ignore_ascii_case(short) };
+        bare || prefixes.iter().any(|p| name.eq_ignore_ascii_case(&format!("{p}{short}")))
     }
 
     fn resolve(self, band: &str, detector: Option<&str>, path: &str) -> Result<Band> {

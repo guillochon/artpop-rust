@@ -132,8 +132,8 @@ def _normalize_row(row: Mapping[str, Any], bands: Sequence[str], index: int = 0)
     if r_eff > 0.0:
         if n <= 0.0:
             raise ValueError(f"row[{index}].n must be positive for extended sources, got {n!r}")
-        if not (0.0 < q <= 1.0):
-            raise ValueError(f"row[{index}].q must lie in (0, 1], got {q!r}")
+        if not (0.05 <= q <= 1.0):
+            raise ValueError(f"row[{index}].q must lie in [0.05, 1], got {q!r}")
     else:
         if n <= 0.0:
             n = 1.0

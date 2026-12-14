@@ -70,6 +70,11 @@ fn cached_epsf_retains_detector_response_and_checks_hash_on_every_read() {
     assert!(ext["result"]["extension"].is_object());
     assert!(ext["result"]["width"].as_u64().unwrap() > 255);
     assert!((ext["result"]["sum"].as_f64().unwrap() - 1.).abs() < 1e-11);
+    let mut fine = req.clone();
+    fine["variant"] = json!("extended");
+    fine["pixel_scale_arcsec"] = json!(0.01);
+    let upsampled = e.ok("psf.build", fine);
+    assert!((upsampled["result"]["sum"].as_f64().unwrap() - 1.).abs() < 1e-11);
     let mut larger = req.clone();
     larger["variant"] = json!("extended");
     larger["extended_size_pixels"] = json!(511);
@@ -533,4 +538,31 @@ fn estimate_and_validate_check_the_same_camera_plan_as_rendering() {
     assert_eq!(est["result"]["catalog_rows_retained"], 1);
     assert_eq!(est["result"]["num_bands"], 1);
     assert_eq!(est["result"]["working_image_bytes"], 321 * 321 * 8 * 2);
+}
+
+#[test]
+fn preset_edge_loss_and_survey_case_are_independent_of_render_spelling() {
+    let e = Env::new("survey-edge");
+    let mut req = json!({"source":{"geometry":{"width":151,"height":151},
+        "rows":[{"x":0,"y":0,"mags":{"r":21,"R":16}}]},
+        "telescope":{"instrument":"Subaru_HSC","filters":["r"],"exposure_s":30},
+        "outputs":{"retain":[]},"execution":{"seed":42}});
+    let counts = |v: &Value| {
+        e.ok("simulate.scene", v.clone())["result"]["stages"]["observations"][0]["summary"]
+            ["expected_source_counts"].as_f64().unwrap()
+    };
+    let implicit = counts(&req);
+    req["render"] = json!({"kind":"artificial"});
+    assert_eq!(implicit, counts(&req));
+    req["render"]["boundary"] = json!("wrap");
+    assert!(counts(&req) > 2. * implicit);
+    req["source"]["rows"][0]["mags"] = json!({"R":16});
+    for survey in ["Subaru_HSC","Rubin_LSST"] {
+        req["telescope"]["instrument"] = json!(survey);
+        for filter in ["r", "R"] {
+            req["telescope"]["filters"] = json!([filter]);
+            let err = e.err("system.validate", json!({"operation":"simulate.scene","request":req}));
+            assert_eq!(err["code"], "UNKNOWN_FILTER");
+        }
+    }
 }
