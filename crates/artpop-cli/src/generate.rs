@@ -281,6 +281,7 @@ fn is_cli_subcommand_token(tok: &str) -> bool {
             | "worker"
             | "data"
             | "simulate"
+            | "telescope"
             | "source"
             | "population"
             | "observe"
@@ -864,6 +865,7 @@ mod tests {
     fn rewrite_skill_cli_commands_adapts_commands_without_touching_prose_or_paths() {
         let sample = concat!(
             "`artpop-rust` simulates populations.\n",
+            "Run `artpop-rust telescope list`.\n",
             "  artpop-rust init ./artpop-rust-simulation\n",
             "  artpop-rust data fetch --set photometric_system=Roman --set rotation=0.4\n",
             "Run `artpop-rust skill observatory-roman-wfi` or `uvx artpop-rust clean`.\n",
@@ -871,6 +873,7 @@ mod tests {
         );
 
         let rewritten = rewrite_skill_cli_commands(sample, "uvx artpop-rust");
+        assert!(rewritten.contains("`uvx artpop-rust telescope list`"), "{rewritten}");
         assert!(rewritten.contains("`artpop-rust` simulates populations."), "{rewritten}");
         assert!(rewritten.contains("  uvx artpop-rust init ./artpop-rust-simulation"), "{rewritten}");
         assert!(rewritten.contains("  uvx artpop-rust data fetch --set photometric_system=Roman"), "{rewritten}");

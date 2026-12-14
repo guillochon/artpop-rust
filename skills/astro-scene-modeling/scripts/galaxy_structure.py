@@ -1253,7 +1253,7 @@ def load_input_catalog(
                 if "pixel_scale_arcsec" in geometry:
                     inferred_ps = geometry["pixel_scale_arcsec"]
             tel = payload.get("telescope")
-            if isinstance(tel, Mapping) and isinstance(tel.get("filters"), list):
+            if isinstance(tel, Mapping) and isinstance(tel.get("filters"), list) and tel["filters"]:
                 inferred_bands = [str(b) for b in tel["filters"]]
             elif isinstance(payload.get("observations"), list):
                 inferred_bands = [str(o["bandpass"]) for o in payload["observations"] if isinstance(o, Mapping) and "bandpass" in o]

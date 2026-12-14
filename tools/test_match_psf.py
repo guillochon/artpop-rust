@@ -31,6 +31,16 @@ class MatchPsfTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot sharpen"):
             self.m.match(k, native * 0.9, 4)
 
+    def test_broad_star_within_radius_matches_even_if_trial_is_too_wide(self):
+        import numpy as np
+        y, x = np.mgrid[-12:13, -12:13]
+        kernel = np.exp(-0.5 * (x*x + y*y))
+        for sigma in (2.1, 2.2):
+            field = np.tile(np.exp(-0.5 * (x*x + y*y) / sigma**2), (6, 5))
+            target = np.median(self.m.star_widths(field, 4))
+            _, extra = self.m.match(kernel, target, 4)
+            self.assertAlmostEqual(extra, np.sqrt(sigma**2 - 1), delta=0.002)
+
     def test_empty_data_fails_instead_of_guessing(self):
         import numpy as np
         for image in [np.zeros((48, 48)), np.full((48, 48), np.nan), np.ones((4, 4))]:

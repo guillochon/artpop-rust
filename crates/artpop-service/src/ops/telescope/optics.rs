@@ -151,7 +151,10 @@ impl Reference {
         let mut final_side = side;
         let extension = if self.variant == Variant::Extended {
             let size = self.extended_size_pixels.unwrap_or((2 * side + 1).max(255));
-            let ext = Extension { size, halo_slope: 3., spike_slope: 2., spike_angles_deg: None };
+            // The small, windowed empirical ePSFs end before the diffraction
+            // rays separate reliably from the halo. Upsampling adds no evidence.
+            let spike_angles_deg = (psf.kind == "empirical").then(Vec::new);
+            let ext = Extension { size, halo_slope: 3., spike_slope: 2., spike_angles_deg };
             ext.validate(side, side, budget.saturating_sub((8 * side * side) as u64)).map_err(|mut e| {
                 if self.extended_size_pixels.is_some() && e.path.as_deref() == Some("/size") {
                     e.path = Some("/extended_size_pixels".into());
@@ -226,7 +229,12 @@ impl Reference {
                     drop(native);
                     meta["extension"] = json!(info);
                     meta["extended_size_pixels"] = json!(ext.size);
-                    ctx.warn("PSF_WINGS_MODELED","Reference wings are extrapolated. Fitted angles are before rotation. Check the taper at the final stretch.");
+                    let note = if psf.kind == "empirical" {
+                        "Only the halo is extrapolated. The empirical stamp is too small for reliable diffraction ray fitting."
+                    } else {
+                        "Reference wings are extrapolated. Fitted angles are before rotation. Check the taper at the final stretch."
+                    };
+                    ctx.warn("PSF_WINGS_MODELED", note);
                     if self.rotation_deg == 0. {
                         let sum = extended.sum();
                         for v in &mut extended.data {

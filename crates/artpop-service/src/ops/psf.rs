@@ -537,8 +537,8 @@ pub fn import(ctx: &Ctx, req: ImportRequest) -> Result<OpOutput> {
     }
     let sum = img.sum();
     let k = if req.normalize {
-        if sum.abs() < 1.0 / 100.0 {
-            return Err(Error::invalid("/normalize", "The kernel sum is too close to zero to normalize.")
+        if !sum.is_finite() || sum.abs() < 1.0 / 100.0 {
+            return Err(Error::invalid("/normalize", "The kernel sum must be finite and sufficiently far from zero to normalize.")
                 .with_details(json!({ "sum": sum })));
         }
         Image { data: img.data.iter().map(|v| v / sum).collect(), ..img }
@@ -679,8 +679,8 @@ pub fn transform(ctx: &Ctx, req: TransformRequest) -> Result<OpOutput> {
     }
     let sum = k.sum();
     if req.normalize {
-        if sum.abs() < 1.0 / 100.0 {
-            return Err(Error::invalid("/normalize", "Transformed kernel sum is too close to zero to normalize.")
+        if !sum.is_finite() || sum.abs() < 1.0 / 100.0 {
+            return Err(Error::invalid("/normalize", "Transformed kernel sum must be finite and sufficiently far from zero to normalize.")
                 .with_details(json!({ "sum": sum })));
         }
         for v in &mut k.data {

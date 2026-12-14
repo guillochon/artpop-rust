@@ -2333,18 +2333,21 @@ fn rgb_calibration_warnings_across_observations_convolved_fits_and_wb() {
         &e.ok("observe.ideal", json!({ "source": { "artifact_id": src }, "bandpass": "LSST_i", "output_zpt": 25.0 })),
         "observation_artifact_id",
     );
-    let mixed_zpt = e.ok(
-        "image.rgb",
-        json!({
-            "bands": [
-                { "image": obs_ids[0], "bandpass": "LSST_g" },
-                { "image": obs_ids[1], "bandpass": "LSST_r" },
-                { "image": obs_z25, "bandpass": "LSST_i" }
-            ],
-            "preset": "galaxy"
-        }),
-    );
+    let mut mixed = json!({
+        "bands": [
+            { "image": obs_ids[0], "bandpass": "LSST_g" },
+            { "image": obs_ids[1], "bandpass": "LSST_r" },
+            { "image": obs_z25, "bandpass": "LSST_i" }
+        ],
+        "preset": "galaxy"
+    });
+    let mixed_zpt = e.ok("image.rgb", mixed.clone());
     assert!(mixed_zpt["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "MIXED_BAND_ZEROPOINTS"));
+
+    // Bounded scene balancing cannot fully compensate arbitrary zero points.
+    mixed["white_balance"] = json!({"kind":"scene"});
+    let balanced = e.ok("image.rgb", mixed);
+    assert!(balanced["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "MIXED_BAND_ZEROPOINTS"));
 
     let mixed_failed_wb = e.ok(
         "image.rgb",

@@ -207,3 +207,37 @@ fn warning_counts_only_light_inside_frame_before_dust_once_per_scene() {
     let message = warnings[0]["message"].as_str().unwrap();
     assert!(message.contains("g (95.2%)") && !message.contains("i ("));
 }
+
+#[test]
+fn edge_warning_uses_screened_point_counts() {
+    let e = Env::new("field-edge");
+    let mut req = scene();
+    req["source"]["rows"][0]["mags"] = json!({"g":18.5});
+    req["instrument"] = json!({"kind":"instrumental","zero_points":{"g":25},"read_noise_electrons":30});
+    req["observations"] = json!([{"bandpass":"g","exposure_s":10}]);
+    req["render"] = json!({"kind":"artificial"});
+    req["psf"] = json!({"kind":"gaussian","width":5,"height":5,"fwhm":{"value":3,"unit":"pixel"}});
+    req["execution"] = json!({"seed":7});
+    let clear = e.ok("simulate.scene", req.clone());
+    req["field"] = json!({"dust_av":5.0,"seed":7});
+    let dusty = e.ok("simulate.scene", req);
+    let counts = |r: &Value, key: &str| r["result"]["stages"]["observations"][0]["summary"][key].as_f64().unwrap();
+    let ratio = |key| counts(&dusty, key) / counts(&clear, key);
+    assert!((ratio("psf_edge_counts") - ratio("expected_source_counts")).abs() < 1e-10);
+    let warned = |r: &Value| r["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "PSF_EDGE_VISIBLE");
+    assert!(warned(&clear));
+    assert!(!warned(&dusty));
+}
+
+#[test]
+fn field_catalog_rejects_duplicate_filter_aliases_before_sampling() {
+    let e = Env::new("field-aliases");
+    let mut req = scene();
+    req["source"]["rows"][0]["mags"] = json!({"F062":22});
+    req["observations"] = json!([{"bandpass":"F062"},{"bandpass":"Roman_F062"}]);
+    req["field"] = json!({"preset":"deep","seed":1});
+    for op in ["system.validate", "system.estimate"] {
+        assert_eq!(e.err(op, json!({"operation":"simulate.scene","request":req}))["path"], "/request/observations/1/bandpass");
+    }
+    assert_eq!(e.err("simulate.scene", req)["path"], "/observations/1/bandpass");
+}

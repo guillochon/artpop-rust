@@ -65,7 +65,7 @@ pub struct IdealRequest {
 
 /// Estimate the brightest individual PSF cutoff *before* adding diffuse
 /// light. Multiple points in one detector pixel act as a single source.
-pub(super) fn point_edge_signal(points: &Image, psf: &Image, meta: &Value) -> f64 {
+pub(super) fn point_edge_signal(points: &Image, psf: &Image, meta: &Value, screened_peak: Option<f64>) -> f64 {
     if psf.width < 3 || psf.height < 3 {
         return 0.0;
     }
@@ -82,7 +82,7 @@ pub(super) fn point_edge_signal(points: &Image, psf: &Image, meta: &Value) -> f6
     if edge == 0.0 {
         return 0.0;
     }
-    let peak = points.data.iter().copied().fold(0.0, f64::max);
+    let peak = screened_peak.unwrap_or_else(|| points.data.iter().copied().fold(0.0, f64::max));
     peak * edge / psf.sum().abs()
 }
 
@@ -132,7 +132,7 @@ fn render(
     stats["marked_outside_excluded"] = json!(marked_outside);
     timings.lap("deposit");
     let edge = if st.deposited > 0 && ctx.operation == "observe.artificial" {
-        psf.map_or(0.0, |(_, k, meta)| point_edge_signal(&img, k, meta))
+        psf.map_or(0.0, |(_, k, meta)| point_edge_signal(&img, k, meta, None))
     } else { 0.0 };
     let mut smooth = Vec::new();
     if let Some(units) = smooth_units {
@@ -180,7 +180,7 @@ fn render_recipe(
     stats["marked_outside_excluded"] = json!(marked_outside);
     timings.lap("deposit");
     let edge = if st.deposited > 0 && ctx.operation == "observe.artificial" {
-        psf.map_or(0.0, |(_, k, meta)| point_edge_signal(&img, k, meta))
+        psf.map_or(0.0, |(_, k, meta)| point_edge_signal(&img, k, meta, None))
     } else { 0.0 };
     let mut smooth = Vec::new();
     if let Some(units) = smooth_units {

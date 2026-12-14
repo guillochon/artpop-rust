@@ -344,7 +344,7 @@ enum PreparedSource {
 }
 
 pub fn run(ctx: &Ctx, req: RunRequest) -> Result<OpOutput> {
-    render_plan(ctx, population_plan(req)?, false)
+    render_plan(ctx, population_plan(req)?, Action::Render)
 }
 
 fn resolve_render(render: Option<RenderSpec>, telescope: bool) -> Result<RenderSpec> {
@@ -372,12 +372,15 @@ fn population_plan(mut req: RunRequest) -> Result<Plan> {
 }
 
 pub fn scene(ctx: &Ctx, req: SceneRequest) -> Result<OpOutput> {
-    render_plan(ctx, scene_plan(ctx, req)?, false)
+    render_plan(ctx, scene_plan(ctx, req)?, Action::Render)
 }
 
-pub(super) fn preflight(ctx: &Ctx, op: &str, v: Value) -> Result<Value> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Action { Render, Validate, Estimate }
+
+pub(super) fn preflight(ctx: &Ctx, op: &str, v: Value, action: Action) -> Result<Value> {
     let plan = if op == "simulate.scene" { scene_plan(ctx, crate::parse_request(v, "")?)? } else { population_plan(crate::parse_request(v, "")?)? };
-    render_plan(ctx, plan, true).map(|out| out.result)
+    render_plan(ctx, plan, action).map(|out| out.result)
 }
 
 fn scene_plan(ctx: &Ctx, req: SceneRequest) -> Result<Plan> {
@@ -603,7 +606,8 @@ fn resolve_optics(ctx: &Ctx, req: &mut Plan, available: Option<&[String]>) -> Re
     Ok(telescope_stage)
 }
 
-fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput> {
+fn render_plan(ctx: &Ctx, mut req: Plan, action: Action) -> Result<OpOutput> {
+    let validate_only = action != Action::Render;
     let photometry = req.input.photometry(ctx)?;
     let mut telescope_stage = resolve_optics(ctx, &mut req, photometry.bands.as_deref())?;
     let stored_geometry: Geometry;
@@ -925,6 +929,9 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
                 let (pop, source) = *build;
                 super::source::preflight_spatial(&source.spatial_model, &source.geometry, source.offset_pixels, source.outside, &pop, ctx.exec.max_grid_pixels)
                     .map_err(|e| if e.path.as_deref().is_some_and(|p| p.starts_with("/population")) { e } else { e.under("/source") })?;
+                if action == Action::Estimate {
+                    super::system::estimate_simulation_stars(ctx, &pop, &mut estimate);
+                }
             }
             Input::Catalog(c) => {
                 let catalog = c.prepare(ctx, ctx.exec.max_stars).map_err(|e| e.under("/source"))?;
@@ -1196,7 +1203,10 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
                 field_signal = f.points(i, &obs.bandpass, band_specs[i].1, &mut img)?;
             }
             let edge = if render_kind == RenderKind::Artificial && (st.deposited > 0 || inline_meta_ref.is_some() || field.is_some()) {
-                kernel.map_or(0.0, |(_, k, meta)| super::observe::point_edge_signal(&img, k, meta))
+                kernel.map_or(0.0, |(_, k, meta)| {
+                    let peak = field.as_ref().and_then(|f| f.screened_peak(i, &img));
+                    super::observe::point_edge_signal(&img, k, meta, peak)
+                })
             } else { 0.0 };
             let units = match render_kind {
                 RenderKind::Ideal => SmoothUnits::Flux { zpt: output_zpt },

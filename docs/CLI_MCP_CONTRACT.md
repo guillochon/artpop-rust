@@ -502,7 +502,7 @@ Set `diffraction_spikes: false` and omit rotations and extensions to recover the
 
 ### Stellar cluster examples
 
-The [open cluster](../examples/rubin-cluster.json) uses the stacked Rubin example above. The [dense bulge cluster](../examples/hubble-cluster.json) uses a King profile, a Kroupa IMF and a solar-scaled MIST v1.2 WFC3 grid. Here are the minimum data requests for both runs. The first Hubble run also downloads the three reference kernels. Allow about 276 MiB of download and 2 GiB of extracted storage for that WFC3 grid.
+The [open cluster](../examples/rubin-cluster.json) uses the stacked Rubin example above. It sets `field.dust_av` to zero because the population already includes per-band extinction. The [dense bulge cluster](../examples/hubble-cluster.json) uses a King profile, a Kroupa IMF and a solar-scaled MIST v1.2 WFC3 grid. Here are the minimum data requests for both runs. The first Hubble run also downloads the three reference kernels. Allow about 276 MiB of download and 2 GiB of extracted storage for that WFC3 grid.
 
 ```bash
 artpop-rust data fetch --set photometric_system=LSST --set rotation=0.4 --set 'alpha_enhancements=[0.0]' --set 'feh_values=[-0.25,0.0]'
@@ -538,7 +538,9 @@ The rectangle uses zero-based array indices `x y width height`. Choose a calibra
 
 Alternatively set `"target_fwhm_arcsec":0.115`. This uses ArtPop’s own peak-centered circular Gaussian fit, with no background, on samples above 15% of peak within up to 17 × 17 pixels, with a moment fallback. This width can differ from a stellar fit on a noisy image. The target is limited to 16 output pixels and half the stamp width. `TARGET_UNREACHABLE` flags a failed match, including a narrower target. There is no sharpening. Inspect `pre_blur_fwhm_arcsec`, `measured_fwhm_arcsec`, `applied_blur_sigma_pixels` and `blur_retained_fraction` in `stages.reference_psfs[].psf`.
 
-For longer modeled rays, combine `"variant":"extended"` and `"extended_size_pixels":699` on a space telescope. Choose an odd side longer than every resampled stamp, at most 2047 before rotation. The extension extrapolates the measured halo and spike directions. Its outer light is modeled. Matching runs after rotation and extension, before exposure simulation, and renormalizes the kernel. Standalone and inline `kind: "reference"` accept the same controls with scalar matching values.
+The small empirical Hubble ePSFs have tapered edges, so their extended variant fits only a circular halo. Native structure is preserved in the core. For measured ray directions, use `psf.transform` with `extend.spike_angles_deg`.
+
+For longer modeled Roman or Webb rays, combine `"variant":"extended"` and `"extended_size_pixels":699` on a space telescope. Choose an odd side longer than every resampled stamp, at most 2047 before rotation. The extension extrapolates the measured halo and spike directions. Its outer light is modeled. Matching runs after rotation and extension, before exposure simulation, and renormalizes the kernel. Standalone and inline `kind: "reference"` accept the same controls with scalar matching values.
 
 ### Choosing a PSF
 

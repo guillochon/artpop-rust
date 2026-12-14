@@ -148,6 +148,16 @@ impl FieldSpec {
                 "Screen or generated galaxy storage exceeds max_memory_bytes or max_grid_pixels.",
             ));
         }
+        if galaxies > 0 {
+            for (i, band) in obs.iter().enumerate() {
+                if obs[..i].iter().any(|b| artpop_core::filters::bands_match(&b.bandpass, &band.bandpass)) {
+                    return Err(Error::invalid(
+                        &format!("/observations/{i}/bandpass"),
+                        "Generated galaxy catalogs require distinct filters, including aliases.",
+                    ));
+                }
+            }
+        }
         let waves = if synthetic {
             obs.iter().enumerate().map(|(i, o)| {
                 telescope.and_then(|t| t["bands"][i]["pivot_nm"].as_f64())
@@ -342,6 +352,22 @@ impl Field {
         Ok(flux)
     }
 
+    fn screen_coefficient(&self, i: usize) -> f64 {
+        -0.4 * std::f64::consts::LN_10 * (self.waves[i] / 550.).powf(-1.35)
+    }
+
+    // Measure point light before adding smooth sources. Skip exponentials
+    // for empty (or already fainter) pixels, since dust only dims a source.
+    pub(super) fn screened_peak(&self, i: usize, image: &Image) -> Option<f64> {
+        if self.av.is_empty() {
+            return None;
+        }
+        let k = self.screen_coefficient(i);
+        Some(image.data.iter().zip(&self.av).fold(0.0_f64, |peak, (&v, &av)| {
+            if v > peak { peak.max(v * (k * f64::from(av)).exp()) } else { peak }
+        }))
+    }
+
     pub(super) fn finish(
         &self,
         store: &Store,
@@ -357,7 +383,7 @@ impl Field {
             flux += smooth_flux(&components);
         }
         if !self.av.is_empty() {
-            let k = -0.4 * std::f64::consts::LN_10 * (self.waves[i] / 550.).powf(-1.35);
+            let k = self.screen_coefficient(i);
             for (v, &av) in image.data.iter_mut().zip(&self.av) {
                 *v *= (k * f64::from(av)).exp();
             }

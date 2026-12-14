@@ -14,6 +14,7 @@ import argparse
 import json
 import math
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -21,7 +22,7 @@ import tempfile
 import numpy as np
 from astropy.io import fits
 from scipy.ndimage import gaussian_filter, maximum_filter
-from scipy.optimize import brentq, least_squares
+from scipy.optimize import least_squares
 
 
 def fit_core(patch, scatter=0.0):
@@ -79,22 +80,31 @@ def match(kernel, target_pixels, radius):
 
     def width(sigma):
         img = gaussian_filter(kernel, sigma, mode="constant", radius=max(3, math.ceil(5 * sigma))) if sigma else kernel
-        value = fit_core(img[y-radius:y+radius+1, x-radius:x+radius+1])
-        if value is None:
-            raise ValueError("Cannot fit this PSF core. Check sampling and --radius")
-        return value
+        return fit_core(img[y-radius:y+radius+1, x-radius:x+radius+1])
 
     native = width(0)
+    if native is None:
+        raise ValueError("Cannot fit this PSF core. Check sampling and --radius")
     if native >= target_pixels:
         raise ValueError("Reference is already as broad or broader. Gaussian smoothing cannot sharpen it")
-    upper = target_pixels / 2.35482
-    if width(upper) < target_pixels:
-        raise ValueError("Target is outside the reliable fitting range")
-    return native, brentq(lambda sig: width(sig) - target_pixels, 0, upper)
+    # A trial blur can push the core beyond the fit radius even when
+    # both the native and requested widths fit. Narrow that upper bound.
+    lo, hi = 0., target_pixels / 2.35482
+    for _ in range(28):
+        sigma = (lo + hi) / 2
+        measured = width(sigma)
+        if measured is not None and abs(measured - target_pixels) < 1e-6:
+            return native, sigma
+        if measured is None or measured > target_pixels:
+            hi = sigma
+        else:
+            lo = sigma
+    raise ValueError("Target is outside the reliable fitting range. Check --radius")
 
 
 def reference(args, band, directory):
-    command = [args.binary, "--artifact-dir", str(directory)]
+    binary = [args.binary] if Path(args.binary).is_file() else shlex.split(args.binary)
+    command = binary + ["--artifact-dir", str(directory)]
     if args.data_dir:
         command += ["--data-dir", args.data_dir]
     if args.offline:

@@ -1350,9 +1350,9 @@ pub fn collect_rgb_warnings(
 
     // Data-driven WB (`stars`, `region`, `percentile`) that actually succeeded empirically rescales
     // each channel from image flux. `WhiteBalance::Color` applies fixed theoretical magnitude offsets
-    // and therefore still requires consistently calibrated inputs.
+    // and Scene clamps its gains, so both still need calibrated inputs.
     let data_driven_wb_applied = diag.white_balance_applied
-        && !matches!(adv.white_balance, Some(artpop_io::preview::WhiteBalance::Color { .. }));
+        && !matches!(adv.white_balance, Some(artpop_io::preview::WhiteBalance::Color { .. } | artpop_io::preview::WhiteBalance::Scene));
     if data_driven_wb_applied || scales.len() < 2 {
         return warnings;
     }
@@ -1397,7 +1397,7 @@ pub fn collect_rgb_warnings(
         warnings.push((
             "UNCALIBRATED_RGB_INPUTS",
             format!(
-                "One or more inputs use uncalibrated count plane(s) ({}) without data-driven white_balance and with uniform scales; per-band throughput and exposure times will skew colors. Pass calibrated \"image\" flux planes at a shared output_zpt, supply explicit scales, or set a data-driven white_balance (\"percentile\", \"stars\", or \"region\").",
+                "One or more inputs use uncalibrated count plane(s) ({}) with uniform scales. Per-band throughput and exposure times can skew colors. Pass calibrated \"image\" flux planes at a shared output_zpt, supply explicit scales, or set a data-driven white_balance (\"percentile\", \"stars\", or \"region\").",
                 count_labels.join(", ")
             ),
         ));
@@ -1410,7 +1410,7 @@ pub fn collect_rgb_warnings(
             warnings.push((
                 "MIXED_BAND_ZEROPOINTS",
                 format!(
-                    "Calibrated inputs have different output zero points ([{}]) without data-driven white_balance and with uniform scales; colors will shift by 10^(0.4 * delta_zpt). Re-observe at a shared output_zpt, compensate via scales, or set a data-driven white_balance.",
+                    "Calibrated inputs have different output zero points ([{}]) with uniform scales. The relative flux scale differs by 10^(0.4 * delta_zpt). Re-observe at a shared output_zpt, compensate via scales, or set a data-driven white_balance.",
                     formatted.join(", ")
                 ),
             ));

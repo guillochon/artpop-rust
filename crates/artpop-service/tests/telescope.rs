@@ -67,13 +67,14 @@ fn cached_epsf_retains_detector_response_and_checks_hash_on_every_read() {
     rotated["rotation_deg"] = json!(35);
     rotated["variant"] = json!("extended");
     let ext = e.ok("psf.build", rotated);
-    assert!(ext["result"]["extension"].is_object());
+    assert_eq!(ext["result"]["extension"]["spike_angles_deg"], json!([]));
     assert!(ext["result"]["width"].as_u64().unwrap() > 255);
     assert!((ext["result"]["sum"].as_f64().unwrap() - 1.).abs() < 1e-11);
     let mut fine = req.clone();
     fine["variant"] = json!("extended");
     fine["pixel_scale_arcsec"] = json!(0.01);
     let upsampled = e.ok("psf.build", fine);
+    assert_eq!(upsampled["result"]["extension"]["spike_angles_deg"], json!([]));
     assert!((upsampled["result"]["sum"].as_f64().unwrap() - 1.).abs() < 1e-11);
     let mut larger = req.clone();
     larger["variant"] = json!("extended");
@@ -599,4 +600,21 @@ fn camera_memory_counts_shared_and_independent_kernels() {
     req["psf"] = json!({"kind":"gaussian","width":121,"height":121,"fwhm":{"unit":"pixel","value":2}});
     let est = e.ok("system.estimate", json!({"operation":"simulate.scene","request":req}));
     assert_eq!(est["result"]["working_psf_bytes"], 121 * 121 * 8);
+}
+
+#[test]
+fn estimate_uses_camera_bound_isochrone_columns_for_extinction_and_limits() {
+    let e = Env::new("estimate-camera-alias");
+    let iso = e.fixture_isochrone();
+    let mut req = json!({"population":{"isochrone":{"artifact_id":iso},
+        "distance":{"value":1,"unit":"Mpc"},"normalization":{"kind":"count","value":100000},
+        "extinction_mag":{"g":0.2,"r":0.1,"i":0.05},"mag_limit":{"band":"r","magnitude":25.0}},
+        "source":{"geometry":{"width":41,"height":41},"spatial_model":{"kind":"uniform"}},
+        "telescope":{"instrument":"Rubin_LSST","filters":["g","r","i"],"exposure_s":300},"execution":{"seed":7}});
+    let estimate = |r: &Value| e.ok("system.estimate", json!({"operation":"simulate.run","request":r}));
+    let short = estimate(&req);
+    assert!(short["result"]["stars"]["expected_kept_stars"].is_number(), "{short}");
+    req["population"]["extinction_mag"] = json!({"LSST_g":0.2,"LSST_r":0.1,"LSST_i":0.05});
+    req["population"]["mag_limit"]["band"] = json!("LSST_r");
+    assert_eq!(short["result"]["stars"], estimate(&req)["result"]["stars"]);
 }

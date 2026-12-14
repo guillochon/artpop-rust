@@ -46,6 +46,15 @@ class SceneHelperCliTests(unittest.TestCase):
         self.assertEqual(Path(source["csv"]["path"]), self.out.resolve())
         self.assertGreater(len(self.out.read_text().splitlines()), len(original["rows"]) + 1)
 
+    def test_empty_filter_list_preserves_observation_order(self):
+        self.scene["telescope"]["filters"] = []
+        self.scene["observations"] = [{"bandpass": b} for b in ("g", "r", "i")]
+        for row in self.scene["source"]["rows"]:
+            row["mags"] = dict(reversed(row["mags"].items()))
+        self.invoke()
+        with self.out.open() as f:
+            self.assertEqual(next(csv.reader(f))[-3:], ["g", "r", "i"])
+
     def test_catalog_keeps_photometry_and_protects_existing_file(self):
         self.scene["source"]["magnitude_system"] = "Vega"
         descriptor = self.invoke()

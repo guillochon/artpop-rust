@@ -664,7 +664,7 @@ fn compute_chromatic_weights(bands: &[BandInput<'_>], hue_range: Option<[f64; 2]
 /// can select entirely different objects, especially in mixed visible/IR scenes.
 /// Integrate over PSF cores, discard faint/noisy tiles, then take robust flux
 /// fractions so a few saturated stars cannot set the color of the whole frame.
-fn scene_balance(bands: &[Image], noise: &[f64], valid: &[bool]) -> Option<Vec<f64>> {
+fn scene_balance(bands: &[Image], noise: &[f64], valid: &[bool], minimum: f64) -> Option<Vec<f64>> {
     let (w, h) = (bands[0].width, bands[0].height);
     let side = 8;
     let mut tiles = Vec::new();
@@ -678,7 +678,7 @@ fn scene_balance(bands: &[Image], noise: &[f64], valid: &[bool]) -> Option<Vec<f
                     if !ok { continue; }
                     count += 1;
                     for (t, b) in totals.iter_mut().zip(bands) {
-                        *t += b.data[i];
+                        *t += b.data[i] - minimum;
                     }
                 }
             }
@@ -1765,7 +1765,7 @@ pub fn render_multiband_rgb(
         && !matches!(wb, WhiteBalance::None)
     {
         let ratios: Option<Vec<f64>> = match *wb {
-            WhiteBalance::Scene => scene_balance(&cbands_raw, &raw_sky_sigmas, &valid),
+            WhiteBalance::Scene => scene_balance(&cbands_raw, &raw_sky_sigmas, &valid, minimum),
             WhiteBalance::None => unreachable!(),
             WhiteBalance::Color { .. } => {
                 let rats: Vec<f64> = resolved_color_mags.as_ref().unwrap().iter().map(|&m| 10f64.powf(-0.4 * m)).collect();
@@ -2053,6 +2053,9 @@ pub fn render_multiband_rgb(
         compute_auto_stretch(&lw.data, &valid, black_offset, neg_sky_lift, sig_l, q, adv.auto_dynamic_range)
     }).flatten();
     let (resolved_q, resolved_stretch) = auto.unwrap_or((q, stretch_value));
+    // Keep the highlight mapping continuous when automatic Q crosses
+    // the requested Q. Explicit Q or stretch disables the adaptive mode.
+    let adaptive = adv.auto_dynamic_range && auto.is_some();
     let q_over_s = resolved_q / resolved_stretch;
     let inv_q = 1.0 / resolved_q;
 
@@ -2161,7 +2164,7 @@ pub fn render_multiband_rgb(
         let p0 = (lum * c0).max(0.0);
         let p1 = (lum * c1).max(0.0);
         let p2 = (lum * c2).max(0.0);
-        let disp = if resolved_q != q {
+        let disp = if adaptive {
             compress_highlights(lum, [p0, p1, p2])
         } else {
             let inv_m = 1.0 / p0.max(p1).max(p2).max(1.0);
@@ -2237,7 +2240,7 @@ pub fn render_multiband_rgb(
         psf_match_applied,
         tamed_halo_count,
         resolved_q,
-        auto_dynamic_range_applied: resolved_q != q,
+        auto_dynamic_range_applied: adaptive,
         resolved_stretch,
         auto_stretch_applied: auto.is_some(),
         luma_percentiles,
@@ -2542,18 +2545,18 @@ mod tests {
         let mut bands = [Image::zeros(64, 32), Image::zeros(64, 32), Image::zeros(64, 32)];
         let mut valid = vec![true; 64 * 32];
         for (b, flux) in bands.iter_mut().zip([1., 2., 3.]) {
-            b.data.fill(flux);
+            b.data.fill(flux + 10.);
         }
         bands[0].data[20] = 1e6;
-        let ratios = scene_balance(&bands, &[1.; 3], &valid).unwrap();
+        let ratios = scene_balance(&bands, &[1.; 3], &valid, 10.).unwrap();
         assert_eq!(ratios, [1. / 6., 2. / 6., 3. / 6.]);
         // A dropout, masked field or pure sky cannot provide a neutral point.
-        assert!(scene_balance(&bands, &[1., 1., 100.], &valid).is_none());
+        assert!(scene_balance(&bands, &[1., 1., 100.], &valid, 10.).is_none());
         valid[64 * 7..].fill(false);
         valid[..8].fill(false);
         for row in valid.chunks_mut(64) { row[..8].fill(false); }
-        assert!(scene_balance(&bands, &[1.; 3], &valid).is_none());
-        assert!(scene_balance(&[Image::zeros(64, 32); 1], &[0.], &valid).is_none());
+        assert!(scene_balance(&bands, &[1.; 3], &valid, 10.).is_none());
+        assert!(scene_balance(&[Image::zeros(64, 32); 1], &[0.], &valid, 10.).is_none());
     }
 
     #[test]
