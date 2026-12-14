@@ -103,7 +103,8 @@ const ROMAN_FILTER_ALIASES: &[(&str, &str, &str)] = &[
 /// canonical Roman WFI / WFIRST (`F062` ↔ `Roman_F062` ↔ `R062`) or
 /// JWST NIRCam (`F070W` ↔ `NIRCAM_F070W` ↔ `JWST_F070W`) alias.
 pub fn bands_match(a: &str, b: &str) -> bool {
-    if a.eq_ignore_ascii_case(b) {
+    // Scientific passbands can differ only in case (Johnson R vs survey r).
+    if a == b {
         return true;
     }
     let roman_eq = ROMAN_FILTER_ALIASES.iter().any(|&(short, v25, wfirst)| {
@@ -113,13 +114,17 @@ pub fn bands_match(a: &str, b: &str) -> bool {
     if roman_eq {
         return true;
     }
-    fn strip_nircam(s: &str) -> &str {
-        s.strip_prefix("NIRCAM_")
-            .or_else(|| s.strip_prefix("JWST_"))
-            .unwrap_or(s)
-    }
     let (sa, sb) = (strip_nircam(a), strip_nircam(b));
-    (sa != a || sb != b) && sa.eq_ignore_ascii_case(sb)
+    sa.eq_ignore_ascii_case(sb) && catalog().filters.iter().any(|f| f.system == "JWST" && f.name.eq_ignore_ascii_case(sa))
+}
+
+fn strip_nircam(s: &str) -> &str {
+    for prefix in ["JWST_NIRCAM_", "NIRCAM_", "JWST_"] {
+        if s.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix)) {
+            return &s[prefix.len()..];
+        }
+    }
+    s
 }
 
 /// Find a band's index in `bands`, preferring an exact match and falling back
@@ -138,8 +143,8 @@ impl Catalog {
                 return wfirst;
             }
         }
-        if let Some(stripped) = name.strip_prefix("NIRCAM_").or_else(|| name.strip_prefix("JWST_"))
-            && self.by_name.contains_key(stripped)
+        let stripped = strip_nircam(name);
+        if self.by_name.get(stripped).is_some_and(|&i| self.filters[i].system == "JWST")
         {
             return stripped;
         }

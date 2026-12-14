@@ -222,3 +222,45 @@ fn adaptive_rgb_honors_explicit_settings_and_agrees_across_operations() {
     assert_eq!(manual["result"]["diagnostics"]["resolved_stretch"], 4.);
     assert_eq!(manual["result"]["diagnostics"]["auto_dynamic_range_applied"], false);
 }
+
+#[test]
+fn catalog_flux_is_integrated_in_legacy_coordinates_and_survives_composition() {
+    let e = Env::new("legacy-integration");
+    let mut g = geometry();
+    g["coordinates"] = json!("artpop-0.1.2");
+    let mut catalog = json!({"geometry":g,"rows":[
+        {"x":50,"y":40,"mags":{"r":25,"R":22.5},"n":4,"r_eff_arcsec":0.2}
+    ]});
+    let src = id(&e.ok("source.catalog", catalog.clone()), "source_artifact_id");
+    let flux = ideal(&e, &src, "r");
+    assert!((flux - 1.).abs() < 0.003, "{flux}");
+    assert!((ideal(&e, &src, "R") / flux - 10.).abs() < 1e-10);
+    let composed = id(&e.ok("source.compose", json!({"sources":[src,src]})), "source_artifact_id");
+    assert!((ideal(&e, &composed, "r") - flux * 2.).abs() < 1e-10);
+    catalog["rows"][0]["q"] = json!(0.0001);
+    assert_eq!(e.err("source.catalog", catalog)["path"], "/rows/0/q");
+
+    let point = |mags: Value| id(&e.ok("source.catalog", json!({"geometry":g,"rows":[{"x":50,"y":40,"mags":mags}]})), "source_artifact_id");
+    let err = e.err("source.compose", json!({"sources":[point(json!({"r":25})),point(json!({"R":25}))]}));
+    assert_eq!(err["code"], "MODEL_ALIGNMENT");
+}
+
+#[test]
+fn scenes_enforce_combined_image_memory_and_stored_catalog_limits() {
+    let e = Env::new("scene-aggregate");
+    let catalog = json!({"geometry":{"width":256,"height":256,"pixel_scale_arcsec":1},"rows":[
+        {"x":100,"y":100,"mags":{"r":20,"i":21}},{"x":90,"y":90,"r_eff_arcsec":2,"mags":{"r":21,"i":22}}
+    ]});
+    let src = id(&e.ok("source.catalog", catalog.clone()), "source_artifact_id");
+    for (source, limits) in [
+        (catalog, json!({"max_memory_bytes":600000})),
+        (json!(src), json!({"max_stars":1})),
+        (json!(src), json!({"max_memory_bytes":32768})),
+    ] {
+        let req = json!({"source":source,"observations":[{"bandpass":"r"},{"bandpass":"i"}],
+            "render":{"kind":"ideal"},"outputs":{"retain":[]},"execution":limits});
+        let err = e.err("system.validate",json!({"operation":"simulate.scene","request":req}));
+        assert_eq!(err["code"], "RESOURCE_LIMIT");
+        assert_eq!(e.err("simulate.scene", req)["code"], "RESOURCE_LIMIT");
+    }
+}

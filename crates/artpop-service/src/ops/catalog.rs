@@ -34,7 +34,7 @@ pub struct CatalogRow {
     /// Sérsic index (default 1, exponential).
     #[serde(default = "one")]
     pub n: f64,
-    /// Axis ratio b/a in (0, 1].
+    /// Axis ratio b/a in [0.05, 1] for extended objects.
     #[serde(default = "one")]
     pub q: f64,
     /// Major-axis angle counterclockwise from +x, in degrees.
@@ -168,8 +168,10 @@ impl CatalogRequest {
                     col.push(mags[b]);
                 }
             } else {
-                if !(q > 0.0 && q <= 1.0) {
-                    return Err(Error::invalid(&format!("{p}/q"), "Axis ratio q must satisfy 0 < q <= 1."));
+                // The central quadrature resolves the minor axis out to 1.5/q
+                // subcells, with a bounded refinement region of 64 subcells.
+                if !(0.05..=1.0).contains(&q) {
+                    return Err(Error::invalid(&format!("{p}/q"), "Pixel integration supports 0.05 <= q <= 1."));
                 }
                 let r_eff = r_eff_arcsec / g.pixel_scale("/geometry")?;
                 let theta = theta_deg.to_radians();
@@ -178,6 +180,7 @@ impl CatalogRequest {
                 shape.validate(&p, 0)?;
                 scene.smooth.push(SmoothComponent {
                     component_id: id,
+                    integrate_pixels: true,
                     label: format!("row-{r}"),
                     shape,
                     profile: SmoothProfile::Sersic { r_eff_arcsec, n, ellip, theta_rad: theta },

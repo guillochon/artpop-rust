@@ -937,7 +937,7 @@ pub fn build_recipe_source(
                             (f.clone(), m)
                         })
                         .collect();
-                    smooth.push(SmoothComponent { component_id: c.id, label: c.label.clone(), profile: pr.clone(), shape: sh.clone(), apparent_mag: mags });
+                    smooth.push(SmoothComponent { integrate_pixels: false, component_id: c.id, label: c.label.clone(), profile: pr.clone(), shape: sh.clone(), apparent_mag: mags });
                 }
                 _ => ctx.warn("SMOOTH_LIGHT_SKIPPED", format!("Component {} has unresolved light but the {} model has no analytic smooth profile; render it with image.smooth or use sersic/plummer/uniform.", c.id, model_meta["kind"])),
             }
@@ -1477,7 +1477,7 @@ fn population_source(ctx: &Ctx, p: &Population, pop_id: &str, model: &SpatialMod
             match (&profile, &shape) {
                 (Some(pr), Some(sh)) => {
                     let mags: IndexMap<String, Option<f64>> = p.filters.iter().enumerate().map(|(b, f)| (f.clone(), p.unresolved_apparent_mag(c.id, b))).collect();
-                    smooth.push(SmoothComponent { component_id: c.id, label: c.label.clone(), profile: pr.clone(), shape: sh.clone(), apparent_mag: mags });
+                    smooth.push(SmoothComponent { integrate_pixels: false, component_id: c.id, label: c.label.clone(), profile: pr.clone(), shape: sh.clone(), apparent_mag: mags });
                 }
                 _ => ctx.warn("SMOOTH_LIGHT_SKIPPED", format!("Component {} has unresolved light but the {} model has no analytic smooth profile; render it with image.smooth or use sersic/plummer/uniform.", c.id, model_meta["kind"])),
             }

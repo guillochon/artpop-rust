@@ -127,7 +127,7 @@ impl Geometry {
         if self.width == 0 || self.height == 0 {
             return Err(Error::invalid(&format!("{pointer}/width"), "Image width and height must be positive."));
         }
-        let p = self.width as u64 * self.height as u64;
+        let p = (self.width as u64).saturating_mul(self.height as u64);
         if p > max_pixels {
             return Err(Error::new(ErrorCode::ResourceLimit, format!("A {}x{} image exceeds the configured pixel limit.", self.width, self.height))
                 .at(pointer)
