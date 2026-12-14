@@ -474,7 +474,14 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
         Input::Population(build) => (&build.1.geometry, Some(&build.1)),
         Input::Scene(SceneInput::Catalog(c)) => (&c.geometry, None),
         Input::Scene(SceneInput::Artifact(a)) => {
-            stored_geometry = ctx.store().load(&a.artifact_id, "/source/artifact_id", &["source"])?.meta("geometry")?;
+            let source = ctx.store().load(&a.artifact_id, "/source/artifact_id", &["source"])?;
+            let points: u64 = source.meta("num_stars")?;
+            let smooth = source.manifest.metadata["smooth_components"].as_array().map_or(0, Vec::len);
+            if points.saturating_add(smooth as u64) > ctx.exec.max_stars {
+                return Err(Error::new(artpop_core::ErrorCode::ResourceLimit, "Stored source exceeds execution.max_stars.")
+                    .at("/source/artifact_id"));
+            }
+            stored_geometry = source.meta("geometry")?;
             (&stored_geometry, None)
         }
     };
@@ -579,6 +586,18 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
         None
     };
     geometry.validate("/source/geometry", ctx.config().limits.max_image_pixels)?;
+    // All bands are deposited together. Artificial observations also
+    // require a second image plane. Check this lower bound before loading
+    // catalogs, sampling populations or building PSFs.
+    let pixels = geometry.width as u64 * geometry.height as u64;
+    let num_bands = req.observations.len() as u64;
+    let planes = if req.render.kind == RenderKind::Artificial { 2 } else { 1 };
+    let working_image_bytes = (pixels * 8 * planes).saturating_mul(num_bands);
+    if working_image_bytes > ctx.exec.max_memory_bytes {
+        return Err(Error::new(artpop_core::ErrorCode::ResourceLimit, "Band images exceed execution.max_memory_bytes.")
+            .at("/source/geometry")
+            .with_details(json!({"required_bytes":working_image_bytes,"max_memory_bytes":ctx.exec.max_memory_bytes})));
+    }
     if source_spec.is_some_and(|s| s.offset_pixels.iter().any(|v| !v.is_finite())) {
         return Err(Error::nonfinite("/source/offset_pixels", "Offsets must be finite."));
     }

@@ -299,7 +299,7 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
     };
 
     enum ItemKind {
-        Analytic { model: artpop_core::spatial::Model },
+        Analytic { model: artpop_core::spatial::Model, integrate: bool },
         Grid { grid_idx: usize, scale: f64, dx_int: isize, dy_int: isize },
     }
     struct ActiveItem {
@@ -404,7 +404,8 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
             "captured_in_frame": 0.0
         }));
         if let Some((x0, x1, y0, y1)) = bbox {
-            items.push(ActiveItem { diag_idx, x0, x1, y0, y1, kind: ItemKind::Analytic { model } });
+            let integrate = c.integrate_pixels || geometry.coordinates == Coordinates::PixelCentersV1;
+            items.push(ActiveItem { diag_idx, x0, x1, y0, y1, kind: ItemKind::Analytic { model, integrate } });
         }
     }
 
@@ -416,7 +417,7 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
     let prepared_models: Vec<Option<artpop_core::spatial::PreparedModel<'_>>> = items
         .iter()
         .map(|it| match &it.kind {
-            ItemKind::Analytic { model } => model.prepare().map(Some),
+            ItemKind::Analytic { model, .. } => model.prepare().map(Some),
             ItemKind::Grid { .. } => Ok(None),
         })
         .collect::<Result<_>>()?;
@@ -448,12 +449,13 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
                         continue;
                     }
                     match it.kind {
-                        ItemKind::Analytic { .. } => {
+                        ItemKind::Analytic { integrate, .. } => {
                             let pm = prepared_models[idx].as_ref().unwrap();
                             let dst = &mut row[it.x0..it.x1];
-                            *captured += match geometry.coordinates {
-                                Coordinates::PixelCentersV1 => pm.add_smooth_row_range(yf, it.x0, dst),
-                                Coordinates::ArtPop012 => pm.add_row_range(yf, it.x0, dst),
+                            *captured += if integrate {
+                                pm.add_smooth_row_range(yf, it.x0, dst)
+                            } else {
+                                pm.add_row_range(yf, it.x0, dst)
                             };
                         }
                         ItemKind::Grid { grid_idx, scale, dx_int, dy_int } => {

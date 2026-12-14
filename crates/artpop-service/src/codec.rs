@@ -358,6 +358,10 @@ pub struct SmoothComponent {
     pub component_id: u32,
     pub label: String,
     pub profile: SmoothProfile,
+    /// Observed catalog light is always pixel integrated, including when
+    /// composed with a legacy population using ArtPop 0.1.2 coordinates.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub integrate_pixels: bool,
     /// Unit-amplitude model in pixel coordinates (amplitude set at render time).
     pub shape: Model,
     /// Apparent integrated magnitude of the unresolved light, per band.
