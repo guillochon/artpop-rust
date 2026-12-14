@@ -824,15 +824,13 @@ pub enum RgbPreset {
     /// Mixed fields and wide wavelength baselines. Balance common bright apertures,
     /// preserve sharp luminance and soften extreme highlight colors.
     Balanced,
-    /// Resolved star cluster / globular cluster core (`hue_range=[218, 16]`, `auto_sky`,
-    /// `black_sigma=0.5`, PSF-matched chroma, `stars` WB `25..90%`, Malin diffuse HDR `0.5`, OKLab sat `1.12`, `tame_halos`).
+    /// Dense star clusters. Match color resolution and control bright stellar halos.
     Cluster,
-    /// Deep galaxy / LSB field (`q=4.5`, `hue_range=[218, 16]`, `auto_sky`, `black_sigma=-1.8` preserving two-sided sky grain,
-    /// `hdr_highlight_rolloff=0.80`, `desaturate_cores=0.90`, `white_balance=None` preserving intrinsic calibrated flux/AB colors, OKLab sat `1.15`).
+    /// Galaxies and low surface brightness fields. Preserve faint sky variations and band colors.
     Galaxy,
-    /// Wide multi-band mosaic overview (stronger Malin diffuse HDR `0.65` + bright-star halo taming).
+    /// Wide multi-band mosaics with diffuse detail and bright stars.
     WideMosaic,
-    /// Classic Astropy/Lupton asinh defaults (`q=8`, `stretch=5`, identity RGB).
+    /// Classic Lupton asinh stretch with identity RGB.
     Lupton,
 }
 
@@ -871,7 +869,7 @@ pub struct RgbRequest {
     /// Mutually exclusive with `red`/`green`/`blue`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bands: Option<Vec<RgbBandInput>>,
-    /// Optional named preset (`balanced`, `cluster`, `galaxy`, `wide_mosaic`, `lupton`); any explicit field below overrides it.
+    /// Named preset. Explicit display options override the preset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<RgbPreset>,
     #[serde(default = "ones3")]

@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
 
 def run(binary, repo, tmp, check):
@@ -303,6 +304,25 @@ def run(binary, repo, tmp, check):
         assert len(mist["missing_feh_alpha"]) == 2 and mist["default_mirror_bytes"] > 0, mist
         out["cold_mist"] = mist
 
+        # A detached job sees the same empty cache and offline policy as its parent.
+        fetch = json.loads(call("example", "telescope.fetch").stdout)
+        job = {"operation": "telescope.fetch", "request": fetch}
+        direct = invoke(job["operation"], fetch)
+        assert status(direct) == "NETWORK_ERROR", direct
+        jid = result("job.submit", job)["job_id"]
+        deadline = time.monotonic() + 10
+        while True:
+            reply = invoke("job.result", {"job_id": jid})
+            if status(reply) != "JOB_NOT_READY":
+                break
+            assert time.monotonic() < deadline, reply
+            time.sleep(0.05)
+        worker = reply["result"]["envelope"]
+        assert worker["error"] == direct["error"], worker
+        ephemeral = call("--ephemeral", "invoke", "job.submit", "--input", "-", payload=job)
+        assert status(json.loads(ephemeral.stdout)) == "INVALID_PARAMETER"
+        out["offline_worker"] = worker["error"]
+
         # Compare both width definitions on the same clean centered stamp.
         from importlib.util import module_from_spec, spec_from_file_location
         spec = spec_from_file_location("match_psf", repo / "skills/astro-scene-modeling/scripts/match_psf.py")
@@ -348,15 +368,40 @@ def run(binary, repo, tmp, check):
             out["surface_brightness"].append({"arcsec_per_pixel": scale, "flux_jy": recovered})
 
         # A CLI discovery round trip uses no snapshots of help paragraphs or option lists.
+        domains = {}
         for op in caps["operations"]:
             name = op["operation"]
             domain, action = name.split(".", 1)
-            assert action in call(domain, "--help").stdout
+            if domain not in domains:
+                domains[domain] = call(domain, "--help").stdout
+            assert op["mcp_tool"] in domains[domain], name
             help_text = call(domain, action, "--help").stdout
+            assert name in help_text.splitlines()[0].split(), name
             assert f"system schema --set operation={name}" in help_text
             assert f"example {name}" in help_text
-        nested = call("simulate", "scene", "--help", "outputs.rgb.preset")
-        assert nested.returncode == 0 and "balanced" in nested.stdout
+        out["help_domains"] = sorted(domains)
+        schema = result("system.schema", {"operation": "simulate.scene"})["schema"]
+        for path in ("outputs.rgb.preset", "render.point_sampling"):
+            field = schema
+            for name in path.split("."):
+                for node in [field, *field.get("anyOf", [])]:
+                    if "$ref" in node:
+                        field = schema["$defs"][node["$ref"].rsplit("/", 1)[1]]
+                        break
+                field = field["properties"][name]
+            nested, = json.loads(call("simulate", "scene", "--help", path).stdout)
+            assert nested["default"] == field["default"]
+            assert nested["description"] == field["description"]
+            choices = nested.get("enum") or [choice["const"] for choice in nested["oneOf"]]
+            assert nested["default"] in choices
+        if os.name == "posix":
+            # A closed reader makes even the first write fail, independent of pipe capacity.
+            read, write = os.pipe()
+            os.close(read)
+            with os.fdopen(write, "wb") as dest:
+                short = subprocess.run([*cli, "simulate", "run", "--help"], stdout=dest,
+                                       stderr=subprocess.PIPE, timeout=10)
+            assert short.returncode == 0 and not short.stderr, short.stderr
         assert call("simulate", "scene", "--help", "outputs.nonexistent").returncode != 0
 
         # Discover literal help commands from the bundled guidance, including optional helpers.

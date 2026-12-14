@@ -814,7 +814,21 @@ fn summarize_nested_fields(root: &Value, node: &Value, depth: usize) -> Option<V
     if parts.is_empty() { None } else { Some(parts) }
 }
 
-fn print_wrapped_fields(items: &[String], indent: &str, max_width: usize) {
+// Help is often piped through a pager or a line limit. A reader that has
+// already found its answer can close the pipe before we finish writing.
+fn discovery_output(write: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) -> i32 {
+    let mut out = std::io::stdout().lock();
+    match write(&mut out).and_then(|()| out.flush()) {
+        Ok(()) => 0,
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => 0,
+        Err(e) => {
+            eprintln!("Cannot write CLI output: {e}");
+            5
+        }
+    }
+}
+
+fn write_wrapped_fields(out: &mut dyn Write, items: &[String], indent: &str, max_width: usize) -> std::io::Result<()> {
     let mut line = String::from(indent);
     line.push_str("fields: ");
     let cont_indent = format!("{indent}        ");
@@ -822,7 +836,7 @@ fn print_wrapped_fields(items: &[String], indent: &str, max_width: usize) {
         let sep = if i == 0 { "" } else { ", " };
         if i > 0 && line.len() + sep.len() + item.len() > max_width {
             line.push(',');
-            println!("{line}");
+            writeln!(out, "{line}")?;
             line.clear();
             line.push_str(&cont_indent);
             line.push_str(item);
@@ -831,7 +845,7 @@ fn print_wrapped_fields(items: &[String], indent: &str, max_width: usize) {
             line.push_str(item);
         }
     }
-    println!("{line}");
+    writeln!(out, "{line}")
 }
 
 /// Traverse schema references, nullable alternatives, tagged unions and arrays
@@ -841,12 +855,13 @@ fn print_field_help(d: &registry::OperationDef, path: &str) -> i32 {
         if depth > 64 {
             return;
         }
-        if let Some(target) = node.get("$ref").and_then(Value::as_str).and_then(|r| r.strip_prefix('#')).and_then(|r| root.pointer(r)) {
-            visit(root, target, parts, hits, depth + 1);
-        } else if parts.is_empty() {
+        // A field can override its referenced type's description and default.
+        if parts.is_empty() {
             if !hits.contains(&node) {
                 hits.push(node);
             }
+        } else if let Some(target) = node.get("$ref").and_then(Value::as_str).and_then(|r| r.strip_prefix('#')).and_then(|r| root.pointer(r)) {
+            visit(root, target, parts, hits, depth + 1);
         } else if let Some(child) = node.get("properties").and_then(|p| p.get(parts[0])) {
             visit(root, child, &parts[1..], hits, depth + 1);
         } else if let Some(item) = node.get("items") {
@@ -878,29 +893,29 @@ fn print_field_help(d: &registry::OperationDef, path: &str) -> i32 {
         }
         answer.push(field);
     }
-    println!("{}", serde_json::to_string_pretty(&answer).unwrap());
-    0
+    discovery_output(|out| writeln!(out, "{}", serde_json::to_string_pretty(&answer).unwrap()))
 }
 
 /// Format schema-driven human help for a single operation.
-fn print_operation_help(d: &registry::OperationDef) {
+fn write_operation_help(out: &mut dyn Write, d: &registry::OperationDef) -> std::io::Result<()> {
     let (domain, action) = d.id.split_once('.').unwrap_or((d.id, ""));
-    println!("{}  (MCP tool: {})", d.id, d.mcp_name());
-    println!("  {}\n", d.summary);
-    println!("Usage:");
-    println!("  artpop-rust {domain} {action} --help FIELD[.SUBFIELD]");
-    println!(
+    writeln!(out, "{}  (MCP tool: {})", d.id, d.mcp_name())?;
+    writeln!(out, "  {}\n", d.summary)?;
+    writeln!(out, "Usage:")?;
+    writeln!(out, "  artpop-rust {domain} {action} --help FIELD[.SUBFIELD]")?;
+    writeln!(
+        out,
         "  artpop-rust {domain} {action} [--input FILE|-] [--set KEY=JSON]... [--override KEY=JSON]...{}",
         if d.stochastic { " [--seed HEX|INT|--random-seed]" } else { "" }
-    );
+    )?;
     if matches!(d.id, "system.estimate" | "system.validate") {
-        println!("  artpop-rust {domain} {action} --operation simulate.run --input simulation.json");
+        writeln!(out, "  artpop-rust {domain} {action} --operation simulate.run --input simulation.json")?;
     }
-    println!("  artpop-rust invoke {} --input FILE|-\n", d.id);
+    writeln!(out, "  artpop-rust invoke {} --input FILE|-\n", d.id)?;
     let schema = d.input_schema();
     let required: Vec<&str> = schema.get("required").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
     if let Some(props) = schema.get("properties").and_then(Value::as_object) {
-        println!("Request fields:");
+        writeln!(out, "Request fields:")?;
         for (name, prop) in props {
             if name == "schema_version" {
                 continue;
@@ -913,15 +928,15 @@ fn print_operation_help(d: &registry::OperationDef) {
                 .unwrap_or_else(|| "value".into());
             let desc = prop.get("description").and_then(Value::as_str).unwrap_or("");
             let def = prop.get("default").map(|v| format!(" [default: {v}]")).unwrap_or_default();
-            println!("  {name:<26} ({req_tag}, {ty}){def}");
+            writeln!(out, "  {name:<26} ({req_tag}, {ty}){def}")?;
             if !desc.is_empty() {
-                println!("      {desc}");
+                writeln!(out, "      {desc}")?;
             }
             if let Some(nested) = summarize_nested_fields(&schema, prop, 1) {
-                print_wrapped_fields(&nested, "      ", 96);
+                write_wrapped_fields(out, &nested, "      ", 96)?;
             }
         }
-        println!("  (Full JSON Schema: `artpop-rust system schema --set operation={}`)\n", d.id);
+        writeln!(out, "  (Full JSON Schema: `artpop-rust system schema --set operation={}`)\n", d.id)?;
     }
     let lim = artpop_service::config::Limits::default();
     let mut lim_parts: Vec<String> = Vec::new();
@@ -954,11 +969,11 @@ fn print_operation_help(d: &registry::OperationDef) {
         _ => {}
     }
     if !lim_parts.is_empty() {
-        println!("Limits: {} (default service limits; inspect via `system.capabilities`, tighten via `execution.*`)\n", lim_parts.join(", "));
+        writeln!(out, "Limits: {} (default service limits; inspect via `system.capabilities`, tighten via `execution.*`)\n", lim_parts.join(", "))?;
     }
-    println!("Example JSON (`artpop-rust example {}`, {}):", d.id, artpop_service::ops::system::example_kind(d.id));
+    writeln!(out, "Example JSON (`artpop-rust example {}`, {}):", d.id, artpop_service::ops::system::example_kind(d.id))?;
     let ex = artpop_service::ops::system::example(d.id);
-    println!("{}", serde_json::to_string_pretty(&ex).unwrap());
+    writeln!(out, "{}", serde_json::to_string_pretty(&ex).unwrap())
 }
 
 /// Format help for a domain (listing every operation in that domain).
@@ -968,14 +983,15 @@ fn print_domain_help(domain: &str) -> i32 {
         eprintln!("Unknown domain '{domain}'. Run `artpop-rust operations` to list all domains and operations.");
         return 2;
     }
-    println!("Domain `{domain}` ({} operations):\n", ops.len());
-    for d in &ops {
-        let action = d.id.split_once('.').map_or(d.id, |(_, a)| a);
-        let seed_tag = if d.stochastic { " [seed]" } else { "" };
-        println!("  {action:<22} {:<34} {}{seed_tag}", d.mcp_name(), d.summary);
-    }
-    println!("\nRun `artpop-rust {domain} <action> --help` for fields and an example.");
-    0
+    discovery_output(|out| {
+        writeln!(out, "Domain `{domain}` ({} operations):\n", ops.len())?;
+        for d in &ops {
+            let action = d.id.split_once('.').map_or(d.id, |(_, a)| a);
+            let seed_tag = if d.stochastic { " [seed]" } else { "" };
+            writeln!(out, "  {action:<22} {:<34} {}{seed_tag}", d.mcp_name(), d.summary)?;
+        }
+        writeln!(out, "\nRun `artpop-rust {domain} <action> --help` for fields and an example.")
+    })
 }
 
 fn run_operation(g: &Global, svc: &Service, operation: &str, args: &RequestArgs) -> i32 {
@@ -1263,8 +1279,7 @@ fn main() {
                     if let Some(path) = path {
                         print_field_help(d, &path)
                     } else {
-                        print_operation_help(d);
-                        0
+                        discovery_output(|out| write_operation_help(out, d))
                     }
                 }
                 None => {
@@ -1294,30 +1309,31 @@ fn main() {
                 2
             } else {
                 let want_text = matches!(g.format, Some(Format::Text)) || (g.format.is_none() && std::io::stdout().is_terminal() && !g.pretty);
-                if want_text {
-                    for d in ops {
-                        println!("{:28} {:34} {}", d.id, d.mcp_name(), d.summary);
-                    }
-                } else {
-                    let items: Vec<Value> = ops
-                        .iter()
-                        .map(|d| json!({ "id": d.id, "mcp_name": d.mcp_name(), "domain": d.domain(), "summary": d.summary, "stochastic": d.stochastic }))
-                        .collect();
-                    let payload = json!({ "operations": items });
-                    if g.pretty || std::io::stdout().is_terminal() {
-                        println!("{}", serde_json::to_string_pretty(&payload).unwrap());
+                discovery_output(|out| {
+                    if want_text {
+                        for d in ops {
+                            writeln!(out, "{:28} {:34} {}", d.id, d.mcp_name(), d.summary)?;
+                        }
                     } else {
-                        println!("{}", serde_json::to_string(&payload).unwrap());
+                        let items: Vec<Value> = ops
+                            .iter()
+                            .map(|d| json!({ "id": d.id, "mcp_name": d.mcp_name(), "domain": d.domain(), "summary": d.summary, "stochastic": d.stochastic }))
+                            .collect();
+                        let payload = json!({ "operations": items });
+                        if g.pretty || std::io::stdout().is_terminal() {
+                            writeln!(out, "{}", serde_json::to_string_pretty(&payload).unwrap())?;
+                        } else {
+                            writeln!(out, "{}", serde_json::to_string(&payload).unwrap())?;
+                        }
                     }
-                }
-                0
+                    Ok(())
+                })
             }
         }
         Command::Example { operation } => match registry::find(&operation) {
             Some(d) => {
                 let ex = artpop_service::ops::system::example(d.id);
-                println!("{}", serde_json::to_string_pretty(&ex).unwrap());
-                0
+                discovery_output(|out| writeln!(out, "{}", serde_json::to_string_pretty(&ex).unwrap()))
             }
             None => {
                 eprintln!("Unknown operation '{operation}'. Run `artpop-rust operations` for the list.");
