@@ -2,9 +2,14 @@
 
 ## Checks
 
+Use Python 3.11 with `validation/requirements.txt`. See CI for the pinned Python ArtPop checkout and package tests.
+
 ```bash
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+cargo fmt --all -- --check
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+cargo build --release --locked
+python3 validation/agent_workflows.py --check
 python3 -m unittest discover -s tools -p 'test_*.py' -v
 ```
 
@@ -12,6 +17,7 @@ Perf comparison against `main`:
 
 ```bash
 python3 tools/perf_suite.py ab-git --base-ref main --suite standard --repeat 6
+python3 tools/perf_suite.py run --help
 ```
 
 ## Releases
@@ -28,4 +34,4 @@ tools/release.sh <patch|minor|major|X.Y.Z>
 
 - Re-run a failed release job via GitHub Actions or `workflow_dispatch` with the existing `vX.Y.Z` tag for transient runner/network failures; code fixes require a new `patch` tag.
 - Never force-move a published tag; cut a `patch` release instead.
-- Top-level `skills/` is user-facing (`npx skills add johnnygreco/artpop-rust`), not maintainer docs.
+- Top-level `skills/` ships in the binary. Use live help for options and keep scientific guidance in the skills.

@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: '30 8 * * 1'
   pull_request:
     branches: [main]
 
@@ -29,7 +31,7 @@ jobs:
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.0
-          components: clippy
+          components: clippy, rustfmt
 
       - name: Ensure CMake is available (for vendored CFITSIO on Unix)
         if: runner.os != 'Windows'
@@ -47,11 +49,24 @@ jobs:
         with:
           shared-key: ci-release
 
+      - name: Rust formatting
+        if: runner.os == 'Linux'
+        run: cargo fmt --all -- --check
+
+      - uses: actions/setup-python@v5
+        if: runner.os == 'Linux'
+        with:
+          python-version: "3.11"
+
+      - name: Install validation dependencies
+        if: runner.os == 'Linux'
+        run: python3 -m pip install -r validation/requirements.txt 'maturin>=1,<2' skypy==0.5.5 speclite==1.0.0
+
       - name: Clippy (all targets, warnings denied)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Workspace tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
 
       - name: Benchmark harness unit tests
         if: runner.os != 'Windows'
@@ -60,10 +75,45 @@ jobs:
       - name: Release build & CLI example smoke test
         shell: bash
         run: |
-          cargo build --release --bin artpop-rust
+          cargo build --locked --release --bin artpop-rust
           EXT=""
           if [ "${{ runner.os }}" = "Windows" ]; then EXT=".exe"; fi
           TMP_OUT=$(mktemp -d)
           if command -v cygpath >/dev/null 2>&1; then TMP_OUT=$(cygpath -m "$TMP_OUT"); fi
           bash examples/run.sh "./target/release/artpop-rust${EXT}" "$TMP_OUT"
           rm -rf "$TMP_OUT"
+
+
+      - name: Offline science and agent workflows
+        if: runner.os == 'Linux'
+        run: python3 validation/agent_workflows.py --check
+
+      - name: Checkout pinned Python ArtPop for differential tests
+        if: runner.os == 'Linux'
+        uses: actions/checkout@v4
+        with:
+          repository: ArtificialStellarPopulations/ArtPop
+          ref: 38a886906ed175d0205bf48b6dc03f54aeb4a81a
+          path: reference/ArtPop
+          persist-credentials: false
+
+      - name: Compare with Python ArtPop
+        if: runner.os == 'Linux'
+        run: |
+          export MIST_PATH="$RUNNER_TEMP/mist" ARTPOP_PARITY_DATA_DIR="$RUNNER_TEMP/parity"
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            target/release/artpop-rust --data-dir "$MIST_PATH" data fetch --set version=1.2 --set photometric_system=LSST
+          fi
+          mkdir reference/artpop-rust
+          cp -R validation fixtures reference/artpop-rust/
+          python3 -m pytest reference/artpop-rust/validation -q -rs --require-rust --rust-bin "$PWD/target/release/artpop-rust"
+
+      - name: Build from source distribution and smoke-test installed wheel
+        if: runner.os == 'Linux'
+        run: |
+          maturin sdist --out dist
+          bash tools/check_package.sh dist/*.tar.gz
+
+      - name: Check live telescope references
+        if: runner.os == 'Linux' && github.event_name == 'schedule'
+        run: cargo test --locked --test telescope -- --ignored

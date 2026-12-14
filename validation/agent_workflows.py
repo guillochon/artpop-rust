@@ -1,0 +1,399 @@
+#!/usr/bin/env python3
+"""Offline regression probes for ArtPop Rust. Run from a checkout after a release build.
+
+    python3 validation/agent_workflows.py [--binary /path/to/artpop-rust] [--check]
+
+All simulation outputs and stores live in a private temporary directory. Only
+--check needs extra dependencies (jsonschema, astropy, numpy). The default
+report supports measuring a baseline binary with the same inputs.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shlex
+import sys
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+def run(binary, repo, tmp, check):
+    cli = [str(binary), "--offline", "--artifact-dir", str(tmp / "store"),
+           "--data-dir", str(tmp / "data")]
+
+    def call(*args, payload=None):
+        return subprocess.run(
+            [*cli, *args], input=json.dumps(payload) + "\n" if payload is not None else None,
+            text=True, capture_output=True, cwd=tmp, timeout=120,
+            env={**os.environ, "HOME": str(tmp), "USERPROFILE": str(tmp),
+                 "ARTPOP_EPHEMERAL": "0"},
+        )
+
+    def invoke(operation, request):
+        proc = call("invoke", operation, "--input", "-", payload=request)
+        if not proc.stdout:
+            raise RuntimeError(proc.stderr)
+        return json.loads(proc.stdout)
+
+    def result(operation, request):
+        env = invoke(operation, request)
+        if env["status"] != "completed":
+            raise ValueError(env.get("error"))
+        return env["result"]
+
+    def summary(env):
+        return env["result"]["stages"]["observations"][0]["summary"]
+
+    def status(env):
+        return (env.get("error") or {}).get("code", env["status"])
+
+    def check_scene(request):
+        wrapper = {"operation": "simulate.scene", "request": request}
+        validation = invoke("system.validate", wrapper)
+        batch = call("batch", "--validate", "--input", "-", payload=wrapper)
+        rendered = invoke("simulate.scene", request)
+        return {
+            "validation": status(validation),
+            "valid": (validation.get("result") or {}).get("valid"),
+            "notes": (validation.get("result") or {}).get("notes", []),
+            "batch_exit": batch.returncode,
+            "validation_path": (validation.get("error") or {}).get("path"),
+            "render_path": (rendered.get("error") or {}).get("path"),
+            "render": status(rendered),
+            "warnings": [w["code"] for w in rendered["warnings"]],
+        }
+
+    caps = result("system.capabilities", {})
+    out = {"revision": caps.get("source_revision"), "version": caps["engine_version"], "operations": caps["operation_count"]}
+    iso = json.loads((repo / "examples/isochrone-import.json").read_text())
+    iso["path"] = str(repo / iso["path"])
+    iso_id = result("isochrone.import", iso)["isochrone_artifact_id"]
+    population = {
+        "isochrone": iso_id, "distance": {"value": 19, "unit": "Mpc"},
+        "resolved": False, "normalization": {"kind": "total_mag", "band": "LSST_i", "value": 25},
+    }
+    geometry = {"width": 161, "height": 161, "pixel_scale_arcsec": 0.2}
+    common = {"render": {"kind": "ideal", "output_zpt": 25},
+              "observations": [{"bandpass": "LSST_i"}], "outputs": {"retain": []}}
+    size = {"value": 6, "unit": "pc"}
+    profiles = {
+        "plummer": {"scale_radius": size},
+        "king": {"core_radius": size, "concentration": 1.5},
+        "sersic": {"effective_radius": size, "n": 1},
+        "disk": {"scale_radius": size, "scale_height": {"value": 1.2, "unit": "pc"},
+                 "inclination_deg": 90},
+    }
+    out["smooth_profiles"] = {}
+    for kind, fields in profiles.items():
+        measurements = []
+        for step in range(11):
+            offset = step / 20
+            source = {"geometry": geometry, "smooth_light": True,
+                      "offset_pixels": [offset, offset], "spatial_model": {"kind": kind, **fields}}
+            env = invoke("simulate.run", {**common, "population": population, "source": source,
+                                          "execution": {"seed": 42}})
+            m = {"dx_dy_pixels": offset, "status": status(env), "warnings": [w["code"] for w in env["warnings"]]}
+            if env.get("result"):
+                m["flux_for_unit_input"] = summary(env)["image_sum"]
+            measurements.append(m)
+        out["smooth_profiles"][kind] = measurements
+
+    source = {"geometry": geometry,
+              "spatial_model": {"kind": "sersic", "effective_radius": {"value": 0.4, "unit": "arcsec"}, "n": 1},
+              "inline_stars": [{"x": 63, "y": 62, "mags": {"LSST_i": 22.5}}]}
+    first = invoke("simulate.run", {**common, "population": population, "source": source,
+                                    "execution": {"seed": 42}, "outputs": {"retain": ["source"]}})
+    replay = invoke("simulate.scene", {**common, "source": first["result"]["source_artifact_id"]})
+    out["retained_source"] = {"target_plus_star": summary(first)["image_sum"],
+                              "replayed": summary(replay)["image_sum"],
+                              "warnings": first["warnings"] + replay["warnings"]}
+
+    star = {"x": 32, "y": 32, "mags": {"g": 18, "r": 19, "i": 20}}
+    base = {"source": {"geometry": {"width": 64, "height": 64, "pixel_scale_arcsec": 0.2}, "rows": [star]},
+            "execution": {"seed": 42}, "outputs": {"retain": []}}
+    preset = {"instrument": "Subaru_HSC", "filters": ["g", "r", "i"], "exposure_s": 10}
+    scene = {**base, "telescope": preset}
+    cases = {"missing_seed": {**scene, "execution": {}},
+             "ideal_counts": {**scene, "render": {"kind": "ideal"},
+                              "outputs": {"directory": "ideal", "retain": [], "export_formats": ["fits"],
+                                          "fits_planes": ["raw_counts"]}},
+             "collision": {**scene, "outputs": {"directory": "collision", "retain": [],
+                           "overwrite": True, "export_formats": ["fits"], "fits_planes": ["image"],
+                           "rgb": {"filename": "g_image.fits"}}}}
+    for name, override in [("negative_read_noise", {"read_noise_electrons": -10}),
+                           ("wrong_system", {"magnitude_system": "Vega"}),
+                           ("uncalibrated_band", {"zero_points": {"k": 26}})]:
+        cases[name] = {**base, "render": {"kind": "artificial"},
+                       "observations": [{"bandpass": "g", "exposure_s": 30}],
+                       "instrument": {"kind": "instrumental", "zero_points": {"g": 26}, **override}}
+    cases["preview_collision"] = {**scene, "outputs": {"directory": "collision", "retain": [],
+                               "overwrite": True, "export_formats": ["png"], "rgb": {"filename": "g_preview.png"}}}
+    out["preflight"] = {k: check_scene(q) for k, q in cases.items()}
+    out["files"] = {str(f.relative_to(tmp)): f.read_bytes()[:8].hex()
+                    for name in ("collision", "ideal") for f in (tmp / name).glob("*") if f.is_file()}
+
+    out["point_samples"] = {}
+    for x in (49.51, 50.49, 50.51):
+        q = {"source": {"geometry": {"width": 101, "height": 101, "pixel_scale_arcsec": 0.168},
+                        "rows": [{"x": x, "y": 50, "mags": {"g": 25}}]},
+             "telescope": {"instrument": "Subaru_HSC", "filters": ["g"]},
+             "render": {"kind": "ideal", "output_zpt": 25},
+             "outputs": {"directory": "point", "retain": [], "overwrite": True, "export_formats": ["fits"]}}
+        result("simulate.scene", q)
+        fits = (tmp / "point/g_image.fits").read_bytes()
+        end = next(i for i in range(0, len(fits), 80) if fits[i:i+8] == b"END     ")
+        offset = (end // 2880 + 1) * 2880
+        out["point_samples"][x] = hashlib.sha256(fits[offset:]).hexdigest()
+
+    point_request = q
+    out["catalog"] = []
+    for n in (1000, 50000):
+        (tmp / "catalog.csv").write_text("x,y,g,r,i\n" + "32,33,25,24,23\n" * n)
+        q = {"source": {"geometry": {"width": 128, "height": 128, "pixel_scale_arcsec": 0.2},
+                        "csv": {"path": "catalog.csv", "magnitude_columns": {b: b for b in "gri"}}},
+             "observations": [{"bandpass": b} for b in "gri"], "render": {"kind": "ideal"},
+             "outputs": {"retain": []}, "execution": {"max_memory_bytes": 2097152}}
+        estimate = invoke("system.estimate", {"operation": "simulate.scene", "request": q})
+        render = invoke("simulate.scene", q)
+        out["catalog"].append({"rows": n, "estimate": estimate.get("result", estimate.get("error")),
+                               "estimate_metrics": estimate["metrics"], "render": status(render),
+                               "render_metrics": render["metrics"]})
+
+    q["execution"] = {}
+    large = invoke("simulate.scene", q)
+    assert status(large) == "completed", large.get("error")
+    out["large_catalog"] = {"metrics": large["metrics"], "image_sum": summary(large)["image_sum"]}
+    out["brief"] = {}
+    for prompt in ("M13 globular cluster with Roman WFI", "an ancient globular cluster",
+                   "a star cluster that fits on a poster", "a spiral galaxy with no MIST or FITS", "Jupiter"):
+        doc = json.loads(call("generate", prompt, "--format", "json").stdout)
+        text = call("generate", prompt, "--format", "text").stdout
+        out["brief"][prompt] = {"words": len(text.split()), "fits": doc.get("fits"), "embedded_brief": "instructions" in doc,
+                                 "system_placeholders": text.count("photometric_system=<SYS>")}
+    out["mcp"] = {}
+    for profile in ("core", "full"):
+        messages = [
+            {"id": 1, "method": "initialize", "params": {
+                "protocolVersion": "2025-06-18", "capabilities": {},
+                "clientInfo": {"name": "audit", "version": "1"}}},
+            {"method": "notifications/initialized", "params": {}},
+            {"id": 2, "method": "tools/list", "params": {}},
+            {"id": 3, "method": "tools/call", "params": {
+                "name": "artpop_telescope_list", "arguments": {}}},
+        ]
+        if check and profile == "core":
+            for i, request in enumerate(cases.values(), 10):
+                messages.append({"id": i, "method": "tools/call", "params": {
+                    "name": "artpop_system_validate", "arguments": {"operation": "simulate.scene", "request": request}}})
+            ideal = {**base, "execution": {}, "render": {"kind": "ideal"}, "observations": [{"bandpass": "g"}]}
+            for i, (tool, arguments) in enumerate([
+                ("artpop_system_estimate", {"operation": "simulate.scene", "request": ideal}),
+                ("artpop_simulate_scene", ideal)], 100):
+                messages.append({"id": i, "method": "tools/call", "params": {"name": tool, "arguments": arguments}})
+        wire = "".join(json.dumps({"jsonrpc": "2.0", **m}) + "\n" for m in messages)
+        p = subprocess.run([*cli, "mcp", "serve", "--profile", profile], cwd=tmp,
+                           input=wire, text=True, timeout=20, capture_output=True,
+                           env={**os.environ, "HOME": str(tmp), "USERPROFILE": str(tmp)})
+        replies = {json.loads(line).get("id"): line for line in p.stdout.splitlines(True)}
+        items = json.loads(replies[2])["result"]["tools"]
+        listed = json.loads(replies[3])["result"]
+        if check and profile == "core":
+            advertised = {t["name"] for t in items}
+            for message in messages[3:]:
+                assert message["params"]["name"] in advertised
+            for i, case in enumerate(out["preflight"].values(), 10):
+                err = json.loads(replies[i])["result"]["structuredContent"]["error"]
+                assert err["code"] == case["render"] and err.get("path") == case["validation_path"], err
+            for i in (100, 101):
+                assert json.loads(replies[i])["result"]["structuredContent"]["status"] == "completed"
+        out["mcp"][profile] = {
+            "tools": len(items), "list_bytes": len(replies[2].encode()),
+            "require_version": sum("schema_version" in t["inputSchema"].get("required", [])
+                                   for t in items),
+            "preflight_advertised": [t["name"] for t in items if t["name"] in
+                                       ("artpop_system_validate", "artpop_system_estimate")],
+            "annotations": {t["name"]: t.get("annotations") for t in items if t["name"] in
+                            ("artpop_simulate_scene", "artpop_image_rgb", "artpop_job_submit")},
+            "telescope_response_bytes": len(replies[3].encode()),
+            "telescope_bands_without_version": len(listed["structuredContent"]["result"]["bands"]),
+        }
+    if check:
+        from astropy.io import fits as astrofits
+        import numpy as np
+
+        # Verify replay at pixel precision and successful mixed exports by signature.
+        original = {**common, "population": population, "source": source, "execution": {"seed": 42},
+                    "outputs": {"retain": ["source"], "directory": "original", "export_formats": ["fits"]}}
+        saved = result("simulate.run", original)
+        result("simulate.scene", {**common, "source": saved["source_artifact_id"],
+                                  "outputs": {"retain": [], "directory": "replay", "export_formats": ["fits"]}})
+        np.testing.assert_array_equal(astrofits.getdata(tmp / "original/LSST_i_image.fits"),
+                                      astrofits.getdata(tmp / "replay/LSST_i_image.fits"))
+        mixed = {**scene, "outputs": {"retain": [], "directory": "mixed", "export_formats": ["fits", "png"],
+                                      "fits_planes": ["image"], "rgb": {"filename": "all.png"}}}
+        rendered = result("simulate.scene", mixed)
+        assert len(rendered["stages"]["effective"]["observations"]) == 3
+        files = list((tmp / "mixed").iterdir())
+        assert len(files) == 7
+        for f in files:
+            assert f.read_bytes().startswith(b"SIMPLE" if f.suffix == ".fits" else b"\x89PNG")
+        out["valid_exports"] = sorted(f.name for f in files)
+        big = {**base, "source": {**base["source"],"rows": [star] * 1500},
+               "observations": [{"bandpass":"g"}], "render":{"kind":"ideal"}}
+        echoed = invoke("simulate.scene", big)
+        compact = invoke("simulate.scene", {**big,"execution":{"compact":True}})
+        assert summary(echoed)["image_sum"] == summary(compact)["image_sum"]
+        out["response_bytes"] = {kind:len(json.dumps(value, separators=(",",":")).encode())
+                                 for kind, value in [("regular", echoed), ("compact", compact)]}
+        assert out["response_bytes"]["compact"] < 10000
+        rubin = json.loads((repo / "examples/rubin-cluster.json").read_text())
+        mist = result("system.estimate", {"operation":"simulate.run","request":rubin})["plan"]["mist"][0]
+        assert len(mist["missing_feh_alpha"]) == 2 and mist["default_mirror_bytes"] > 0, mist
+        out["cold_mist"] = mist
+
+        # Compare both width definitions on the same clean centered stamp.
+        from importlib.util import module_from_spec, spec_from_file_location
+        spec = spec_from_file_location("match_psf", repo / "skills/astro-scene-modeling/scripts/match_psf.py")
+        helper = module_from_spec(spec)
+        spec.loader.exec_module(helper)
+        y, x = np.mgrid[-12:13, -12:13]
+        stamp = np.exp(-0.5 * (x*x + y*y))
+        astrofits.writeto(tmp / "clean.fits", stamp)
+        imported = result("psf.import", {"fits":{"path":"clean.fits"}, "normalize":True})
+        measured = result("psf.transform", {"psf":{"artifact_id":imported["psf_artifact_id"]},
+                                              "gaussian_blur_sigma_pixels":0.0})
+        widths = [helper.fit_core(stamp[8:17, 8:17]), measured["measured_fwhm_pixels"]]
+        assert abs(widths[0] - widths[1]) < 1e-4, widths
+        out["clean_stamp_fwhm"] = widths
+
+        # Measure a star after convolution, including the cost of interpolation.
+        def point(x, sampling):
+            q["source"]["rows"][0]["x"] = x
+            q["render"]["point_sampling"] = sampling
+            result("simulate.scene", q)
+            plane = astrofits.getdata(tmp / "point/g_image.fits")
+            # The 101-pixel HSC cutout clips PSF wings even for a centered star.
+            assert abs(plane.sum() - 1) < 5e-6
+            xx = np.arange(plane.shape[1])
+            center = float((plane * xx).sum() / plane.sum())
+            return {"sum": float(plane.sum()),"centroid": center, "sigma_x": float(np.sqrt((plane * (xx-center)**2).sum()))}
+
+        # Use the same HSC point request as the byte-level check.
+        q = point_request
+        out["sampling"] = {mode: [point(x, mode) for x in (49.51, 50.49, 50.51)]
+                           for mode in ("nearest", "linear")}
+        out["surface_brightness"] = []
+        for scale in (0.1, 0.2):
+            q = {**base, "render": {"kind": "ideal", "output_unit": "MJy/sr"},
+                 "observations": [{"bandpass": "g"}],
+                 "outputs": {"directory": "units", "retain": [], "overwrite": True, "export_formats": ["fits"]}}
+            q["source"]["geometry"]["pixel_scale_arcsec"] = scale
+            result("simulate.scene", q)
+            data, header = astrofits.getdata(tmp / "units/g_image.fits", header=True)
+            assert header["BUNIT"] == "MJy/sr" and header["MAGSYS"] == "AB"
+            recovered = float(data.sum() * 1e6 * np.deg2rad(scale / 3600)**2)
+            np.testing.assert_allclose(recovered, 3631 * 10**(-0.4 * 18), rtol=1e-9)
+            out["surface_brightness"].append({"arcsec_per_pixel": scale, "flux_jy": recovered})
+
+        # A CLI discovery round trip uses no snapshots of help paragraphs or option lists.
+        for op in caps["operations"]:
+            name = op["operation"]
+            domain, action = name.split(".", 1)
+            assert action in call(domain, "--help").stdout
+            help_text = call(domain, action, "--help").stdout
+            assert f"system schema --set operation={name}" in help_text
+            assert f"example {name}" in help_text
+        nested = call("simulate", "scene", "--help", "outputs.rgb.preset")
+        assert nested.returncode == 0 and "balanced" in nested.stdout
+        assert call("simulate", "scene", "--help", "outputs.nonexistent").returncode != 0
+
+        # Discover literal help commands from the bundled guidance, including optional helpers.
+        help_calls = []
+        for skill in sorted((repo / "skills").glob("*/SKILL.md")):
+            doc = call("skill", skill.parent.name).stdout
+            assert doc.strip() == skill.read_text().strip()
+            for command in re.findall(r"`([^`\n]*--help)`", doc):
+                args = shlex.split(command)
+                if args[0] == "artpop-rust":
+                    proc = call(*args[1:])
+                else:
+                    script = next(a for a in args if a.endswith(".py"))
+                    proc = subprocess.run([sys.executable, script, "--help"], cwd=skill.parent,
+                                          capture_output=True, text=True, timeout=30)
+                assert proc.returncode == 0 and proc.stdout.strip(), (command, proc.stderr)
+                help_calls.append(command)
+        assert help_calls
+        out["skill_help"] = sorted(set(help_calls))
+
+        # Managed updates can repair a missing helper but must preserve local edits.
+        init = ("init", "project", "--agent", "codex")
+        created = call(*init)
+        assert created.returncode == 0, created.stderr
+        root = tmp / "project/.agents/skills"
+        helper = root / "astro-scene-modeling/scripts/galaxy_structure.py"
+        notes = helper.with_name("personal-recipe.txt")
+        notes.write_text("keep me")
+        helper.unlink()
+        assert call(*init).returncode == 0 and helper.is_file()
+        helper.write_text("local changes")
+        assert call(*init).returncode != 0
+        assert helper.read_text() == "local changes" and notes.read_text() == "keep me"
+        out["workspace_preserved"] = True
+
+        from jsonschema import Draft202012Validator
+        bad = {}
+        out["offline_examples"] = []
+        for op in caps["operations"]:
+            name = op["operation"]
+            packet = result("system.schema", {"operation": name})
+            assert json.loads(call("example", name).stdout) == packet["example"]
+            if packet["example_kind"] == "offline":
+                result(name, packet["example"])
+                out["offline_examples"].append(name)
+            schema = packet["schema"]
+            Draft202012Validator.check_schema(schema)
+            errors = [e.message for e in Draft202012Validator(schema).iter_errors(packet["example"])]
+            if errors:
+                bad[name] = errors
+        out["examples_rejected_by_schema"] = bad
+    return out
+
+
+def verify(r):
+    for profile, samples in r["smooth_profiles"].items():
+        assert all(abs(p["flux_for_unit_input"] - 1) <= 0.005 for p in samples), profile
+    source = r["retained_source"]
+    assert abs(source["target_plus_star"] - source["replayed"]) < 1e-8
+    for key, case in r["preflight"].items():
+        assert case["batch_exit"] and not case["valid"], (key, case)
+        assert case["render"] == case["validation"] != "completed", (key, case)
+        assert case["validation_path"].removeprefix("/request") == case["render_path"], (key, case)
+    assert not r["files"]
+    for p, pos in zip(r["sampling"]["linear"], (49.51, 50.49, 50.51)):
+        assert abs(p["centroid"] - pos) < 1e-5, p
+    assert r["catalog"][0]["render"] == "completed"
+    assert r["catalog"][1]["render"] == "RESOURCE_LIMIT"
+    assert r["catalog"][1]["estimate"]["code"] == "RESOURCE_LIMIT"
+    for prompt, brief in r["brief"].items():
+        assert not brief["fits"] and not brief["embedded_brief"], prompt
+        assert brief["words"] < 250 and not brief["system_placeholders"]
+    assert not r["examples_rejected_by_schema"], r["examples_rejected_by_schema"]
+    core = r["mcp"]["core"]
+    assert len(core["preflight_advertised"]) == 2 and core["require_version"] == 0
+    assert core["list_bytes"] < 210_000
+    assert not core["annotations"]["artpop_simulate_scene"]["idempotentHint"]
+    assert r["mcp"]["full"]["annotations"]["artpop_job_submit"]["openWorldHint"]
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, default=Path("target/release/artpop-rust"))
+    parser.add_argument("--check", action="store_true", help="Assert the numerical and agent contracts")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="artpop-audit-") as scratch:
+        report = run(args.binary.resolve(), Path.cwd(), Path(scratch), args.check)
+        print(json.dumps(report, indent=2))
+        if args.check:
+            verify(report)

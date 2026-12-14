@@ -185,6 +185,10 @@ jobs:
               --cross
           fi
 
+      - name: Verify installed native release wheel
+        if: matrix.target == 'x86_64-unknown-linux-gnu'
+        run: bash tools/check_package.sh dist-wheels/*.whl
+
       - name: Upload wheel(s)
         uses: actions/upload-artifact@v4
         with:
@@ -215,6 +219,11 @@ jobs:
         with:
           command: sdist
           args: --out dist
+
+      - name: Compile unpacked sources and test the installed package
+        run: |
+          python3 -m pip install 'maturin>=1,<2'
+          bash tools/check_package.sh dist/*.tar.gz
 
       - name: Upload sdist
         uses: actions/upload-artifact@v4
@@ -271,27 +280,27 @@ jobs:
           Run directly with zero install (e.g. from your coding agent):
 
           \`\`\`sh
-          uvx artpop-rust generate 'an ancient globular cluster observed with the Roman Space Telescope'
-          uvx artpop-rust rgb out.png F062=a.fits F106=b.fits F184=c.fits --preset cluster
+          uvx artpop-rust@${TAG#v} simulate --help
+          uvx artpop-rust@${TAG#v} skill simulate-astro-object
           \`\`\`
 
           Or install globally:
 
           \`\`\`sh
-          uv tool install artpop-rust
-          artpop-rust setup          # auto-detect Cursor / Claude Code / Codex, install skills, configure MCP
+          uv tool install artpop-rust==${TAG#v}
+          artpop-rust setup --help
           \`\`\`
 
           ### Via \`curl | sh\` (standalone binary tarball with SHA-256 verification)
 
           \`\`\`sh
-          curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sh
+          curl -fsSL https://raw.githubusercontent.com/${REPO}/${TAG}/install.sh | sh
           \`\`\`
 
           Or pin this exact release and run setup immediately:
 
           \`\`\`sh
-          curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sh -s -- --version ${TAG} --setup
+          curl -fsSL https://raw.githubusercontent.com/${REPO}/${TAG}/install.sh | sh -s -- --version ${TAG} --setup
           \`\`\`
 
           ### Checksums

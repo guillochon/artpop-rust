@@ -1,8 +1,4 @@
-"""Executable reference E2E workflows and future Rust CLI differential adapter.
-
-This is validation tooling, not a Rust implementation. Rust requests below are
-contract fixtures for the proposed CLI; no Rust parity is claimed until they run.
-"""
+"""Compare executable reference workflows with the Rust CLI on shared fixtures."""
 import argparse
 import hashlib
 import json
