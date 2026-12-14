@@ -5,6 +5,7 @@
 //! and nested adaptive Gauss–Kronrod quadrature for Moffat profiles.
 
 pub mod diffraction;
+pub mod resample;
 pub mod wings;
 
 use crate::error::{Error, Result};
