@@ -1,3 +1,5 @@
+> Historical record. See the [maintainer index](README.md) for current guidance.
+
 # Validation and delivery plan
 
 **Status (2026-10-12):** the Rust port has been built and validated against this plan: 85 Rust tests (including the §4 deviation suite and §5 workflows) and 36 Python reference comparisons pass against the release binary. Results: [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md), [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md). Remaining gaps relative to §7–§8 (other platforms, Streamable HTTP, enforced memory budgets, non-LSST MIST data) are listed there.

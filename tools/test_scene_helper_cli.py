@@ -34,6 +34,11 @@ class SceneHelperCliTests(unittest.TestCase):
         self.assertNotEqual(proc.returncode, 0)
         self.assertNotIn("Traceback", proc.stderr)
 
+    def test_scene_budget_never_publishes_a_partial_catalog(self):
+        self.out.write_text("previous catalog")
+        self.invoke("--scene", "--max-total-components", str(len(self.scene["source"]["rows"])), valid=False)
+        self.assertEqual(self.out.read_text(), "previous catalog")
+
     def test_scene_keeps_observing_setup_and_uses_overridden_scale(self):
         updated = self.invoke("--scene", "--pixel-scale", "0.168")
         source = updated.pop("source")

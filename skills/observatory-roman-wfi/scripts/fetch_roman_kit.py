@@ -6,62 +6,60 @@ Zero external Python dependencies (stdlib only).
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import shlex
 import shutil
 import subprocess
 import sys
-import time
+import tempfile
 import urllib.request
 import zipfile
 
 ROMAN_TECH_BASE = (
     "https://raw.githubusercontent.com/RomanSpaceTelescope/"
-    "roman-technical-information/main/roman_technical_information/data/WideFieldInstrument/Imaging"
+    "roman-technical-information/14a9b0c98b0da723d0f2e4c6277956183c1fdd06/roman_technical_information/data/WideFieldInstrument/Imaging"
 )
 GSFC_PSF_ZIP = "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip"
 FILTERS = ["F062", "F087", "F106", "F129", "F146", "F158", "F184", "F213"]
 
 
+# Roman Technical Information (revision above) and the GSFC 2022-10-19 K0V pack.
+SHA256 = {
+    "Roman_effarea_v8_SCA02_20240301.ecsv": "f45b5e87ab87d9defd6f1b7d10b1dd275906217ffa08a0442fe4de200cc7aa33",
+    "Roman_effarea_v8_SCA09_20240301.ecsv": "8bff8cdb679bec081152e6c10837081ca5574a84896c2fa2c271744e186ba703",
+    "Roman_effarea_v8_SCA18_20240301.ecsv": "140392a0eb9789784eeb797f075fdb87059cf4f19a44fd1c8e1abe2783bad113",
+    "Roman_zeropoints_20240301.ecsv": "c43973428cf65cacf7f513c7b1771de8c93cb1d8b097e1071eebf43ed48d50f9",
+    "internal_thermal_backgrounds.ecsv": "860f3152edb8bc477b40048a862e86bc2d0b337a267b80cf0f47d0e459b14714",
+    "psf_imaging_basic_K0V.zip": "3115c198076ab3ebf5907254e18d06ea2faf0b41422f30267ca58b48dcb608ef",
+    "zodiacal_light.ecsv": "913fb2a77c0a2151e2f6966aa65bcf78a25244f458dc9d1098c267a5577baf14"
+}
+
+
+def digest(path: str) -> str:
+    sha = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(256 * 1024), b""):
+            sha.update(chunk)
+    return sha.hexdigest()
+
+
 def download(url: str, dest: str) -> None:
-    if os.path.exists(dest) and os.path.getsize(dest) > 0:
-        return
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    tmp = dest + ".part"
     name = os.path.basename(dest)
+    expected = SHA256[name]
+    if os.path.isfile(dest) and digest(dest) == expected:
+        return
+    directory = os.path.dirname(dest)
+    os.makedirs(directory, exist_ok=True)
     print(f"[fetch_roman_kit] downloading {name} ...", file=sys.stderr, flush=True)
-    t0 = time.monotonic()
-    last_log = t0
-    done = 0
-    with urllib.request.urlopen(url) as resp, open(tmp, "wb") as out_f:
-        total = int(resp.headers.get("Content-Length") or 0)
-        while True:
-            chunk = resp.read(256 * 1024)
-            if not chunk:
-                break
-            out_f.write(chunk)
-            done += len(chunk)
-            now = time.monotonic()
-            if total >= 5 * 1024 * 1024 and now - last_log >= 2.0:
-                mib = done / (1024 * 1024)
-                tot_mib = total / (1024 * 1024)
-                pct = 100.0 * done / total
-                rate = mib / max(now - t0, 1e-3)
-                print(
-                    f"[fetch_roman_kit] {name}: {mib:.1f} / {tot_mib:.1f} MiB ({pct:.0f}%, {rate:.1f} MiB/s)",
-                    file=sys.stderr,
-                    flush=True,
-                )
-                last_log = now
-    os.replace(tmp, dest)
-    if done >= 1024 * 1024:
-        elapsed = max(time.monotonic() - t0, 1e-3)
-        print(
-            f"[fetch_roman_kit] downloaded {name} ({done / (1024 * 1024):.1f} MiB in {elapsed:.1f}s)",
-            file=sys.stderr,
-            flush=True,
-        )
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        path = os.path.join(tmp, name)
+        with urllib.request.urlopen(url, timeout=120) as response, open(path, "wb") as output:
+            shutil.copyfileobj(response, output)
+        if digest(path) != expected:
+            raise ValueError(f"Unexpected SHA-256 for {name}. Check the source product before updating the pin.")
+        os.replace(path, dest)
 
 
 def resolve_artpop_cmd(bin_spec: str) -> list[str]:
@@ -165,12 +163,17 @@ def main() -> None:
         for flt in FILTERS:
             member = f"psf_imaging_basic_K0V/WFI_PSF_{flt}_{sca_tag}_x2048_y2048_j008mas_os8_K0V_o.fits"
             dest = os.path.join(psf_dir, os.path.basename(member))
-            if not os.path.exists(dest):
-                with zf.open(member) as src, open(dest, "wb") as dst:
-                    dst.write(src.read())
+            with tempfile.TemporaryDirectory(dir=psf_dir) as tmp:
+                staged = os.path.join(tmp, "stamp.fits")
+                with zf.open(member) as src, open(staged, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+                os.replace(staged, dest)
             psf_fits[flt] = dest
 
-    summary = {"out_dir": out, "artifact_dir": art_dir, "data_dir": data_dir, "sca": sca_tag, "effective_area_ecsv": eff_ecsv, "zeropoints_ecsv": zp_ecsv, "psf_fits": psf_fits}
+    summary = {"sha256": {os.path.basename(f): SHA256[os.path.basename(f)] for f in
+                          (eff_ecsv, zp_ecsv, psf_zip, "zodiacal_light.ecsv", "internal_thermal_backgrounds.ecsv")},
+               "technical_information": ROMAN_TECH_BASE, "psf_archive": GSFC_PSF_ZIP,
+               "out_dir": out, "artifact_dir": art_dir, "data_dir": data_dir, "sca": sca_tag, "effective_area_ecsv": eff_ecsv, "zeropoints_ecsv": zp_ecsv, "psf_fits": psf_fits}
 
     if not args.skip_import:
         artpop_cmd = resolve_artpop_cmd(args.artpop_bin)
@@ -199,12 +202,12 @@ def main() -> None:
             det_ids[flt] = run_artpop(
                 artpop_cmd,
                 art_dir,
-                ["psf", "import", "--set", json.dumps({"path": fp, "extname": "DET_SAMP"}).replace('{"', 'fits={"'), "--set", "normalize=true"],
+                ["psf", "import", "--set", 'fits=' + json.dumps({"path": fp, "extname": "DET_SAMP"}), "--set", "normalize=true"],
             )["result"]["psf_artifact_id"]
             ov_ids[flt] = run_artpop(
                 artpop_cmd,
                 art_dir,
-                ["psf", "import", "--set", json.dumps({"path": fp, "extname": "OVERSAMP"}).replace('{"', 'fits={"'), "--set", "normalize=true"],
+                ["psf", "import", "--set", 'fits=' + json.dumps({"path": fp, "extname": "OVERSAMP"}), "--set", "normalize=true"],
             )["result"]["psf_artifact_id"]
         summary["psf_det_samp_artifacts"] = det_ids
         summary["psf_oversamp_artifacts"] = ov_ids

@@ -1143,6 +1143,7 @@ def expand_catalog(
     detail: float = 1.0,
     min_r_eff_px: float = 1.5,
     max_components_per_galaxy: int = 800,
+    max_total_components: int = 100_000,
     morphology: str = "auto",
     dust: bool = True,
     companions: bool = True,
@@ -1160,6 +1161,8 @@ def expand_catalog(
     if int(max_components_per_galaxy) < 1:
         raise ValueError(f"max_components_per_galaxy must be >= 1, got {max_components_per_galaxy!r}")
     cap = int(max_components_per_galaxy)
+    if max_total_components < max(1, len(rows)):
+        raise ValueError('Total component budget must allow at least one component per input row.')
     if not rows:
         raise ValueError("Provide at least one input catalog row.")
     default_morph = str(morphology).strip().lower()
@@ -1173,7 +1176,7 @@ def expand_catalog(
         if row_morph not in MORPHOLOGIES:
             raise ValueError(f"row[{idx}].morphology={row_morph!r} is invalid; expected one of {', '.join(MORPHOLOGIES)}.")
         rng = random.Random(_row_seed(seed, idx, norm.get("seed")))
-        expanded.extend(_expand_normalized(
+        components = _expand_normalized(
             norm,
             ps=ps,
             band_list=band_list,
@@ -1185,7 +1188,10 @@ def expand_catalog(
             dust=dust,
             companions=companions,
             resolved_stars=resolved_stars,
-        ))
+        )
+        if len(expanded) + len(components) > max_total_components:
+            raise ValueError(f"Scene exceeds {max_total_components} components. Reduce detail or adjust --max-total-components.")
+        expanded.extend(components)
     return expanded
 
 
@@ -1373,6 +1379,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--seed", type=int, default=42, help="Master RNG seed (default: 42).")
     p.add_argument("--detail", type=float, default=1.0, help="Component-density multiplier (default: 1.0).")
     p.add_argument("--min-r-eff-px", type=float, default=1.5, help="Pass through sources with r_eff < this many pixels (default: 1.5).")
+    p.add_argument("--max-total-components", type=int, default=100_000, help="Reject larger scenes before writing (default: %(default)s).")
     p.add_argument("--max-components", type=int, default=800, help="Upper bound on emitted components per galaxy (default: 800).")
     p.add_argument("--morphology", choices=MORPHOLOGIES, default="auto", help="Default morphology mode (default: auto).")
     p.add_argument("--no-dust", action="store_true", help="Disable patchy dust-lane modulation and reddened filaments.")
@@ -1436,6 +1443,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             detail=args.detail,
             min_r_eff_px=args.min_r_eff_px,
             max_components_per_galaxy=args.max_components,
+            max_total_components=args.max_total_components,
             morphology=args.morphology,
             dust=not args.no_dust,
             companions=not args.no_companions,

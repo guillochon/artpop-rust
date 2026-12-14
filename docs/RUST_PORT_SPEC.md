@@ -1,3 +1,5 @@
+> Historical record. See the [maintainer index](README.md) for current guidance.
+
 # artpop-rust implementation specification
 
 Status: design specification, now **implemented** (2026-10-12). See [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) for what was built, the deviation ledger, and known limitations; where the implementation refined this design (block-parallel RNG streams, tiled overlap-save convolution, CFITSIO 3.x vendored build), that document is authoritative. Upstream behavior and evidence are in [UPSTREAM_ANALYSIS.md](UPSTREAM_ANALYSIS.md). Every mapped capability must be available through both interfaces described in [CLI_MCP_CONTRACT.md](CLI_MCP_CONTRACT.md).
