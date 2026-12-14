@@ -7,6 +7,20 @@ description: Model realistic star clusters, galaxies, and starfields in artpop-r
 
 Use this skill when building physically faithful sky scenes (star clusters, nearby galaxies, survey fields) rather than toy single-component mock cutouts.
 
+## Choose a level of detail
+
+Start with `simulate.run` for a stellar population or `simulate.scene` for a catalog of positions, observed magnitudes and angular sizes. In either request the target, optional field, telescope and display have separate controls.
+
+- For quick AB context, add `"field":{"preset":"deep","seed":14}` for background galaxies or `"field":{"preset":"galactic","dust_av":0.4,"seed":14}` for a dense stellar field. Tune `stars_per_arcmin2`, `galaxies_per_arcmin2` and bright/faint AB limits `star_mag_range` and `galaxy_mag_range` at 750 nm. Use the same field seed to change only the exposure noise on an otherwise fixed catalog. Report generated populations as illustrative.
+- For observed neighbors, add `"field":{"csv":{"path":"sky.csv","magnitude_columns":{"g":"g","i":"i"}}}` directly to the target request. Include x, y and optional Sérsic columns. Use the actual sightline when testing number counts or completeness. Additional `dust_av` affects all sources before convolution and leaves the sky background alone.
+- For an optically matched image, compare stellar cores at a common angular scale. `telescope.target_fwhm_arcsec` accepts a number or a map per filter. To derive the added blur from a calibrated image, run the command below on stars separate from the test region. Merge the printed fragment into `telescope` and set the exposure. Specify `--output-scale` in arcsec/pixel for a resampled grid. Inspect the core widths and wings on held-out stars. A median fit cannot recover field variation.
+- For long space diffraction rays, use `telescope.variant: "extended"` and optionally `extended_size_pixels` (odd, up to 2047, before rotation). The outer wings are extrapolated. Use the native references without matching for the original PSF.
+
+```bash
+uv run .agents/skills/astro-scene-modeling/scripts/match_psf.py \
+  --instrument HST_ACS_WFC --scale 0.05 --band F606W=blue.fits --band F814W=red.fits
+```
+
 ## 1. Globular Clusters (e.g. M13 / NGC 6205)
 
 - **Radial profile:** Use native **`spatial_model: {"kind": "king"}`** rather than Plummer when matching real cluster surface brightness from core to tidal radius:
@@ -34,6 +48,31 @@ Use this skill when building physically faithful sky scenes (star clusters, near
 - **Large and clipped profiles**. Smooth-only Sérsic models need no sampling grid. Allow off-frame centers with `outside: "retain_marked"` to keep wings in the footprint. For discrete stars check `2 * ceil(r_eff_pixels * num_effective_radii) + 1` against the square root of the grid pixel limit. Reducing the number of sampled radii truncates the discrete profile. Report that choice.
 - **Open-sky angular scaling (anti-flooding rule):** Compute `r_eff_px = (r_eff_kpc / D_Mpc) * 206.265 / pixscale` before composing multi-galaxy scenes and keep **65–85% open sky** between objects (`r_eff ≈ 10–50 px` for hero galaxies, `1.5–12 px` for field/high-\(z\) galaxies). If giant halos flood the entire canvas, `auto_sky` / `sky_sigmas` measure macro halo gradients instead of pixel-to-pixel noise and crush authentic sky grain to `< 1 DN`. Use `n ≈ 3.0–3.5` on giant ellipticals in wide groups so their cores glow luminously (`p99.9 ≈ 240–250 DN`) against extended halos just like real Legacy DR10 / Hubble imaging.
 
+### Add structure to observed galaxies
+
+The optional Python 3.11 helper reads an observed catalog or one galaxy. It splits each resolved galaxy into a seeded set of compact components with color gradients, asymmetric arms and knots. The sum of their integrated fluxes equals the input flux in each band to numerical precision. A finite image can still clip outer light. Supply bands in blue-to-red order. Point sources and small unresolved objects pass through. The shapes, colors, companions and reddened features are illustrative, with no physical dust transfer or fitted recovery of the input half-light radius.
+
+```bash
+python3 .agents/skills/astro-scene-modeling/scripts/galaxy_structure.py \
+  --json '{"x":512,"y":454,"r_eff_arcsec":6.3,"q":0.74,"n":1,"theta_deg":29,"mags":{"F438W":14.5,"F555W":14.0,"F814W":13.5}}' \
+  --width 1024 --height 896 --pixel-scale 0.04 --bands F438W,F555W,F814W \
+  --morphology spiral --detail 6 --max-components 7500 --seed 42 --out spiral.csv > spiral.json
+SOURCE=$(artpop-rust source catalog --input spiral.json --get /result/source_artifact_id)
+artpop-rust simulate scene --set "source=$SOURCE" --set execution.seed=42 \
+  --set 'telescope={"instrument":"HST_WFC3_UVIS","filters":["F438W","F555W","F814W"],"exposure_s":1800}' \
+  --set 'outputs={"directory":"./output","retain":[],"rgb":{"preset":"balanced"}}'
+```
+
+For a full `simulate.scene` request with inline rows, add `--scene` to keep the observing setup, field, outputs and noise seed. The following example assumes the original image uses 0.168 arcsec per pixel. Match the original scale and supply a new CSV filename. The helper refuses to overwrite it.
+
+```bash
+python3 .agents/skills/astro-scene-modeling/scripts/galaxy_structure.py \
+  --input scene.json --pixel-scale 0.168 --bands g,r,i --seed 42 --scene --out structured.csv > structured.json
+artpop-rust simulate scene --input structured.json
+```
+
+For a numeric CSV, pass `--input sky.csv` with magnitude columns matching `--bands`. Keep the default automatic morphology and detail for bulk catalogs. Lower `--max-components` or raise `--min-r-eff-px` to reduce rendering cost. Keep the seed with the original catalog.
+
 ### Optional redshifted field generator
 
 Run this from the initialized workspace. The first `uv run` installs Python dependencies in an isolated environment. The script writes a new numeric catalog and prints the matching `source.catalog` request. The example uses the same three LSST bands as `simulate.scene`.
@@ -46,7 +85,7 @@ artpop-rust example simulate.scene > scene.json
 artpop-rust simulate scene --input scene.json --override "source=$FIELD" --format text
 ```
 
-Pass `--band LSST_i=lsst2023-i` and repeat for each desired band, or supply a two-column `wave,trans` CSV with wavelengths in microns, increasing wavelengths and zero response at both ends. For other filters also update the instrument, sky and observation list. The first band sets the observed AB magnitude cut. Keep the seed and the numeric CSV with the simulation. To include a resolved target, use matching geometry and `source.compose` before rendering.
+Pass `--band LSST_i=lsst2023-i` and repeat for each desired band, or supply a two-column `wave,trans` CSV with wavelengths in microns, increasing wavelengths and zero response at both ends. For other filters also update the instrument, sky and observation list. The first band sets the observed AB magnitude cut. Keep the seed and the numeric CSV with the simulation. To include a resolved target, copy the returned `csv` block into `field.csv` in a `simulate.run` request with matching geometry.
 
 The helper uses the evolving luminosity functions and SED mixtures in the [SkyPy photometry example](https://skypy.readthedocs.io/en/stable/examples/galaxies/plot_photometry.html). It redshifts kcorrect templates through the selected filters and uses Planck18 distances. Sizes use illustrative mass and redshift trends from [van der Wel et al. (2014)](https://arxiv.org/abs/1404.2844) with approximate scatter and Sérsic shapes. The default range is `0.02 < z < 2`. The preselection at `M_B + distance modulus < limit + 3` can miss very red objects. Positions are independent and uniform. The field omits lensing, clustering, IGM absorption and foreground stars. Use a survey or light-cone catalog for calibrated number counts or completeness studies.
 

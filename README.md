@@ -170,13 +170,37 @@ The NIRCam example opts into `variant: "extended"` to model the faint wings arou
 
 See [telescope presets](docs/CLI_MCP_CONTRACT.md#telescope-presets) for coverage, assumptions, overrides and offline preparation. For manual calibration, a shared `"psf": {"kind":"reference","instrument":"Roman_WFI"}` selects the correct kernel for each observed band.
 
+### 6. Give the target a surrounding field
+
+Try the [offline Subaru group](examples/telescope-field.json). Four catalog rows supply the main galaxies. The seeded field fills in the sightline.
+
+```bash
+artpop-rust --offline simulate scene --input examples/telescope-field.json
+```
+
+![Simulated Subaru HSC field with a tilted disk, a diffuse companion and background galaxies](docs/images/telescope_field.png)
+
+Add these top-level options to a population or catalog request. Keep your existing output directory and other export settings.
+
+```json
+{
+  "field": {"preset": "deep", "seed": 444},
+  "outputs": {"directory": "./output", "retain": [], "rgb": {"preset": "balanced"}}
+}
+```
+
+- Choose `deep` for faint galaxies or `galactic` for many stars and patchy extinction. These are **illustrative**. Supply [your own AB catalog](docs/CLI_MCP_CONTRACT.md#field-layers) with `field.csv` for a measured sightline.
+- Add spiral arms, color gradients and compact knots with the [optional galaxy helper](skills/astro-scene-modeling/SKILL.md#add-structure-to-observed-galaxies). It preserves the total input light in each filter.
+- Choose `balanced` for a color preview across widely separated bands. It adjusts bright halos, color and stretch in the PNG. It leaves the FITS data untouched.
+- For [matching a processed observation](docs/CLI_MCP_CONTRACT.md#matching-an-observation), use `telescope.target_fwhm_arcsec` or estimate per-filter blur with the [FITS helper](skills/astro-scene-modeling/scripts/match_psf.py). No additional blur is applied by default.
+
 ---
 
 ## What It Supports
 
 - **Stellar populations & spatial models:** Sample discrete stars and smooth unresolved light with `sersic`, `king`, `plummer`, logarithmic `spiral` (adjustable arms, pitch angle, clumpiness, and inclination), `uniform`, custom `grid` maps, and explicit star lists (`inline_stars`).
 - **Telescopes & filters:** Built-in setups for **Rubin/LSST**, **Roman WFI** (including NASA GSFC PSFs and effective-area curves), **Hubble ACS/WFC & WFC3**, **JWST NIRCam**, and **Subaru HSC**, plus all MIST v1.2 (12) and v2.5 (25) photometric systems and custom filter imports (`filters.import`).
-- **RGB image rendering:** Turn multi-band images into clean color composites with `image.rgb` or `artpop-rust rgb`, including automatic sky subtraction, auto-stretch, white balancing, HDR compression for bright cores and faint halos, and built-in presets (`cluster`, `galaxy`, `wide_mosaic`, `lupton`).
+- **RGB image rendering:** Turn multi-band images into clean color composites with `image.rgb` or `artpop-rust rgb`, including automatic sky subtraction, auto-stretch, white balancing, HDR compression for bright cores and faint halos, and built-in presets (`balanced`, `cluster`, `galaxy`, `wide_mosaic`, `lupton`).
 - **CLI, batch, and MCP:** All 73 operations work the same way via the CLI (`artpop-rust <domain> <action>`), streaming JSONL batch mode (`artpop-rust --ephemeral batch --input -`), and the MCP server (`artpop-rust mcp serve`).
 
 ---

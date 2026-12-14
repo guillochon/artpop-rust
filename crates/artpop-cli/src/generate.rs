@@ -212,9 +212,9 @@ fn needs_scene_checklist(lower: &str) -> bool {
 const SCENE_CHECKLIST: &[&str] = &[
     "Check background number counts and colors against the intended depth. `source.catalog` accepts observed-frame magnitudes directly. The optional `field_galaxies.py` samples a uniform field up to z = 2. Supply higher-redshift colors, intergalactic absorption and clustering externally.",
     "Convert physical half-light radii to angular sizes using the angular diameter distance at each redshift. With apparent magnitudes and `r_eff_arcsec`, omit any extra surface-brightness dimming.",
-    "Inspect the brightest star at full resolution in each band. Check PSF wings and spike directions. For `PSF_EDGE_VISIBLE`, prefer a wider measured PSF or try `psf.transform` with `{\"extend\":{\"size\":255}}` and inspect the extrapolation.",
+    "Match a processed observation with telescope.blur_sigma_pixels or target_fwhm_arcsec when measured. Inspect the brightest star at full resolution in each band. Check PSF wings and spike directions. For `PSF_EDGE_VISIBLE`, prefer a wider measured PSF or try `psf.transform` with `{\"extend\":{\"size\":255}}` and inspect the extrapolation.",
     "For galaxy clusters, decide whether to add globular clusters and ultra-diffuse galaxies. Supply their counts, positions and luminosities in the catalog or via `source.compose`.",
-    "Add foreground stars explicitly if the field needs them. Match their density and colors to the line of sight.",
+    "Add foreground stars explicitly if the field needs them. For quick illustrative context use field.preset=deep or galactic. For measured neighbors use field.csv and check the density and colors against the sightline.",
     "Save the request and response with the seed, input catalogs and PSFs. Record which scene components were approximated or omitted.",
 ];
 

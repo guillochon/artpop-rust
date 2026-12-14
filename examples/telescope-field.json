@@ -1,0 +1,16 @@
+{
+  "schema_version": "1",
+  "source": {
+    "geometry": {"width": 800, "height": 590},
+    "rows": [
+      {"x": 511, "y": 259, "r_eff_arcsec": 10.5, "n": 1, "q": 0.43, "theta_deg": 26, "mags": {"g": 17.4, "r": 17.0, "i": 16.9}},
+      {"x": 511, "y": 259, "r_eff_arcsec": 3.4, "n": 2.7, "q": 0.81, "theta_deg": 26, "mags": {"g": 17.9, "r": 17.0, "i": 16.55}},
+      {"x": 263, "y": 381, "r_eff_arcsec": 9.5, "n": 0.8, "q": 0.72, "theta_deg": -41, "mags": {"g": 19.3, "r": 18.8, "i": 18.54}},
+      {"x": 186, "y": 164, "r_eff_arcsec": 3.8, "n": 1, "q": 0.56, "theta_deg": 60, "mags": {"g": 19.3, "r": 19.0, "i": 18.9}}
+    ]
+  },
+  "telescope": {"instrument": "Subaru_HSC", "filters": ["g", "r", "i"], "exposure_s": 1800},
+  "field": {"preset": "deep", "seed": 444, "galaxy_mag_range": [20.5, 27.0]},
+  "execution": {"seed": 42},
+  "outputs": {"directory": "./output", "retain": [], "rgb": {"filename": "field.png", "preset": "balanced"}}
+}

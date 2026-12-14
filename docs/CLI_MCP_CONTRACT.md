@@ -332,6 +332,43 @@ x,y,r_eff_arcsec,n,q,theta_deg,g,i
 
 For more than 100 smooth profiles per band, `simulate.scene` reports `num_smooth_components` and `smooth_flux_in_frame` in place of a large per-object array. Retain observations and inspect their metadata for individual values.
 
+### Field layers
+
+Both `simulate.run` and `simulate.scene` accept a top-level `field` alongside an AB target with a pixel scale. Omitting it keeps the original scene. This [offline example](../examples/telescope-field.json) uses `deep`. For an open cluster try the following fragment.
+
+```json
+{
+  "field": {
+    "preset": "galactic",
+    "stars_per_arcmin2": 250,
+    "star_mag_range": [13, 23],
+    "dust_av": 0.45,
+    "dust_scale_arcsec": 46,
+    "seed": 73
+  }
+}
+```
+
+| Field setting | No preset | `deep` | `galactic` |
+| --- | --- | --- | --- |
+| `stars_per_arcmin2` | 0 | 4 | 350 |
+| `galaxies_per_arcmin2` | 0 | 85 | 0 |
+| `star_mag_range` | [15, 25] | [15, 25] | [12, 23] |
+| `galaxy_mag_range` | [20, 28] | [20, 28] | [20, 28] |
+| `dust_av` (mag) | 0 | 0 | 0.6 |
+
+Each density is the total in the specified magnitude range. Counts are rounded from density × area in square arcminutes, so small cutouts can yield zero objects. Magnitudes are bright and faint AB limits at 750 nm. Generated fields emit `ILLUSTRATIVE_FIELD`. They use uniform positions, rising number counts, single-temperature blackbody stellar colors and smooth galaxy continua with scattered Sérsic sizes and shapes. They approximate colors at the telescope pivots or known filter wavelengths. Use measured inputs or the [SkyPy generator](../skills/astro-scene-modeling/SKILL.md#optional-redshifted-field-generator) for redshift-dependent photometry. These priors omit clustering, lensing and selection effects.
+
+For a measured overlay, supply a [numeric table](#catalog-scenes) in the target pixel coordinates, with `x,y`, optional shape columns and an apparent AB magnitude per observed band. This works directly with a resolved population. A CSV alone adds no random objects. It can also complement a generated field.
+
+```json
+{"field": {"csv": {"path": "neighbors.csv", "magnitude_columns": {"g": "mag_g", "r": "mag_r", "i": "mag_i"}}}}
+```
+
+The stars, galaxies and dust use independent random streams. The field seed defaults to `execution.seed`. Give `field.seed` as an unsigned integer to keep a fixed sky when varying detector noise. A positive `dust_av` sets the frame mean of a correlated lognormal screen. Its largest scale defaults to a third of the shorter side. The illustrative attenuation is `A(λ) = A_V (λ / 550 nm)^−1.35`. It affects the target, field and CSV together before PSF convolution. Sky and read noise are added later. Avoid counting extinction already in the photometry twice.
+
+The retained source and population exports refer to the target alone. The observation metadata and `result.stages.field` record the layer settings, wavelength order, counts, effective seed and CSV provenance. `system.estimate` reports generated counts, CSV row count and approximate additional working storage under `result.field`. The field has its own combined `max_stars` check, generated galaxies also respect the inline row limit, and the extinction screen requires one grid pixel per image pixel.
+
 ### Keeping a reproducible scene
 
 Save the original request and the full response with `artpop-rust simulate scene --input scene.json > run.json`. Keep `resolved_request` for the applied defaults, `provenance` for the engine version, seed, RNG and data manifest IDs, and `artifacts` for retained products. For an inline CSV source, compare `result.stages.source.provenance.csv_sha256` across runs to catch changed input data. Save both input and output JSONL for batch jobs.
@@ -349,6 +386,10 @@ artpop-rust --artifact-dir ./fresh-store artifact import --set format=bundle --s
 The JSON manifest records direct input IDs, version, metadata and member checksums. The bundle includes the manifest and the artifact's own data. Check `result.declared_id_matches` after import. Export upstream artifacts separately if you need their contents.
 
 ### Displaying bright and faint structure together
+
+Try `"preset":"balanced"` in either RGB operation, or `artpop-rust rgb --preset balanced`. It combines automatic dynamic range, PSF matching for chroma, softened highlights, and a neutral point from high-signal parts of the scene. Sharp bands still supply the luminance. The same adjustment is available separately as `"white_balance":{"kind":"scene"}` or `--wb scene`.
+
+The neutral point uses 8 × 8 output-pixel apertures seen at more than six times the estimated aperture noise in **every** band. The brightest quarter of qualifying apertures (at least 32 when available) vote equally through their median flux fractions. At least eight apertures must qualify. Relative gains are limited to 0.4–2.5 before multiplying explicit scales. Read `white_balance_applied` and `effective_scales` in the RGB diagnostics. The preset limits the sum of the idealized Gaussian halo mask areas to 14% of the frame with `tame_halos.max_coverage`. This keeps crowded areas from losing most of their color. Set `disable_tame_halos: true` to bypass the masks. A neutral point can suppress genuine reddening. Use `galaxy` or `disable_white_balance: true` to preserve the input band ratios. These settings affect display only.
 
 Set `auto_dynamic_range: true` in `image.rgb` or `outputs.rgb`, or use `artpop-rust rgb --auto-dynamic-range`. The renderer uses the measured sky noise and the 75th and upper 99.9th percentiles of significant pixels to jointly fit asinh Q and stretch. It excludes the single brightest pixel from the upper estimate and needs at least 64 significant pixels to adjust Q. When it increases Q, it also compresses color smoothly toward white near the display ceiling. This avoids a region of flat color around a bright center. The adjustment leaves calibrated flux, white balance and FITS planes unchanged.
 
@@ -371,7 +412,7 @@ Use `telescope` with `simulate.scene` for a catalog or stored source and with `s
 }
 ```
 
-With a preset, omitting `render` selects artificial imaging with zero padding (`boundary: "fill"`) and output zero point 27. Set `render.kind` to `ideal` for a noiseless flux image. Artificial imaging needs a positive exposure per band and an execution seed. Match filter names to the columns of an observed catalog or a stored isochrone. With an inline MIST selection the preset expands short names in the context of its camera. For example, `F606W` becomes `ACS_WFC_F606W` for ACS and `WFC3_UVIS_F606W` for UVIS. Rubin and HSC expand `g` to `LSST_g` and `hsc_g` respectively. The expanded names appear in the observation metadata and filenames. The same label on two cameras does not convert the photometry.
+With a preset, omitting `render` selects artificial imaging with zero padding (`boundary: "fill"`) and output zero point 27. Set `render.kind` to `ideal` for a noiseless flux image. Artificial imaging needs a positive exposure per band and an execution seed. For observed catalogs, stored sources and imported isochrones, short names select the unique matching column within the chosen camera. Use exact names for ambiguous columns. With an inline MIST selection the preset expands short names in the context of its camera. For example, `F606W` becomes `ACS_WFC_F606W` for ACS and `WFC3_UVIS_F606W` for UVIS. Rubin and HSC expand `g` to `LSST_g` and `hsc_g` respectively. The expanded names appear in the observation metadata and filenames. The same label on two cameras does not convert the photometry.
 
 | Instrument | Available PSFs | Native arcsec/pixel | Model |
 | --- | --- | --- | --- |
@@ -435,6 +476,31 @@ artpop-rust --offline simulate scene --input examples/telescope-space.json
 - Save the request, seed and response. `result.stages.telescope` records the applied calibration and sky. `result.stages.reference_psfs` records the actual PSFs, including sampling, detector, source, file hashes and any modeled wings, even with `outputs.retain: []`. `system.validate` checks compatibility and sizes without downloading.
 
 When updating the embedded indexes, run `cargo test --workspace --test telescope -- --ignored` to check every download and curve integral, then exercise the cached kernels offline. Ordinary tests use two small release fixtures and never access the observatory services.
+
+### Matching an observation
+
+Space references represent one optical configuration. A mosaic or combined image may have wider stellar cores. Keep the native default for an unmodified reference. To match a processed observation, specify **either** an additional Gaussian sigma in final pixels **or** a target core FWHM in arcseconds. Both accept a number for all preset-generated PSFs or a partial filter map. Omitted bands and explicit PSF overrides keep their original kernels.
+
+```json
+{"telescope": {"instrument": "HST_ACS_WFC", "filters": ["F606W", "F814W"],
+               "exposure_s": 2200, "blur_sigma_pixels": {"F606W": 0.5572, "F814W": 0.5300}}}
+```
+
+The example sigmas were fitted to one processed ACS field. They are **not universal camera corrections**. Estimate them from a star-rich 2D FITS image at a known angular scale. The optional helper fits unsaturated-looking compact peaks and the reference with the same circular Gaussian plus background. It prints a telescope fragment to stdout and measurements to stderr. Add the exposure separately. Match the scale of your simulation with `--output-scale` when resampling, particularly for mixed NIRCam channels.
+
+```bash
+uv run skills/astro-scene-modeling/scripts/match_psf.py --instrument HST_ACS_WFC \
+  --band F606W=blue.fits --band F814W=red.fits --scale 0.05 \
+  --region 50 50 500 1000 > telescope.json
+```
+
+To reproduce this calibration, save the Hubble Legacy Archive [F606W](https://hla.stsci.edu/cgi-bin/fitscut.cgi?red=hst_10503_20_acs_wfc_f606w&RA=12.34165&Dec=-18.07464&size=1100&format=fits) and [F814W](https://hla.stsci.edu/cgi-bin/fitscut.cgi?red=hst_10503_21_acs_wfc_f814w&RA=12.34165&Dec=-18.07464&size=1100&format=fits) cutouts of ESO 540-030 as `blue.fits` and `red.fits`. The example fits the left half of the central 50″. In the right half, the median F606W core was 0.112″. On a simulated dwarf it went from 0.080″ to 0.108″ after matching. The two fields have different stars. Compare the full distribution of widths as well as the median.
+
+The rectangle uses zero-based array indices `x y width height`. Choose a calibration region and check a separate region or exposure. Use `--hdu` for a science extension. The helper requires eight usable peaks and a broader measured core. Blends and saturation can bias the result. A single blur cannot reproduce spatial variation. For a measured PSF with distinct asymmetry or wings supply the actual kernel.
+
+Alternatively set `"target_fwhm_arcsec":0.115`. This uses ArtPop’s own peak-centered circular Gaussian fit, with no background, on samples above 15% of peak within up to 17 × 17 pixels, with a moment fallback. This width can differ from a stellar fit on a noisy image. The target is limited to 16 output pixels and half the stamp width. `TARGET_UNREACHABLE` flags a failed match, including a narrower target. There is no sharpening. Inspect `pre_blur_fwhm_arcsec`, `measured_fwhm_arcsec`, `applied_blur_sigma_pixels` and `blur_retained_fraction` in `stages.reference_psfs[].psf`.
+
+For longer modeled rays, combine `"variant":"extended"` and `"extended_size_pixels":699` on a space telescope. Choose an odd side longer than every resampled stamp, at most 2047 before rotation. The extension extrapolates the measured halo and spike directions. Its outer light is modeled. Matching runs after rotation and extension, before exposure simulation, and renormalizes the kernel. Standalone and inline `kind: "reference"` accept the same controls with scalar matching values.
 
 ### Choosing a PSF
 
