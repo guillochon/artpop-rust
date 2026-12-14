@@ -4,7 +4,7 @@
     python3 validation/agent_workflows.py [--binary /path/to/artpop-rust] [--check]
 
 All simulation outputs and stores live in a private temporary directory. Only
---check needs extra dependencies (jsonschema, astropy, numpy). The default
+--check needs the packages in validation/requirements.txt. The default
 report measures a binary with support for the unified simulation interface.
 """
 import argparse
@@ -52,11 +52,14 @@ def run(binary, repo, tmp, check):
 
     def check_scene(request):
         wrapper = {"operation": "simulate", "request": request}
-        validation = invoke("system.validate", wrapper)
+        validation = json.loads(call("simulate", "--validate", payload=request).stdout)
+        estimate = json.loads(call("simulate", "--estimate", payload=request).stdout)
         batch = call("batch", "--validate", "--input", "-", payload=wrapper)
         rendered = invoke("simulate", request)
         return {
             "validation": status(validation),
+            "estimate": status(estimate),
+            "estimate_path": (estimate.get("error") or {}).get("path"),
             "valid": (validation.get("result") or {}).get("valid"),
             "notes": (validation.get("result") or {}).get("notes", []),
             "batch_exit": batch.returncode,
@@ -81,6 +84,7 @@ def run(binary, repo, tmp, check):
     size = {"value": 6, "unit": "pc"}
     profiles = {
         "plummer": {"scale_radius": size},
+        "spiral": {"scale_radius": size},
         "king": {"core_radius": size, "concentration": 1.5},
         "sersic": {"effective_radius": size, "sersic_index": 1},
         "disk": {"scale_radius": size, "scale_height": {"value": 1.2, "unit": "pc"},
@@ -135,9 +139,31 @@ def run(binary, repo, tmp, check):
         **base, "catalog": {**base["catalog"], "geometry": {"width":64,"height":64}},
         "render": {"kind":"artificial"}, "instrument": {"kind":"instrumental","zero_points":{"g":26,"r":26}},
         "observations": [{"bandpass":"g","exposure_s":30},{"bandpass":"r","exposure_s":30,"sky_sb_mag_arcsec2":21}]}
+    for name, rgb in [
+        ("invalid_hues", {"hue_range": [0, 30]}),
+        ("short_white_balance", {"white_balance": {"kind": "color", "reference_magnitudes": [0]}}),
+        ("unknown_white_balance_band", {"white_balance": {"kind": "color", "reference_magnitudes": {"g": 1, "r": 0, "x": 0}}}),
+    ]:
+        cases[name] = {**scene, "outputs": {"directory": "rgb-errors", "export_formats": ["fits"],
+                                           "fits_planes": ["image"], "rgb": rgb, "retain": []}}
+    modeled = {**common, "source": {"geometry": geometry, "spatial_model": {"kind": "uniform"}},
+               "execution": {"seed": 42, "compact": True}}
+    pop = {"isochrone": iso_id, "normalization": {"kind": "count", "value": 100}}
+    for name, change in [
+        ("zero_count", {"normalization": {"kind": "count", "value": 0}}),
+        ("bad_mass_tolerance", {"mass_tolerance": -1}),
+        ("bad_mass_edges", {"sampling": {"num_mass_edges": 0}}),
+        ("bad_mass_unit", {"normalization": {"kind": "current_mass", "value": 100, "unit": "pc"}}),
+        ("bad_limit_band", {"mag_limit": {"band": "unavailable", "magnitude": 24}}),
+    ]:
+        cases[name] = {**modeled, "population": {**pop, **change}}
+    for flag in ("--validate", "--estimate"):
+        compact = json.loads(call("simulate", flag, payload={**modeled, "population": pop}).stdout)
+        assert compact["status"] == "completed" and "resolved_request" not in compact
+        assert "resolved_request" not in compact["result"]
     out["preflight"] = {k: check_scene(q) for k, q in cases.items()}
     out["files"] = {str(f.relative_to(tmp)): f.read_bytes()[:8].hex()
-                    for name in ("collision", "ideal") for f in (tmp / name).glob("*") if f.is_file()}
+                    for name in ("collision", "ideal", "rgb-errors") for f in (tmp / name).glob("*") if f.is_file()}
 
     out["point_samples"] = {}
     for x in (49.51, 50.49, 50.51):
@@ -188,9 +214,10 @@ def run(binary, repo, tmp, check):
                 "name": "artpop_telescope_list", "arguments": {}}},
         ]
         if check and profile == "core":
-            for i, request in enumerate(cases.values(), 10):
-                messages.append({"id": i, "method": "tools/call", "params": {
-                    "name": "artpop_system_validate", "arguments": {"operation": "simulate", "request": request}}})
+            for offset, tool in [(10, "artpop_system_validate"), (50, "artpop_system_estimate")]:
+                for i, request in enumerate(cases.values(), offset):
+                    messages.append({"id": i, "method": "tools/call", "params": {
+                        "name": tool, "arguments": {"operation": "simulate", "request": request}}})
             ideal = {**base, "execution": {}, "render": {"kind": "ideal"}, "observations": [{"bandpass": "g"}]}
             for i, (tool, arguments) in enumerate([
                 ("artpop_system_estimate", {"operation": "simulate", "request": ideal}),
@@ -207,9 +234,10 @@ def run(binary, repo, tmp, check):
             advertised = {t["name"] for t in items}
             for message in messages[3:]:
                 assert message["params"]["name"] in advertised
-            for i, case in enumerate(out["preflight"].values(), 10):
-                err = json.loads(replies[i])["result"]["structuredContent"]["error"]
-                assert err["code"] == case["render"] and err.get("path") == case["validation_path"], err
+            for offset in (10, 50):
+                for i, case in enumerate(out["preflight"].values(), offset):
+                    err = json.loads(replies[i])["result"]["structuredContent"]["error"]
+                    assert err["code"] == case["render"] and err.get("path") == case["validation_path"], err
             for i in (100, 101):
                 assert json.loads(replies[i])["result"]["structuredContent"]["status"] == "completed"
         out["mcp"][profile] = {
@@ -422,7 +450,7 @@ def run(binary, repo, tmp, check):
         for skill in sorted((repo / "skills").glob("*/SKILL.md")):
             doc = call("agent", "skills", skill.parent.name).stdout
             assert doc.strip() == skill.read_text().strip()
-            for command in re.findall(r"`([^`\n]*--help)`", doc):
+            for command in re.findall(r"`([^`\n]*--help(?: [\w.]+)?)`", doc):
                 args = shlex.split(command)
                 if args == ["--help"]:
                     continue
@@ -496,7 +524,8 @@ def verify(r):
     assert abs(source["target_plus_star"] - source["replayed"]) < 1e-8
     for key, case in r["preflight"].items():
         assert case["batch_exit"] and not case["valid"], (key, case)
-        assert case["render"] == case["validation"] != "completed", (key, case)
+        assert case["render"] == case["validation"] == case["estimate"] != "completed", (key, case)
+        assert case["estimate_path"] == case["validation_path"], (key, case)
         assert case["validation_path"].removeprefix("/request") == case["render_path"], (key, case)
     assert not r["files"]
     for p, pos in zip(r["sampling"]["linear"], (49.51, 50.49, 50.51)):

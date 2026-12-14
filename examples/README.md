@@ -2,7 +2,12 @@
 
 The [gallery](../assets/artpop-rust-hero.jpg) shows agent-generated images. Use these ideas for scene design. Preserve the distinction between measured inputs and illustrative choices.
 
-### Ideas to try
+For runnable [simulation examples](simulations/), start with `artpop-rust simulate --help`. The [smoke test](run.sh) exercises the CLI from a checkout.
+
+## Ideas to try
+
+Substitute any of these subjects in the [coding-agent prompt](../README.md#quickstart-with-a-coding-agent).
+
 - `an ancient globular cluster observed with the Roman Space Telescope`
 - `a nearby dwarf spheroidal galaxy with Rubin/LSST`
 - `an edge-on spiral galaxy with a glowing golden bulge and blue star-forming disk`
@@ -14,10 +19,10 @@ The [gallery](../assets/artpop-rust-hero.jpg) shows agent-generated images. Use 
 - `Markarian's Chain — a Virgo-like galaxy group with luminous ellipticals, spirals, globular cluster halos, and a deep Rubin/LSST background`
 - `a Hubble Ultra Deep Field with ~1,500 diverse galaxies across redshifts and 4-spoke Hubble diffraction spikes on foreground stars`
 
-## Example: Real Roman WFI vs. Simulation
+## M13 through Roman WFI
 
-Here is a full-footprint **Nancy Grace Roman Space Telescope** observation of the globular cluster **M13** (F062 / F106 / F184, 52′ × 33′, ~126 Hubble ACS/WFC fields) compared side by side with an `artpop-rust` synthetic reproduction — including M13's core and halo, 12-spoke Roman diffraction spikes, and the background spiral galaxies **NGC 6207** and **IC 4617**:
+The comparison pairs [Roman commissioning observations of M13](https://roman-docs.stsci.edu/roman-news-hub/roman-commissioning-datasets/high-cadence-time-series-datasets) with an illustrative simulation in F062, F106 and F184. The insets show the cluster core and halo, diffraction spikes and the background galaxies NGC 6207 and IC 4617.
 
 ![Real Roman WFI L3 coadd of M13 compared side by side with an artpop-rust synthetic reproduction, including zoomed insets of M13's core and halo, 12-spoke diffraction spikes on a bright star, NGC 6207, and IC 4617.](../assets/m13-roman-wfi-real-vs-sim.jpg)
 
-*Real data: NASA/STScI/MAST Roman WFI Program 1055. See also the [full-resolution annotated simulation](../assets/m13-roman-wfi-sim.jpg).*
+*Observations from NASA/STScI/MAST Roman WFI Program 1055. See the [annotated simulation](../assets/m13-roman-wfi-sim.jpg).*

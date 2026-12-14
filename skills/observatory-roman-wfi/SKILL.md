@@ -3,7 +3,7 @@ name: observatory-roman-wfi
 description: Work with original Roman WFI detector products, custom sampling, coadds or comparisons to observed images requiring manual calibration.
 ---
 
-For routine simulations start with `artpop-rust telescope --help` and use the advertised Roman reference optics. Check detector, filter, PSF provenance and cache state. Use `artpop-rust simulate --help` and the field help for calibrated output units.
+Use `artpop-rust telescope --help` to find Roman detectors, filters and reference optics. Follow `artpop-rust simulate --help` to check output units and estimate which assets need downloading. Verify PSF provenance in the render result.
 
 For original products record the data release. If the optional companion scripts are available locally, check `python3 scripts/fetch_roman_kit.py --help` in the skill directory. Record the selected SCA, product identifiers and checksums. Match effective area and detector sampling to that SCA. Integrate an oversampled PSF over detector pixels once. Avoid applying pixel response again to a detector-sampled stamp.
 

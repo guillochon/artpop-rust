@@ -2,9 +2,10 @@
 
 ## Checks
 
-Use Python 3.11 with `validation/requirements.txt`. See CI for the pinned Python ArtPop checkout and package tests.
+Use Python 3.11. The [CI workflow](.github/workflows/ci.yml) pins the upstream ArtPop checkout for parity tests and checks the packages.
 
 ```bash
+python3 -m pip install -r validation/requirements.txt
 cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace
@@ -13,16 +14,20 @@ python3 validation/agent_workflows.py --check
 python3 -m unittest discover -s tools -p 'test_*.py' -v
 ```
 
-Perf comparison against `main`:
+## Performance against `main`
 
 ```bash
 python3 tools/perf_suite.py ab-git --base-ref main --suite standard --repeat 6
 python3 tools/perf_suite.py run --help
 ```
 
+## Skills
+
+The binary embeds `skills/*/SKILL.md`. Optional scripts are available in the repository and standalone release archives. Keep scientific guidance in skills and use live CLI help for options.
+
 ## Releases
 
-Cut from an up-to-date, clean `main` after CI is green:
+Cut releases from a clean, up-to-date `main` after CI passes.
 
 ```bash
 git checkout main && git pull --ff-only origin main
@@ -34,4 +39,3 @@ tools/release.sh <patch|minor|major|X.Y.Z>
 
 - Re-run a failed release job via GitHub Actions or `workflow_dispatch` with the existing `vX.Y.Z` tag for transient runner/network failures; code fixes require a new `patch` tag.
 - Never force-move a published tag; cut a `patch` release instead.
-- Top-level `skills/` ships in the binary. Use live help for options and keep scientific guidance in the skills.

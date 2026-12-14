@@ -3,7 +3,7 @@ name: astro-rgb-rendering
 description: Compose or refine an astronomical color image from existing multiband planes, diagnose clipping and adjust display choices in artpop-rust.
 ---
 
-Check `artpop-rust rgb --help` for standalone flags. For an inline composite use `artpop-rust simulate --help` and follow the field help for RGB. JSON and flag spellings can differ. Start with one advertised preset and inspect the effective settings.
+Use `artpop-rust rgb --help` for FITS files or artifacts. For full control over stored images through JSON or MCP, see `artpop-rust image rgb --help`. To make a composite during simulation, see `artpop-rust simulate --help outputs.rgb`. Start with one preset and inspect the effective settings.
 
 Confirm registration, pixel scale, units, band order and background. Map wavelengths to colors deliberately. Explain any false color. Preserve the original calibrated planes. Correct mismatched PSFs or astrometric shifts before trying to fix colored halos with saturation.
 

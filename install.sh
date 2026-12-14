@@ -181,4 +181,4 @@ case ":${PATH}:" in
         ;;
 esac
 
-echo "  ${INSTALL_DIR}/artpop-rust --help"
+echo "Explore commands with \"${INSTALL_DIR}/artpop-rust\" --help"

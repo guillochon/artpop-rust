@@ -60,7 +60,7 @@ jobs:
 
       - name: Install validation dependencies
         if: runner.os == 'Linux'
-        run: python3 -m pip install -r validation/requirements.txt 'maturin>=1,<2' skypy==0.5.5 speclite==1.0.0
+        run: python3 -m pip install -r validation/requirements.txt 'maturin>=1,<2'
 
       - name: Clippy (all targets, warnings denied)
         run: cargo clippy --locked --workspace --all-targets -- -D warnings

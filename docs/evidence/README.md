@@ -1,5 +1,7 @@
 # Evidence files
 
+> Historical record from October 2026. See the [maintainer index](../README.md) for current guidance.
+
 Raw outputs behind the claims in the documentation, all from 2026-10-12 on the analysis VM (AMD EPYC 7B13, 4 vCPUs, Linux x86_64).
 
 ## Upstream analysis (Python reference only)
