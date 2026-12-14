@@ -264,3 +264,21 @@ fn scenes_enforce_combined_image_memory_and_stored_catalog_limits() {
         assert_eq!(e.err("simulate.scene", req)["code"], "RESOURCE_LIMIT");
     }
 }
+
+#[test]
+fn stored_recipe_limits_count_stars_before_clipping() {
+    let e = Env::new("replay-limit");
+    let iso = e.fixture_isochrone();
+    let source = e.ok("source.build", json!({
+        "population":{"isochrone":iso,"normalization":{"kind":"count","value":1000}},
+        "geometry":geometry(), "outside":"drop",
+        "spatial_model":{"kind":"plummer","scale_radius":{"value":100,"unit":"arcsec"}},
+        "execution":{"seed":34}
+    }));
+    assert!(source["result"]["num_stars"].as_u64().unwrap() < 100);
+    let sim = json!({"source":id(&source, "source_artifact_id"),"observations":[{"bandpass":"LSST_g"}],
+        "render":{"kind":"ideal"},"outputs":{"retain":[]},"execution":{"max_stars":100}});
+    let err = e.err("system.validate", json!({"operation":"simulate.scene","request":sim}));
+    assert_eq!(err["code"], "RESOURCE_LIMIT");
+    assert_eq!(e.err("simulate.scene", sim)["path"], "/source/artifact_id");
+}
