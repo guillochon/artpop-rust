@@ -84,7 +84,11 @@ impl Reference {
             }
             let seeing = self.seeing_fwhm_arcsec.unwrap_or(default);
             require_positive(seeing, "/seeing_fwhm_arcsec", "Seeing")?;
-            let side = ((12. * seeing / scale).ceil() as usize | 1).max(31);
+            // At 15 FWHM the Moffat (alpha=3.5) is below 1e-8 of
+            // its peak. At six FWHM the truncation is visible around
+            // bright giants even in a single survey exposure.
+            let radius = (15. * seeing / scale).ceil() as usize;
+            let side = radius.saturating_mul(2).saturating_add(1).max(31);
             if side > 2047 || (side * side * 8) as u64 > budget {
                 return Err(Error::new(ErrorCode::ResourceLimit, "Seeing kernel exceeds 2047 pixels or memory limit.")
                     .at("/pixel_scale_arcsec"));
@@ -184,13 +188,74 @@ impl Reference {
                         resample::resample(&extended, scale, scale, self.rotation_deg, budget)?
                     }
                 } else {
-                    resample::resample(&input, input_scale, scale, self.rotation_deg, budget)?
+                    let kernel = resample::resample(&input, input_scale, scale, self.rotation_deg, budget)?;
+                    if self.rotation_deg.rem_euclid(90.) != 0. {
+                        // Keep this value with the kernel so reusing a stored PSF
+                        // gives the same cutoff diagnostic as an inline reference.
+                        let ratio = input_scale / scale;
+                        meta["boundary_peak"] = json!(rotated_boundary_peak(
+                            &kernel,
+                            w as f64 * ratio,
+                            h as f64 * ratio,
+                            self.rotation_deg
+                        ));
+                    }
+                    kernel
                 }
             }
         };
         meta["width"] = json!(k.width);
         meta["height"] = json!(k.height);
-        meta["measured_fwhm_pixels"] = json!(psf::measure_gaussian_fwhm_pix(&k));
+        let fwhm = psf::measure_gaussian_fwhm_pix(&k);
+        // A zero from the core fitter means insufficient samples. Do not
+        // report it as a measured zero-width PSF or invent subpixel detail.
+        meta["measured_fwhm_pixels"] = json!((fwhm > 0.).then_some(fwhm));
+        if fwhm == 0. {
+            ctx.warn("PSF_UNDERSAMPLED", format!("{} has too few samples across the reference PSF core for a Gaussian FWHM fit. The measured width is unavailable.", band.filter.filter));
+        }
         Ok((k, meta.clone(), meta))
+    }
+}
+
+/// A rotated stamp is surrounded by zero padding. A nonzero output pixel
+/// touches its true boundary if a corner reaches either edge in the input
+/// coordinate frame. All distances here are in output pixels.
+fn rotated_boundary_peak(kernel: &Image, width: f64, height: f64, angle: f64) -> f64 {
+    let (sin, cos) = angle.rem_euclid(360.).to_radians().sin_cos();
+    let radius = 0.5 * (cos.abs() + sin.abs());
+    let mut peak = 0.0_f64;
+    for (j, row) in kernel.data.chunks_exact(kernel.width).enumerate() {
+        let y = j as f64 - (kernel.height / 2) as f64;
+        for (i, &value) in row.iter().enumerate() {
+            if value <= peak {
+                continue;
+            }
+            let x = i as f64 - (kernel.width / 2) as f64;
+            let u = x * cos + y * sin;
+            let v = y * cos - x * sin;
+            if u.abs() + radius >= width * 0.5 || v.abs() + radius >= height * 0.5 {
+                peak = value;
+            }
+        }
+    }
+    peak
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotated_cutoff_follows_the_stamp_not_its_padded_bounding_box() {
+        let mut input = Image::zeros(25, 25);
+        input.data[12 * 25 + 12] = 100.;
+        input.data[12 * 25 + 24] = 1.;
+        for angle in [19., 45., -71.] {
+            let k = resample::resample(&input, 1., 1., angle, u64::MAX).unwrap();
+            assert!(k.data.chunks_exact(k.width).all(|r| r[0] == 0. && r[k.width - 1] == 0.));
+            assert!(k.data[..k.width].iter().chain(&k.data[k.data.len() - k.width..]).all(|&v| v == 0.));
+            let peak = rotated_boundary_peak(&k, 25., 25., angle);
+            assert!(peak > 0.001 && peak <= 1. / 101. + 1e-12, "{angle}: {peak}");
+        }
     }
 }

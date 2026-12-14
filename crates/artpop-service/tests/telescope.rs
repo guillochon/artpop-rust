@@ -100,7 +100,8 @@ fn pinned_effective_area_recovers_preset_count_scale() {
 }
 
 fn ground() -> Value {
-    json!({"source":{"geometry":{"width":81,"height":81},"rows":[{"x":40,"y":40,"mags":{"LSST_g":22,"LSST_i":21}}]},
+    // The flux calibration assertion needs the entire 0.9 arcsec seeing stamp in frame.
+    json!({"source":{"geometry":{"width":161,"height":161},"rows":[{"x":80,"y":80,"mags":{"LSST_g":22,"LSST_i":21}}]},
         "telescope":{"instrument":"Rubin_LSST","filters":["LSST_g","LSST_i"],"exposure_s":120},
         "outputs":{"retain":[]},"execution":{"seed":42}})
 }
@@ -217,4 +218,77 @@ fn published_libraries_round_trip_offline() {
             check(&spec);
         }
     }
+}
+
+#[test]
+fn mist_short_names_are_scoped_to_the_preset_camera() {
+    let e = Env::new("telescope-mist-names");
+    let mut req = json!({
+        "population":{
+            "isochrone":{"kind":"mist","log_age_yr":10.0,"feh":-1.0,"photometric_systems":["HST_ACS_WFC"],
+                "filters":["ACS_WFC_F606W","ACS_WFC_F814W"]},
+            "normalization":{"kind":"count","value":40},"distance":{"value":4,"unit":"Mpc"},
+            "mag_limit":{"magnitude":27,"band":"F814W"},"extinction_mag":{"F606W":0.08,"F814W":0.05}
+        },
+        "source":{"geometry":{"width":65,"height":65},"spatial_model":{"kind":"uniform"},
+            "inline_stars":[{"x":30,"y":30,"mags":{"F606W":20,"F814W":19}}]},
+        "telescope":{"instrument":"HST_ACS_WFC","filters":["F606W","F814W"],"exposure_s":90},
+        "outputs":{"rgb":{"bands":["F606W","ACS_WFC_F814W"]}},"execution":{"seed":10}
+    });
+    let validate = |v: &Value| json!({"operation":"simulate.run","request":v});
+    let validated = e.ok("system.validate", validate(&req));
+    let resolved = &validated["result"]["resolved_request"];
+    assert_eq!(resolved["population"]["mag_limit"]["band"], "ACS_WFC_F814W");
+    assert_eq!(resolved["source"]["inline_stars"]["stars"][0]["mags"]["ACS_WFC_F606W"], 20.);
+    req["population"]["extinction_mag"]["ACS_WFC_F606W"] = json!(0.7);
+    assert_eq!(e.err("system.validate", validate(&req))["path"], "/request/population/extinction_mag");
+    req["population"]["extinction_mag"] = json!(0.);
+    req["population"]["isochrone"]["filters"][0] = json!("WFC3_UVIS_F606W");
+    assert_eq!(e.err("system.validate", validate(&req))["code"], "UNKNOWN_FILTER");
+}
+
+#[test]
+fn bright_survey_stars_have_faint_wings_at_the_kernel_boundary() {
+    let e = Env::new("telescope-bright");
+    for instrument in ["Rubin_LSST", "Subaru_HSC"] {
+        let req = json!({"source":{"geometry":{"width":169,"height":169},"rows":[{"x":84,"y":84,"mags":{"i":9.5}}]},
+            "telescope":{"instrument":instrument,"filters":["i"],"exposure_s":300},
+            "outputs":{"retain":[]},"execution":{"seed":24}});
+        let run = e.ok("simulate.scene", req);
+        let obs = &run["result"]["stages"]["observations"][0]["summary"];
+        let noise = (obs["sky_counts"].as_f64().unwrap() + obs["read_noise"].as_f64().unwrap().powi(2)).sqrt();
+        assert!(obs["psf_edge_counts"].as_f64().unwrap() < noise, "{instrument}: {obs}");
+    }
+}
+
+#[test]
+fn rotated_reference_keeps_the_cutoff_diagnostic_when_reused() {
+    let e = Env::new("telescope-stored-boundary");
+    cache(
+        &e,
+        "psf-v1-r1/HST_ACS_WFC-WFC2-F606W-native.f64",
+        include_bytes!("../../../fixtures/HST_ACS_WFC-WFC2-F606W-native.f64.zst"),
+    );
+    let spec = json!({"kind":"reference","instrument":"HST_ACS_WFC","filter":"F606W","rotation_deg":31});
+    let result = e.ok("psf.build", spec.clone());
+    let edge = result["result"]["boundary_peak"].as_f64().unwrap();
+    assert!(edge > 0.);
+    let point = json!({"geometry":{"width":101,"height":101,"pixel_scale_arcsec":0.05},"rows":[{"x":50,"y":50,"mags":{"F606W":12}}]});
+    let src = id(&e.ok("source.catalog", point.clone()), "source_artifact_id");
+    let stored = id(&result, "psf_artifact_id");
+    let obs = e.ok(
+        "observe.artificial",
+        json!({"source":src,"instrument":{"kind":"instrumental","zero_points":{"F606W":26.48},"read_noise_electrons":4},
+        "bandpass":"F606W","exposure_s":30,"psf":stored,"execution":{"seed":24}}),
+    );
+    let sim=e.ok("simulate.scene",json!({"source":point,"telescope":{"instrument":"HST_ACS_WFC","filters":["F606W"],"exposure_s":30},"psf":spec,"execution":{"seed":24}}));
+    for v in [obs, sim] {
+        assert!(v["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "PSF_EDGE_VISIBLE"));
+    }
+    let coarse = e.ok(
+        "psf.build",
+        json!({"kind":"reference","instrument":"HST_ACS_WFC","filter":"F606W","pixel_scale_arcsec":0.4}),
+    );
+    assert_eq!(coarse["result"]["measured_fwhm_pixels"], Value::Null);
+    assert!(coarse["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "PSF_UNDERSAMPLED"));
 }

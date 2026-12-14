@@ -371,7 +371,7 @@ Use `telescope` with `simulate.scene` for a catalog or stored source and with `s
 }
 ```
 
-With a preset, omitting `render` selects artificial imaging with zero padding (`boundary: "fill"`) and output zero point 27. Set `render.kind` to `ideal` for a noiseless flux image. Artificial imaging needs a positive exposure per band and an execution seed. Match filter names to the columns of your catalog or isochrone. For example, use `LSST_g` and `hsc_g` with the respective MIST systems. The same label on two cameras does not convert the photometry.
+With a preset, omitting `render` selects artificial imaging with zero padding (`boundary: "fill"`) and output zero point 27. Set `render.kind` to `ideal` for a noiseless flux image. Artificial imaging needs a positive exposure per band and an execution seed. Match filter names to the columns of an observed catalog or a stored isochrone. With an inline MIST selection the preset expands short names in the context of its camera. For example, `F606W` becomes `ACS_WFC_F606W` for ACS and `WFC3_UVIS_F606W` for UVIS. Rubin and HSC expand `g` to `LSST_g` and `hsc_g` respectively. The expanded names appear in the observation metadata and filenames. The same label on two cameras does not convert the photometry.
 
 | Instrument | Available PSFs | Native arcsec/pixel | Model |
 | --- | --- | --- | --- |
@@ -388,7 +388,7 @@ With a preset, omitting `render` selects artificial imaging with zero padding (`
 **Control the observing conditions**
 
 - The default pixel scale for an inline source is the finest selected scale. Set `source.geometry.pixel_scale_arcsec` explicitly to choose a different common grid. A stored source keeps its own geometry and needs a scale. Resampling creates a common simulated grid. It does not reproduce a dither sequence, detector distortion, drizzle, correlated noise or changes in the PSF across a field.
-- The preset converts AB magnitude to expected electrons with `exposure_s * 10^(0.4 * (zero_point_ab - magnitude))`. It assumes a single effective exposure per band. Roman uses 1.5 times minimum zodiacal light plus a thermal component. Other sky values and all read noises are illustrative. Override `telescope.sky_sb_mag_arcsec2`, `read_noise_electrons` and, for ground surveys, `seeing_fwhm_arcsec`. The circular seeing kernel has exponent 3.5 and uses 8× oversampling or adaptive quadrature for narrow cores.
+- The preset converts AB magnitude to expected electrons with `exposure_s * 10^(0.4 * (zero_point_ab - magnitude))`. It assumes a single effective exposure per band. Roman uses 1.5 times minimum zodiacal light plus a thermal component. Other sky values and all read noises are illustrative. Override `telescope.sky_sb_mag_arcsec2`, `read_noise_electrons` and, for ground surveys, `seeing_fwhm_arcsec`. The circular seeing kernel has exponent 3.5 and extends at least 15 FWHM from the center to reduce visible cutoffs around bright stars. It uses 8× oversampling or adaptive quadrature for narrow cores.
 - To change individual bands, use `observations` in place of `telescope.filters`. Per-observation settings take precedence over common exposure, sky and PSF choices. A shared top-level `psf` overrides the preset for every band without a local override. Use either `instrument` or `telescope` for calibration.
 
 ```json
@@ -412,7 +412,13 @@ artpop-rust psf build --set kind=reference --set instrument=Roman_WFI --set filt
 
 `variant: "native"` keeps the supplied finite support by default. Rotation is in degrees from +x toward +y. For new sampling or arbitrary rotation, the client uses an optical grid where available (8× Roman and 4× NIRCam), integrates overlapping pixels and returns a centered odd unit-sum kernel. The empirical Hubble ePSFs already include detector response. Their native values are redistributed by pixel overlap without adding another pixel response. Finer sampling cannot recover missing detail.
 
-For bright stars inspect the final stretch and check for `PSF_EDGE_VISIBLE`. The optional space-only `variant: "extended"` fits a tapered halo and fixed-width rays on the unrotated detector grid before applying the requested angle. This adds extrapolated light and renormalizes the kernel. `PSF_WINGS_MODELED` flags this assumption. Check the fitted directions and flux or use [an explicit fit](#extending-a-finite-psf-stamp) for control over slopes and spike angles. For precision work use a PSF matched to the field, focus, spectrum and processing.
+A reference kernel with too few core samples for the Gaussian fit reports `measured_fwhm_pixels: null` and `PSF_UNDERSAMPLED`. Its flux is still normalized. Point-source positions use the selected histogram convention, so subpixel shifts within a bin do not move a star. Asymmetric kernels may have a flux centroid offset from their centered peak.
+
+For bright stars inspect the final stretch and check for `PSF_EDGE_VISIBLE`. For rotated native references the check follows the actual stamp boundary inside the padded grid. The optional space-only `variant: "extended"` fits a tapered halo and fixed-width rays on the unrotated detector grid before applying the requested angle. This adds extrapolated light and renormalizes the kernel. `PSF_WINGS_MODELED` flags this assumption. Check the fitted directions and flux or use [an explicit fit](#extending-a-finite-psf-stamp) for control over slopes and spike angles. For precision work use a PSF matched to the field, focus, spectrum and processing.
+
+**Inspect the color image**
+
+Check bright stars at full resolution. A straight cutoff in the outer halo calls for a larger PSF. A colored rim around a star can also come from unequal PSF widths across bands. For a mixed-channel deep field try `"rgb": {"filename":"field.png","preset":"galaxy","auto_dynamic_range":true,"psf_match_chroma":true,"desaturate_cores":0.65,"saturation":0.8}` inside `outputs`. For a cluster dominated by one stellar population try `"disable_white_balance":true` to keep its intrinsic color differences. These display settings leave the detector images and FITS counts unchanged.
 
 **Cache, verify and reproduce**
 

@@ -3,8 +3,9 @@ use crate::{
     Ctx,
     ops::{
         imager::InstrumentSpec,
+        population::{BuildRequest as PopulationRequest, IsochroneInput},
         psf::{BuildRequest, PsfSpec},
-        simulate::ObservationSpec,
+        simulate::{ObservationSpec, OutputsSpec, SourceSpec},
     },
 };
 use artpop_core::error::{Error, Result, require_positive};
@@ -39,6 +40,72 @@ pub struct Preset {
 }
 
 impl Preset {
+    /// Expand short names only for MIST inputs and only within the selected
+    /// camera. For example, ACS and UVIS both have a distinct F606W column.
+    pub(crate) fn bind_mist(
+        &mut self,
+        population: &mut PopulationRequest,
+        source: &mut SourceSpec,
+        observations: &mut [ObservationSpec],
+        outputs: &mut OutputsSpec,
+    ) -> Result<()> {
+        let IsochroneInput::Mist(mist) = &mut population.isochrone else { return Ok(()) };
+        let prefix = match self.instrument {
+            Instrument::Acs => "ACS_WFC_",
+            Instrument::Uvis => "WFC3_UVIS_",
+            Instrument::Ir => "WFC3_IR_",
+            Instrument::Rubin => "LSST_",
+            Instrument::Hsc => "hsc_",
+            // These already have version-aware aliases in core::filters.
+            Instrument::Roman | Instrument::Nircam => return Ok(()),
+        };
+        let columns: Vec<_> = filters()
+            .entries
+            .iter()
+            .filter(|f| f.instrument == self.instrument)
+            .map(|f| (&f.filter, format!("{prefix}{}", f.filter)))
+            .collect();
+        let expand = |name: &mut String| {
+            if let Some((_, column)) = columns.iter().find(|(short, _)| self.instrument.matches(name, short)) {
+                name.clone_from(column);
+            }
+        };
+        for name in self
+            .filters
+            .iter_mut()
+            .chain(observations.iter_mut().map(|o| &mut o.bandpass))
+            .chain(mist.filters.iter_mut().flatten())
+            .chain(outputs.rgb.iter_mut().filter_map(|r| r.bands.as_mut()).flatten())
+        {
+            expand(name);
+        }
+        if let Some(limit) = &mut population.mag_limit {
+            expand(&mut limit.band);
+        }
+        if let crate::types::CountOrMass::TotalMag { band, .. } = &mut population.normalization {
+            expand(band);
+        }
+        let expand_map = |map: &mut indexmap::IndexMap<String, f64>, path: &str| -> Result<()> {
+            for (mut name, value) in std::mem::take(map) {
+                expand(&mut name);
+                if map.insert(name.clone(), value).is_some() {
+                    return Err(Error::invalid(path, format!("Duplicate values for MIST column {name}.")));
+                }
+            }
+            Ok(())
+        };
+        if let crate::types::Extinction::PerBand(map) = &mut population.extinction_mag {
+            expand_map(map, "/population/extinction_mag")?;
+        }
+        if let Some(inline) = &mut source.inline_stars {
+            for i in 0..inline.stars.len() {
+                let path = inline.star_pointer("/source/inline_stars", i);
+                expand_map(&mut inline.stars[i].mags, &format!("{path}/mags"))?;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn apply(
         &self,
         ctx: &Ctx,

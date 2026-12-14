@@ -349,7 +349,17 @@ fn resolve_render(render: Option<RenderSpec>, telescope: bool) -> Result<RenderS
     }
 }
 
-fn population_plan(req: RunRequest) -> Result<Plan> {
+impl RunRequest {
+    pub(crate) fn bind_filters(&mut self) -> Result<()> {
+        if let Some(preset) = &mut self.telescope {
+            preset.bind_mist(&mut self.population, &mut self.source, &mut self.observations, &mut self.outputs)?;
+        }
+        Ok(())
+    }
+}
+
+fn population_plan(mut req: RunRequest) -> Result<Plan> {
+    req.bind_filters()?;
     let RunRequest { population, source, psf, instrument, observations, render, outputs, telescope } = req;
     let render = resolve_render(render, telescope.is_some())?;
     Ok(Plan { input: Input::Population(Box::new((population, source))), psf, instrument, observations, render, outputs, telescope })
@@ -1053,7 +1063,7 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
             let mut band_arts = Vec::new();
             let kernel = per_band_ref[i].as_ref().or(psf_ref);
             let edge = if render_kind == RenderKind::Artificial && (st.deposited > 0 || inline_meta_ref.is_some()) {
-                kernel.map_or(0.0, |(_, k, _)| super::observe::point_edge_signal(&img, k))
+                kernel.map_or(0.0, |(_, k, meta)| super::observe::point_edge_signal(&img, k, meta))
             } else { 0.0 };
             let smooth = match render_kind {
                 RenderKind::Ideal => {

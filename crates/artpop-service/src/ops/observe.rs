@@ -65,11 +65,13 @@ pub struct IdealRequest {
 
 /// Estimate the brightest individual PSF cutoff *before* adding diffuse
 /// light. Multiple points in one detector pixel act as a single source.
-pub(super) fn point_edge_signal(points: &Image, psf: &Image) -> f64 {
+pub(super) fn point_edge_signal(points: &Image, psf: &Image, meta: &Value) -> f64 {
     if psf.width < 3 || psf.height < 3 {
         return 0.0;
     }
-    let mut edge: f64 = 0.0;
+    // Native reference stamps can have a rotated boundary inside the
+    // enclosing grid. Analytic and imported stamps use the array edges.
+    let mut edge = meta["boundary_peak"].as_f64().unwrap_or_default();
     for (y, row) in psf.data.chunks_exact(psf.width).enumerate() {
         if y == 0 || y + 1 == psf.height {
             edge = row.iter().fold(edge, |m, v| m.max(v.abs()));
@@ -130,7 +132,7 @@ fn render(
     stats["marked_outside_excluded"] = json!(marked_outside);
     timings.lap("deposit");
     let edge = if st.deposited > 0 && ctx.operation == "observe.artificial" {
-        psf.map_or(0.0, |(_, k, _)| point_edge_signal(&img, k))
+        psf.map_or(0.0, |(_, k, meta)| point_edge_signal(&img, k, meta))
     } else { 0.0 };
     let mut smooth = Vec::new();
     if let Some(units) = smooth_units {
@@ -178,7 +180,7 @@ fn render_recipe(
     stats["marked_outside_excluded"] = json!(marked_outside);
     timings.lap("deposit");
     let edge = if st.deposited > 0 && ctx.operation == "observe.artificial" {
-        psf.map_or(0.0, |(_, k, _)| point_edge_signal(&img, k))
+        psf.map_or(0.0, |(_, k, meta)| point_edge_signal(&img, k, meta))
     } else { 0.0 };
     let mut smooth = Vec::new();
     if let Some(units) = smooth_units {
