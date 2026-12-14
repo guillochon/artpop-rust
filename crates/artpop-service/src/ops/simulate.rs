@@ -517,28 +517,65 @@ fn prepare_population(
     Ok((PreparedSource::Recipe(Box::new(rs), prep_spatial), src_id, rp, pop_ref))
 }
 
-// Resolve the band names before constructing per-band PSFs. The same
-// geometry and observations drive validation, cost estimates and rendering.
-fn resolve_optics(ctx: &Ctx, req: &mut Plan) -> Result<Option<Value>> {
+/// Read only the metadata needed for camera binding and early checks.
+/// Native MIST columns and missing zero points can change the final system.
+struct Photometry {
+    bands: Option<Vec<String>>,
+    system: Option<String>,
+}
+
+impl Input {
+    fn photometry(&self, ctx: &Ctx) -> Result<Photometry> {
+        use super::population::IsochroneInput;
+        let (bands, system) = match self {
+            Input::Population(build) => match &build.0.isochrone {
+                IsochroneInput::Artifact(a) => {
+                    let iso = ctx.store().load(&a.artifact_id, "/population/isochrone/artifact_id", &["isochrone"])?;
+                    (Some(iso.meta("filters")?), Some(iso.meta("magnitude_system")?))
+                }
+                IsochroneInput::Mist(m) => {
+                    let fixed = !m.magnitude_system.eq_ignore_ascii_case("native")
+                        && m.missing_zeropoint == super::isochrone::MissingZeropoint::Error;
+                    (m.filters.clone(), fixed.then(|| m.magnitude_system.clone()))
+                }
+            },
+            Input::Catalog(c) => {
+                let bands = c.rows.as_ref().and_then(|r| r.first()).map(|r| r.mags.keys().cloned().collect())
+                    .or_else(|| c.csv.as_ref().map(|v| v.magnitude_columns.keys().cloned().collect()));
+                (bands, Some(c.magnitude_system.clone()))
+            }
+            Input::Stored(source) => (Some(source.meta("bands")?), Some(source.meta("magnitude_system")?)),
+        };
+        Ok(Photometry { bands, system })
+    }
+}
+
+fn check_photometry(system: &str, field: bool, telescope: bool) -> Result<()> {
+    if !system.eq_ignore_ascii_case("AB") {
+        if field {
+            return Err(Error::new(artpop_core::ErrorCode::UnitMismatch, "A field requires a source in AB magnitudes.").at("/field"));
+        }
+        if telescope && system != "unspecified" {
+            return Err(Error::new(artpop_core::ErrorCode::UnitMismatch,
+                "Telescope calibrations use AB magnitudes. Supply source photometry in AB.").at("/telescope"));
+        }
+    }
+    Ok(())
+}
+
+// Resolve band names before constructing per-band PSFs. MIST short names
+// were expanded by population_plan, so only bind against imported columns.
+fn resolve_optics(ctx: &Ctx, req: &mut Plan, available: Option<&[String]>) -> Result<Option<Value>> {
     let mut telescope_stage = None;
     if let Some(telescope) = &mut req.telescope {
-        // MIST names were bound by population_plan. Imported tables may have
-        // either short or camera-qualified column names.
-        let available: Option<Vec<String>> = match &req.input {
-            Input::Population(build) => match &build.0.isochrone {
-                super::population::IsochroneInput::Artifact(a) => Some(ctx.store().load(&a.artifact_id, "/population/isochrone/artifact_id", &["isochrone"])?.meta("filters")?),
-                _ => None,
-            },
-            Input::Catalog(c) => c.rows.as_ref().and_then(|r| r.first()).map(|r| r.mags.keys().cloned().collect())
-                .or_else(|| c.csv.as_ref().map(|v| v.magnitude_columns.keys().cloned().collect())),
-            Input::Stored(source) => Some(source.meta("bands")?),
-        };
-        if let Some(names) = available {
+        if let Some(names) = available
+            && !matches!(&req.input, Input::Population(p) if matches!(p.0.isochrone, super::population::IsochroneInput::Mist(_)))
+        {
             let pop = match &mut req.input {
                 Input::Population(build) => Some((&mut build.0, &mut build.1)),
                 _ => None,
             };
-            telescope.bind_columns(pop, &mut req.observations, &mut req.outputs, Some(&names))?;
+            telescope.bind_columns(pop, &mut req.observations, &mut req.outputs, Some(names))?;
         }
         let (scale, stage) = telescope.apply(ctx, &mut req.observations, &mut req.instrument, req.psf.is_some())?;
         match &mut req.input {
@@ -567,7 +604,8 @@ fn resolve_optics(ctx: &Ctx, req: &mut Plan) -> Result<Option<Value>> {
 }
 
 fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput> {
-    let mut telescope_stage = resolve_optics(ctx, &mut req)?;
+    let photometry = req.input.photometry(ctx)?;
+    let mut telescope_stage = resolve_optics(ctx, &mut req, photometry.bands.as_deref())?;
     let stored_geometry: Geometry;
     let (geometry, source_spec) = match &req.input {
         Input::Population(build) => (&build.1.geometry, Some(&build.1)),
@@ -709,36 +747,31 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
             return Err(Error::invalid(&format!("/observations/{i}/exposure_s"), "Artificial observations need a positive exposure_s."));
         }
     }
-    let validate_psf = |spec: &Option<PsfSpec>| match spec {
+    // PSFs stay in memory together through the per-band render. Count a
+    // shared kernel once and each independently built or loaded override.
+    let kernel_bytes = |spec: &Option<PsfSpec>| match spec {
         Some(PsfSpec::Build(psf)) => super::psf::preflight(ctx, psf, geometry.pixel_scale_arcsec),
-        Some(PsfSpec::Artifact(a)) => ctx.store().load(&a.artifact_id, "/artifact_id", &["psf"]).map(|_| ()),
-        None => Ok(()),
-    };
-    validate_psf(&req.psf).map_err(|e| e.under("/psf"))?;
-    for (i, obs) in req.observations.iter().enumerate() {
-        validate_psf(&obs.psf).map_err(|e| e.under(&format!("/observations/{i}/psf")))?;
-    }
-    let calibrated = telescope_stage.is_some() && req.render.kind == RenderKind::Artificial;
-    if req.field.is_some() || calibrated {
-        let system: String = match &req.input {
-            Input::Population(build) => match &build.0.isochrone {
-                super::population::IsochroneInput::Mist(m) => m.magnitude_system.clone(),
-                super::population::IsochroneInput::Artifact(a) => ctx.store().load(&a.artifact_id, "/population/isochrone/artifact_id", &["isochrone"])?.meta("magnitude_system")?,
-            },
-            Input::Catalog(c) => c.magnitude_system.clone(),
-            Input::Stored(source) => source.meta("magnitude_system")?,
-        };
-        if !system.eq_ignore_ascii_case("AB") {
-            if req.field.is_some() {
-                return Err(Error::new(artpop_core::ErrorCode::UnitMismatch, "A field requires a source in AB magnitudes.").at("/field"));
-            }
-            if system != "unspecified" {
-                return Err(Error::new(artpop_core::ErrorCode::UnitMismatch,
-                    "Telescope calibrations use AB magnitudes. Supply source photometry in AB.").at("/telescope"));
-            }
+        Some(PsfSpec::Artifact(a)) => {
+            let l = ctx.store().load(&a.artifact_id, "/artifact_id", &["psf"])?;
+            Ok(l.meta::<u64>("width")?.saturating_mul(l.meta("height")?).saturating_mul(8))
         }
+        None => Ok(0),
+    };
+    let mut psf_bytes = kernel_bytes(&req.psf).map_err(|e| e.under("/psf"))?;
+    for (i, obs) in req.observations.iter().enumerate() {
+        let bytes = kernel_bytes(&obs.psf).map_err(|e| e.under(&format!("/observations/{i}/psf")))?;
+        psf_bytes = psf_bytes.saturating_add(bytes);
     }
-    let field = req.field.take().map(|f| f.prepare(ctx, geometry, &req.observations, telescope_stage.as_ref(), validate_only, ctx.exec.max_memory_bytes - working_image_bytes)).transpose()?;
+    let available = (ctx.exec.max_memory_bytes - working_image_bytes).checked_sub(psf_bytes)
+        .ok_or_else(|| Error::new(artpop_core::ErrorCode::ResourceLimit,
+            "Band images and PSFs together exceed execution.max_memory_bytes.").at("/observations"))?;
+    let calibrated = telescope_stage.is_some() && req.render.kind == RenderKind::Artificial;
+    if let Some(system) = &photometry.system {
+        check_photometry(system, req.field.is_some(), calibrated)?;
+    }
+    let field = req.field.take().map(|f| {
+        f.prepare(ctx, geometry, &req.observations, telescope_stage.as_ref(), validate_only, available)
+    }).transpose()?;
     // Resolve output directory and preflight `overwrite: false` BEFORE running heavy simulation stages.
     let out_dir_path: Option<(String, PathBuf)> = match &req.outputs.directory {
         Some(raw) => Some((raw.clone(), ctx.read_path(raw, "/outputs/directory")?)),
@@ -885,29 +918,21 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
     if validate_only {
         let mut estimate = json!({
             "image_pixels": pixels, "num_bands": num_bands,
-            "working_image_bytes": working_image_bytes,
+            "working_image_bytes": working_image_bytes, "working_psf_bytes": psf_bytes,
         });
-        let bands = match req.input {
+        match req.input {
             Input::Population(build) => {
                 let (pop, source) = *build;
                 super::source::preflight_spatial(&source.spatial_model, &source.geometry, source.offset_pixels, source.outside, &pop, ctx.exec.max_grid_pixels)
                     .map_err(|e| if e.path.as_deref().is_some_and(|p| p.starts_with("/population")) { e } else { e.under("/source") })?;
-                match pop.isochrone {
-                    super::population::IsochroneInput::Mist(m) => m.filters,
-                    _ => None,
-                }
             }
             Input::Catalog(c) => {
                 let catalog = c.prepare(ctx, ctx.exec.max_stars).map_err(|e| e.under("/source"))?;
                 estimate["catalog_rows_retained"] = json!(catalog.components.len());
-                Some(catalog.bands)
             }
-            Input::Stored(source) => {
-                estimate["catalog_rows_retained"] = Value::Null;
-                Some(source.meta("bands")?)
-            }
-        };
-        if let Some(bands) = bands {
+            Input::Stored(_) => estimate["catalog_rows_retained"] = Value::Null,
+        }
+        if let Some(bands) = photometry.bands {
             for (i, obs) in req.observations.iter().enumerate() {
                 if artpop_core::filters::find_band(&bands, &obs.bandpass).is_none() {
                     return Err(Error::unknown_filter(&format!("/observations/{i}/bandpass"), &obs.bandpass, &bands));
@@ -973,6 +998,9 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
         PreparedSource::Catalog(s) => (&s.geometry, s.magnitude_system.as_str(), &s.bands, &s.smooth),
     };
 
+    // A MIST request can resolve to native or mixed photometry. Always
+    // inspect the actual system before fetching optics or adding AB light.
+    check_photometry(magnitude_system, field.is_some(), calibrated)?;
     if let Some(f) = &field {
         stages.insert("field".into(), f.info.clone());
     }

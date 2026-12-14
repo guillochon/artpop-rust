@@ -262,6 +262,26 @@ fn mist_v2_5_roman_alpha_enhanced_and_2d_interpolation() {
     let niriss_keep = e.ok("isochrone.mist", json!({ "log_age_yr": 10.0, "feh": -1.5, "alpha_enhancement": 0.4, "photometric_systems": ["NIRISS"], "magnitude_system": "AB", "missing_zeropoint": "keep_native" }));
     assert_eq!(niriss_keep["result"]["magnitude_system"], "Sirius");
 
+    // A request for AB can still return Sirius magnitudes. Verify the
+    // resolved system before adding an AB field even on the ideal path.
+    let path = e.write("field.csv", "x,y,mag\n12,12,23\n");
+    let mut sim = json!({
+        "population":{"isochrone":{"kind":"mist","version":"2.5","log_age_yr":10.0,"feh":-1.5,
+            "alpha_enhancement":0.4,"photometric_systems":["NIRISS"],"magnitude_system":"AB","missing_zeropoint":"keep_native"},
+            "normalization":{"kind":"count","value":50}},
+        "source":{"spatial_model":{"kind":"uniform"},"geometry":{"width":31,"height":31,"pixel_scale_arcsec":0.1}},
+        "field":{"csv":{"path":path,"magnitude_columns":{"NIRISS_F090W":"mag"}}},
+        "observations":[{"bandpass":"NIRISS_F090W"}],"render":{"kind":"ideal"},
+        "execution":{"seed":1},"outputs":{"retain":[]}
+    });
+    assert_eq!(e.err("simulate.run", sim.clone())["code"], "UNIT_MISMATCH");
+    sim["population"]["isochrone"]["photometric_systems"] = json!(["Roman"]);
+    sim["population"]["isochrone"]["magnitude_system"] = json!("native");
+    sim["field"]["csv"]["magnitude_columns"] = json!({"Roman_F062":"mag"});
+    sim["observations"][0]["bandpass"] = json!("Roman_F062");
+    e.ok("system.validate",json!({"operation":"simulate.run","request":sim}));
+    e.ok("simulate.run",sim);
+
     // 8. `data.list` canonicalizes aliases (`WFIRST` -> matches `mist-v2.5-Roman` & filters `available_remote`).
     let listed = e.ok("data.list", json!({ "photometric_system": "WFIRST" }));
     assert!(listed["result"]["registered"].as_array().unwrap().iter().any(|d| d["dataset_id"] == "mist-v2.5-Roman"));

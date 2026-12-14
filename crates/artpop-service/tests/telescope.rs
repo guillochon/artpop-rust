@@ -566,3 +566,37 @@ fn preset_edge_loss_and_survey_case_are_independent_of_render_spelling() {
         }
     }
 }
+
+#[test]
+fn imported_population_requires_the_observed_column_before_rendering() {
+    let e = Env::new("survey-iso-column");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/lsst_feh_m1.00_10gyr_iso.csv");
+    let iso = e.ok("isochrone.import", json!({"format":"csv","path":path,
+        "magnitude_columns":{"R":"LSST_r"},"magnitude_system":"AB"}));
+    let req = json!({"population":{"isochrone":id(&iso,"isochrone_artifact_id"),"normalization":{"kind":"count","value":30}},
+        "source":{"geometry":{"width":41,"height":41},"spatial_model":{"kind":"uniform"}},
+        "telescope":{"instrument":"Rubin_LSST","filters":["r"],"exposure_s":30},"execution":{"seed":41}});
+    for op in ["system.validate","system.estimate"] {
+        let err = e.err(op, json!({"operation":"simulate.run","request":req}));
+        assert_eq!(err["code"], "UNKNOWN_FILTER");
+    }
+}
+
+#[test]
+fn camera_memory_counts_shared_and_independent_kernels() {
+    let e = Env::new("kernel-budgets");
+    let mut req = ground();
+    req["source"]["geometry"] = json!({"width":11,"height":11});
+    req["source"]["rows"][0]["x"] = json!(5);
+    req["source"]["rows"][0]["y"] = json!(5);
+    req["telescope"]["diffraction_spikes"] = json!(false);
+    req["execution"]["max_memory_bytes"] = json!(150000);
+    // One 121² kernel fits, but two independently retained kernels do not.
+    let err = e.err("system.validate", json!({"operation":"simulate.scene","request":req}));
+    assert_eq!(err["code"], "RESOURCE_LIMIT");
+    assert_eq!(e.err("simulate.scene", req.clone())["path"], "/observations");
+    req["telescope"].as_object_mut().unwrap().remove("diffraction_spikes");
+    req["psf"] = json!({"kind":"gaussian","width":121,"height":121,"fwhm":{"unit":"pixel","value":2}});
+    let est = e.ok("system.estimate", json!({"operation":"simulate.scene","request":req}));
+    assert_eq!(est["result"]["working_psf_bytes"], 121 * 121 * 8);
+}

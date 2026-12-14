@@ -81,7 +81,7 @@ impl Reference {
         Ok(())
     }
 
-    fn plan(&self, ctx: &Ctx, geom: Option<f64>) -> Result<(Band, f64, Model)> {
+    fn plan(&self, ctx: &Ctx, geom: Option<f64>) -> Result<(Band, f64, Model, usize)> {
         let band = self.instrument.resolve(
             self.filter
                 .as_deref()
@@ -119,8 +119,9 @@ impl Reference {
                     .at("/pixel_scale_arcsec"));
             }
             let spikes = self.plan_spikes(side, scale, band.filter.pivot_nm, budget)?;
-            self.check_matching(spikes.as_ref().map_or(side, |s| s.cross().side), scale, budget)?;
-            return Ok((band, scale, Model::Ground { seeing, side, spikes }));
+            let final_side = spikes.as_ref().map_or(side, |s| s.cross().side);
+            self.check_matching(final_side, scale, budget)?;
+            return Ok((band, scale, Model::Ground { seeing, side, spikes }, final_side));
         }
         if self.seeing_fwhm_arcsec.is_some() {
             return Err(Error::invalid("/seeing_fwhm_arcsec", "Seeing applies to Rubin and HSC only."));
@@ -167,15 +168,16 @@ impl Reference {
             None
         };
         self.check_matching(final_side, scale, budget)?;
-        Ok((band, scale, Model::Space { psf, asset, input_scale, extension }))
+        Ok((band, scale, Model::Space { psf, asset, input_scale, extension }, final_side))
     }
 
-    pub(crate) fn preflight(&self, ctx: &Ctx, geom: Option<f64>) -> Result<()> {
-        self.plan(ctx, geom).map(|_| ())
+    pub(crate) fn preflight(&self, ctx: &Ctx, geom: Option<f64>) -> Result<u64> {
+        let (_, _, _, side) = self.plan(ctx, geom)?;
+        Ok((side * side * size_of::<f64>()) as u64)
     }
 
     pub(crate) fn make(&self, ctx: &Ctx, geom: Option<f64>) -> Result<(Image, Value, Value)> {
-        let (band, scale, model) = self.plan(ctx, geom)?;
+        let (band, scale, model, _) = self.plan(ctx, geom)?;
         let budget = ctx.exec.max_memory_bytes;
         let mut meta = json!({"kind":"reference","instrument":self.instrument,"filter":band.filter.filter,
             "variant":self.variant,"rotation_deg":self.rotation_deg,"pixel_scale_arcsec":scale});

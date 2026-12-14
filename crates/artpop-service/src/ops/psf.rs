@@ -364,18 +364,21 @@ impl AnalyticRequest {
     }
 }
 
-pub(super) fn preflight(ctx: &Ctx, req: &BuildRequest, default_scale: Option<f64>) -> Result<()> {
-    match req {
-        BuildRequest::Reference(p) => p.preflight(ctx, default_scale)?,
+/// Validate build work and return the bytes retained by the final kernel.
+pub(super) fn preflight(ctx: &Ctx, req: &BuildRequest, default_scale: Option<f64>) -> Result<u64> {
+    let pixels = match req {
+        BuildRequest::Reference(p) => return p.preflight(ctx, default_scale),
         BuildRequest::Diffraction(p) => {
             let (pupil, scale) = resolve_pupil(p, default_scale)?;
             pupil.fft_sizes(p.width, p.height, scale, ctx.exec.max_memory_bytes)?;
+            p.width * p.height
         }
         BuildRequest::Gaussian(p) | BuildRequest::Moffat(p) => {
             p.plan(ctx, default_scale, matches!(req, BuildRequest::Moffat(_)))?;
+            p.width * p.height
         }
-    }
-    Ok(())
+    };
+    Ok((pixels * size_of::<f64>()) as u64)
 }
 
 fn make_kernel(ctx: &Ctx, req: BuildRequest, default_pixel_scale: Option<f64>) -> Result<(Image, Value, Value)> {

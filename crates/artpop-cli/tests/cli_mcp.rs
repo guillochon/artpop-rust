@@ -107,10 +107,9 @@ fn slow_psf() -> Value {
 }
 
 fn long_psf() -> Value {
-    // Brute-force oversampling (401 x 401 pixels x 400^2 sub-samples, about
-    // 2.6e10 evaluations): minutes of CPU in any build profile, so the job is
-    // still running when the test kills its worker. It never completes here.
-    json!({ "schema_version": "1", "kind": "moffat", "fwhm": { "value": 40, "unit": "pixel" }, "width": 401, "height": 401, "mode": "oversample", "factor": 400 })
+    // 402 million Moffat evaluations give the worker time to be interrupted
+    // in release builds while remaining inside the 500 million sample limit.
+    json!({ "schema_version": "1", "kind": "moffat", "fwhm": { "value": 40, "unit": "pixel" }, "width": 401, "height": 401, "mode": "oversample", "factor": 50 })
 }
 
 #[test]

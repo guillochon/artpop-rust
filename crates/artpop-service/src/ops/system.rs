@@ -301,8 +301,10 @@ pub fn validate(ctx: &Ctx, mut req: ValidateRequest) -> Result<OpOutput> {
     match d.id {
         "telescope.fetch" => crate::parse_request::<super::telescope::FetchRequest>(resolved.clone(), "/request")?
             .preflight(&nested).map_err(|e| e.under("/request"))?,
-        "psf.build" => super::psf::preflight(&nested, &crate::parse_request(resolved.clone(), "/request")?, None)
-            .map_err(|e| e.under("/request"))?,
+        "psf.build" => {
+            super::psf::preflight(&nested, &crate::parse_request(resolved.clone(), "/request")?, None)
+                .map_err(|e| e.under("/request"))?;
+        }
         "psf.transform" => {
             super::psf::transform_input(&nested, &crate::parse_request(resolved.clone(), "/request")?)
                 .map_err(|e| e.under("/request"))?;
