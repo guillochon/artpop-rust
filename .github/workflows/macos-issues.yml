@@ -1,0 +1,38 @@
+name: Track macOS failures
+
+on:
+  workflow_call:
+    inputs:
+      scope:
+        required: true
+        type: string
+      revision:
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+  issues: write
+
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    concurrency: macos-issue-${{ inputs.scope }}
+    steps:
+      # Never run the tested branch's code with permission to write issues.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: tools/macos_issue.py
+          sparse-checkout-cone-mode: false
+
+      - name: Reconcile the issue with the macOS job result
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SCOPE: ${{ inputs.scope }}
+          REVISION: ${{ inputs.revision }}
+          OWNER: ${{ github.event.repository.owner.type == 'User' && github.repository_owner || '' }}
+        run: python3 tools/macos_issue.py

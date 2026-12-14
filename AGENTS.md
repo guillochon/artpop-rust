@@ -27,7 +27,7 @@ The binary embeds `skills/*/SKILL.md`. Optional scripts are available in the rep
 
 ## Releases
 
-Cut releases from a clean, up-to-date `main` after CI passes. CI requests macOS separately for pushes to main and same-repository PRs. Optional macOS runs cancel after five minutes in the queue and allow 20 minutes for execution.
+Cut releases from a clean, up-to-date `main` after CI passes. CI requests macOS separately for pushes to main and same-repository PRs. Optional macOS runs cancel after five minutes in the queue and allow 20 minutes for execution. A failed macOS test or build opens or updates an issue for that branch or tag. The next matching success closes it. Cancellations leave issues unchanged.
 
 ```bash
 git checkout main && git pull --ff-only origin main

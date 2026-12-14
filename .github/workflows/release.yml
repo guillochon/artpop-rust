@@ -38,6 +38,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       tag: ${{ steps.tag.outputs.value }}
+      revision: ${{ steps.tag.outputs.revision }}
       publish_pypi: ${{ steps.tag.outputs.publish_pypi }}
       dry_run: ${{ steps.tag.outputs.dry_run }}
     steps:
@@ -74,6 +75,7 @@ jobs:
             exit 1
           fi
           echo "value=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
           echo "publish_pypi=${PYPI}" >> "$GITHUB_OUTPUT"
           echo "dry_run=${DRY}" >> "$GITHUB_OUTPUT"
 
@@ -402,3 +404,17 @@ jobs:
           gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
             -f tag="$TAG" -f macos_only=true -f publish_pypi="$PYPI" ||
             echo "::warning::Dispatch release.yml manually for $TAG with macos_only enabled."
+
+  macos-issue:
+    needs: [validate, build-macos]
+    if: >-
+      !cancelled() && inputs.macos_only &&
+      (needs.build-macos.result == 'failure' || needs.build-macos.result == 'success')
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    uses: ./.github/workflows/macos-issues.yml
+    with:
+      scope: packaging for ${{ needs.validate.outputs.tag }}
+      revision: ${{ needs.validate.outputs.revision }}

@@ -148,3 +148,17 @@ jobs:
       - name: Check live telescope references
         if: runner.os == 'Linux' && github.event_name == 'schedule'
         run: cargo test --locked --test telescope -- --ignored
+
+  macos-issue:
+    needs: test
+    if: >-
+      !cancelled() && inputs.macos_only &&
+      (needs.test.result == 'failure' || needs.test.result == 'success')
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    uses: ./.github/workflows/macos-issues.yml
+    with:
+      scope: CI on ${{ github.ref_name }}
+      revision: ${{ github.sha }}
