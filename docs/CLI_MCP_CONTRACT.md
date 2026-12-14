@@ -367,6 +367,8 @@ For a measured overlay, supply a [numeric table](#catalog-scenes) in the target 
 
 The stars, galaxies and dust use independent random streams. The field seed defaults to `execution.seed`. Give `field.seed` as an unsigned integer to keep a fixed sky when varying detector noise. A positive `dust_av` sets the frame mean of a correlated lognormal screen. Its largest scale defaults to a third of the shorter side. The illustrative attenuation is `A(λ) = A_V (λ / 550 nm)^−1.35`. It affects the target, field and CSV together before PSF convolution. Sky and read noise are added later. Avoid counting extinction already in the photometry twice.
 
+Inspect `result.stages.observations[].summary.field_flux_fraction_before_dust` to see how much of the in-frame light comes from the added field. This fraction counts stars and extended profiles before the shared extinction screen, PSF and noise. It includes measured neighbors. Stars supplied in `source.inline_stars` belong to the target. With no light the fraction is null. `FIELD_DOMINATES` lists bands where the field contributes more than 80%. A bright foreground star can legitimately trigger it. Check your target luminosity and bright magnitude limit.
+
 The retained source and population exports refer to the target alone. The observation metadata and `result.stages.field` record the layer settings, wavelength order, counts, effective seed and CSV provenance. `system.estimate` reports generated counts, CSV row count and approximate additional working storage under `result.field`. The field has its own combined `max_stars` check, generated galaxies also respect the inline row limit, and the extinction screen requires one grid pixel per image pixel.
 
 ### Keeping a reproducible scene
@@ -421,7 +423,7 @@ With a preset, omitting `render` selects artificial imaging with zero padding (`
 | `HST_ACS_WFC` | F606W F814W | 0.05 | Empirical WFC2, post-SM4 |
 | `HST_WFC3_UVIS` | F275W F336W F438W F555W F606W F814W | 0.04 | Empirical UVIS2 |
 | `HST_WFC3_IR` | F105W F110W F125W F140W F160W | 0.13 | Empirical IR |
-| `Rubin_LSST` | u g r i z y | 0.20 | Analytic Moffat seeing |
+| `Rubin_LSST` | u g r i z y | 0.20 | Moffat seeing with four diffraction rays |
 | `Subaru_HSC` | g r i z y | 0.168 | Analytic Moffat seeing |
 
 `telescope.list` works offline. Its `bands` array includes detectors, native scales, AB zero points, pivot wavelengths, download sizes and the assumed observing conditions. Seven extra Hubble filters have calibration only (`psf_kind: null`). Supply your own PSF for these. For mixed NIRCam bands omit `detector` so the camera follows each band.
@@ -476,6 +478,42 @@ artpop-rust --offline simulate scene --input examples/telescope-space.json
 - Save the request, seed and response. `result.stages.telescope` records the applied calibration and sky. `result.stages.reference_psfs` records the actual PSFs, including sampling, detector, source, file hashes and any modeled wings, even with `outputs.retain: []`. `system.validate` checks compatibility and sizes without downloading.
 
 When updating the embedded indexes, run `cargo test --workspace --test telescope -- --ignored` to check every download and curve integral, then exercise the cached kernels offline. Ordinary tests use two small release fixtures and never access the observatory services.
+
+### Rubin diffraction and stacked exposures
+
+By default, `Rubin_LSST` combines atmospheric seeing with four modeled diffraction rays. The [Rubin Observatory explanation](https://rubinobservatory.org/explore/rubin-basics/diffraction-spikes) shows why their colors and orientation can differ across stacked exposures. For a single exposure use `rotation_deg`. At zero rotation the first arm is 45° counterclockwise from +x. For several exposures use `spike_rotations_deg` with 1–128 equally weighted offsets in degrees. The offsets add to `rotation_deg`. A list applies to every preset-generated band. A partial map uses the default `[0]` for unlisted filters.
+
+```json
+{
+  "telescope": {
+    "instrument": "Rubin_LSST",
+    "filters": ["g", "r", "i"],
+    "exposure_s": 300,
+    "spike_rotations_deg": {"g": [-13, -8], "r": [0, 5], "i": [13, 18]}
+  }
+}
+```
+
+These example angles are illustrative. Enter the **total** exposure per band. ArtPop averages the rotated rays before applying seeing, then computes a single effective exposure with one sky and read noise model. Repeated angles increase their weight. This approximation omits detector saturation, bleeding, ghosts, variation in seeing and rotation during each visit. Use measured PSFs and individual exposures when those effects matter.
+
+The radial distribution uses the [LSST DESC imSim photon-shooting fit](https://github.com/LSSTDESC/imSim/blob/main/imsim/diffraction_fft.py). Its half-Cauchy width is 0.1109 Rubin pixels at 577.6 nm, scaled with filter pivot wavelength and inverse output pixel size. ArtPop integrates that profile into a linear, flux-conserving kernel for all sources. The central peak and wings therefore share the same photon budget. The Moffat seeing profile broadens the rays. They taper over the outer 20% of the radius to avoid abrupt ends. The radius is at least 30″ or 15 seeing FWHM, whichever is larger. At 0.2″ per pixel this normally produces a 301 × 301 PSF. `variant: "extended"` doubles the radius by default, or set an odd `extended_size_pixels` larger than the native stamp, up to 2047. Very bright or off-center stars can send flux outside the image.
+
+Set `diffraction_spikes: false` and omit rotations and extensions to recover the original circular Rubin kernel. HSC retains circular seeing. Standalone and inline `kind: "reference"` Rubin PSFs accept the same controls with a single list of offsets. The response includes `model.diffraction.first_arm_angles_deg` modulo 90°, the radial width, wavelength and fraction retained before normalization. `telescope.list` identifies the bands with default spikes in `diffraction_spikes`.
+
+### Stellar cluster examples
+
+The [open cluster](../examples/rubin-cluster.json) uses the stacked Rubin example above. The [dense bulge cluster](../examples/hubble-cluster.json) uses a King profile, a Kroupa IMF and a solar-scaled MIST v1.2 WFC3 grid. Here are the minimum data requests for both runs. The first Hubble run also downloads the three reference kernels. Allow about 276 MiB of download and 2 GiB of extracted storage for that WFC3 grid.
+
+```bash
+artpop-rust data fetch --set photometric_system=LSST --set rotation=0.4 --set 'alpha_enhancements=[0.0]' --set 'feh_values=[-0.25,0.0]'
+artpop-rust simulate run --input examples/rubin-cluster.json
+artpop-rust data fetch --set photometric_system=HST_WFC3 --set 'version="1.2"' --set rotation=0.4
+artpop-rust simulate run --input examples/hubble-cluster.json
+```
+
+For Hubble, the [distance and strong reddening](https://iopscience.iop.org/article/10.1088/2041-8205/755/2/L32) and [core size](https://iopscience.iop.org/article/10.3847/1538-4357/aa7ed7) of Terzan 5 informed the example. It uses one illustrative 11.2 Gyr population at 5.9 kpc with a 0.26 pc core, 850,000 solar masses of present-day stars and remnants, and filter-specific extinction. Real Terzan 5 has multiple populations. The small additional dust screen represents extra foreground extinction. The per-band blur estimates are for processed images and the extended wings are modeled.
+
+For another cluster, set the mass or integrated luminosity independently of the number of neighbors. Sample through the giant branch and below the turnoff when practical. This example uses a faint limit of F160W = 21.5 AB with `source.smooth_light: true`. Fainter stars contribute smooth light with the same spatial profile. Check convergence by going deeper. Compare calibrated count rates per square arcsecond in matched sky apertures before judging the RGB stretch. Divide `source_counts` by the exposure and pixel area. For a calibrated artificial `image` plane divide by `CALIB` first. Account for bad pixels, saturation, sky subtraction and aperture losses.
 
 ### Matching an observation
 

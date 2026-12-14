@@ -166,9 +166,11 @@ artpop-rust simulate scene --input examples/telescope-space.json
 
 ![NIRCam example with two galaxies, faint background companions and bright stars with diffraction spikes](docs/images/telescope_nircam.png)
 
-The NIRCam example opts into `variant: "extended"` to model the faint wings around bright stars. By default space presets use finite NASA GSFC Roman WFI and STScI WebbPSF NIRCam simulations or empirical Hubble ACS/WFC and WFC3 PSFs. The first run downloads only the necessary kernels, checks their hashes and caches them for offline use. Rubin and Subaru HSC generate analytic Moffat PSFs offline with adjustable seeing.
+The NIRCam example opts into `variant: "extended"` to model the faint wings around bright stars. By default space presets use finite NASA GSFC Roman WFI and STScI WebbPSF NIRCam simulations or empirical Hubble ACS/WFC and WFC3 PSFs. The first run downloads only the necessary kernels, checks their hashes and caches them for offline use. Rubin and Subaru HSC generate analytic Moffat PSFs offline with adjustable seeing. Rubin also models four diffraction rays and can combine [multiple exposure angles](docs/CLI_MCP_CONTRACT.md#rubin-diffraction-and-stacked-exposures). Set `telescope.diffraction_spikes` to `false` for seeing alone.
 
 See [telescope presets](docs/CLI_MCP_CONTRACT.md#telescope-presets) for coverage, assumptions, overrides and offline preparation. For manual calibration, a shared `"psf": {"kind":"reference","instrument":"Roman_WFI"}` selects the correct kernel for each observed band.
+
+Try the [Rubin open cluster](examples/rubin-cluster.json) or [Hubble infrared cluster](examples/hubble-cluster.json) with these [data fetch and run commands](docs/CLI_MCP_CONTRACT.md#stellar-cluster-examples). Both start with a stellar population and keep the light of unresolved stars. If a foreground overwhelms the target, `FIELD_DOMINATES` reports its share of the light by filter.
 
 ### 6. Give the target a surrounding field
 

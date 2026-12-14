@@ -590,7 +590,11 @@ pub fn render_brief(opts: &GenerateOptions) -> (String, Value) {
             Some("JWST") => md.push_str("- **JWST** uses a representative WebbPSF model. For a specific exposure, import a matching wavefront and field-position PSF. Mixed channels share the finest output scale.\n"),
             Some("HST_ACS_WFC" | "HST_WFC3_IR" | "HST_WFC3_UVIS") => md.push_str("- **Hubble** uses empirical detector-sampled PSFs. Check detector, focus and sampling for the target exposure.\n"),
             Some("Roman") => md.push_str("- **Roman WFI** uses NASA GSFC kernels on SCA02 by default. Adjust the detector and rotation as needed. For a drizzled coadd, check the final width at the chosen scale.\n"),
-            _ => md.push_str("- **Seeing** comes from a per-band Moffat model. Set `telescope.seeing_fwhm_arcsec` for the target conditions.\n"),
+            Some("HSC") => md.push_str("- **Seeing** comes from a per-band Moffat model. Set `telescope.seeing_fwhm_arcsec` for the target conditions.\n"),
+            _ => md.push_str("- **Rubin** combines Moffat seeing with four diffraction rays. Set `telescope.spike_rotations_deg` for known exposure angles or `diffraction_spikes: false` for seeing alone.\n"),
+        }
+        if preset == "cluster" {
+            md.push_str("- **Stellar light** — Use a MIST population with the cluster mass, age, distance, metallicity and extinction. Resolve the giant branch, keep `source.smooth_light: true` below the magnitude limit and compare integrated flux in the same angular aperture. Check `FIELD_DOMINATES` before changing the display stretch.\n");
         }
         if let Some(ref hints) = observatory_hints {
             md.push_str("- **Offline alternative** — Use this illustrative 6-strut, 12-spoke diffraction pupil at 0.11″/px. It integrates detector pixels at each pivot wavelength and omits field aberrations, detector diffusion and drizzle.\n");

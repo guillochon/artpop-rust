@@ -143,8 +143,11 @@ fn population_field_and_balanced_preview_share_a_single_exposure() {
 #[test]
 fn catalog_and_field_aliases_stay_within_the_camera() {
     let e = Env::new("fields-aliases");
-    let path = e.write("foreground.csv", "x,y,r1,r2\n25,22,25,25\n");
+    let path = e.write("foreground.csv", "x,y,r1,r2\n65,62,25,25\n");
     let mut r = scene();
+    // Fit the 30-arcsec Rubin arms around both points in this flux check.
+    r["source"]["geometry"] = json!({"width":140,"height":140,"pixel_scale_arcsec":0.6});
+    r["source"]["rows"][0]["x"] = json!(70);
     r["source"]["rows"][0]["mags"] = json!({"LSST_g":25,"LSST_i":25});
     r["field"] = json!({"csv":{"path":path,"magnitude_columns":{"g":"r1","i":"r2"}}});
     r["telescope"] = json!({"instrument":"Rubin_LSST","exposure_s":30});
@@ -173,4 +176,34 @@ fn catalog_and_field_aliases_stay_within_the_camera() {
         )["code"],
         "UNIT_MISMATCH"
     );
+}
+
+#[test]
+fn warning_counts_only_light_inside_frame_before_dust_once_per_scene() {
+    let e = Env::new("field-light");
+    let mut req = scene();
+    req["source"]["rows"][0]["r_eff_arcsec"] = json!(0.5);
+    let path = e.write(
+        "neighbors.csv",
+        "x,y,r_eff_arcsec,g,i\n20,20,0,22.5,25\n70,70,0.5,22.5,25\n200,200,0,10,10\n",
+    );
+    req["field"] =
+        json!({"csv":{"path":path,"magnitude_columns":{"g":"g","i":"i"}},"seed":22,"dust_av":0.8});
+    let res = e.ok("simulate.scene", req);
+    let obs = &res["result"]["stages"]["observations"];
+    for (i, share) in [20. / 21., 2. / 3.].into_iter().enumerate() {
+        let fraction = obs[i]["summary"]["field_flux_fraction_before_dust"]
+            .as_f64()
+            .unwrap();
+        assert!((fraction - share).abs() < 0.001, "{fraction}");
+    }
+    let warnings: Vec<_> = res["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["code"] == "FIELD_DOMINATES")
+        .collect();
+    assert_eq!(warnings.len(), 1);
+    let message = warnings[0]["message"].as_str().unwrap();
+    assert!(message.contains("g (95.2%)") && !message.contains("i ("));
 }

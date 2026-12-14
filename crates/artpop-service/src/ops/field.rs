@@ -293,7 +293,14 @@ fn galaxy(
 impl Field {
     // Replay the same independent stream per band. Memory remains constant even
     // for millions of stars, and adding a band never resamples the sky.
-    pub(super) fn points(&self, i: usize, band: &str, scale: f64, image: &mut Image) -> Result<()> {
+    pub(super) fn points(
+        &self,
+        i: usize,
+        band: &str,
+        scale: f64,
+        image: &mut Image,
+    ) -> Result<f64> {
+        let mut flux = 0.;
         let mut rng = self.seed.stream("field-stars-v1", &[]);
         for _ in 0..self.stars {
             let pixel = (rng.uniform() * image.data.len() as f64) as usize;
@@ -302,7 +309,9 @@ impl Field {
             let ratio = 750. / self.waves[i];
             let x = 1.438776877e7 / (750. * temp);
             let color = ratio.powi(3) * x.exp_m1() / (x * ratio).exp_m1();
-            image.data[pixel] += scale * 10f64.powf(-0.4 * mag) * color;
+            let signal = scale * 10f64.powf(-0.4 * mag) * color;
+            flux += signal;
+            image.data[pixel] += signal;
         }
         for c in &self.catalogs {
             if c.x.is_empty() {
@@ -314,7 +323,7 @@ impl Field {
                 .iter()
                 .map(|m| scale * 10f64.powf(-0.4 * m))
                 .collect();
-            let (extra, _) = deposit(
+            let (extra, stats) = deposit(
                 c.geometry.coordinates,
                 image.width,
                 image.height,
@@ -324,11 +333,12 @@ impl Field {
                 Some(&c.inside),
                 InvalidPolicy::Error,
             )?;
+            flux += stats.deposited_signal;
             for (dst, src) in image.data.iter_mut().zip(extra.data) {
                 *dst += src;
             }
         }
-        Ok(())
+        Ok(flux)
     }
 
     pub(super) fn finish(
@@ -338,9 +348,12 @@ impl Field {
         band: &str,
         units: &SmoothUnits,
         image: &mut Image,
-    ) -> Result<()> {
+    ) -> Result<f64> {
+        let mut flux = 0.;
         for c in &self.catalogs {
-            render_smooth_components(store, &c.smooth, &c.geometry, band, None, units, image)?;
+            let components =
+                render_smooth_components(store, &c.smooth, &c.geometry, band, None, units, image)?;
+            flux += smooth_flux(&components);
         }
         if !self.av.is_empty() {
             let k = -0.4 * std::f64::consts::LN_10 * (self.waves[i] / 550.).powf(-1.35);
@@ -348,8 +361,15 @@ impl Field {
                 *v *= (k * f64::from(av)).exp();
             }
         }
-        Ok(())
+        Ok(flux)
     }
+}
+
+pub(super) fn smooth_flux(components: &[Value]) -> f64 {
+    components
+        .iter()
+        .filter_map(|v| v["captured_in_frame"].as_f64())
+        .sum()
 }
 
 // A correlated, positive extinction screen. Two lattice rows per octave avoid

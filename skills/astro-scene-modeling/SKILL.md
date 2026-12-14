@@ -23,6 +23,9 @@ uv run .agents/skills/astro-scene-modeling/scripts/match_psf.py \
 
 ## 1. Globular Clusters (e.g. M13 / NGC 6205)
 
+- **Light budget**. For a physical cluster start with `simulate.run` and MIST. Specify present-day mass, age, metallicity, distance and foreground extinction. Keep giants in the sampled population. Set `source.smooth_light: true` and a faint `population.mag_limit` so unresolved stars contribute to the surface brightness. Check convergence with a fainter limit.
+- **Crowding**. Inspect `stages.observations[].summary.field_flux_fraction_before_dust` when adding neighbors. `FIELD_DOMINATES` flags bands above 80% field light. Check the brightest field stars, the cluster's total luminosity and its physical scale before stretching the PNG. For an observed comparison, use the same angular aperture and count-rate units, account for masked pixels and compare surface brightness with a common display stretch.
+
 - **Radial profile:** Use native **`spatial_model: {"kind": "king"}`** rather than Plummer when matching real cluster surface brightness from core to tidal radius:
   ```json
   {

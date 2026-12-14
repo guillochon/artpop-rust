@@ -1116,8 +1116,15 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
 
             let mut band_arts = Vec::new();
             let kernel = per_band_ref[i].as_ref().or(psf_ref);
+            // Attribute the light already in this frame, before the common
+            // extinction screen and PSF. Include source.inline_stars in the target.
+            let mut target_signal = st.deposited_signal;
+            let mut field_signal = 0.;
             if let Some(f) = &field {
-                f.points(i, &obs.bandpass, band_specs[i].1, &mut img)?;
+                if inline_meta_ref.is_some() {
+                    target_signal = img.sum();
+                }
+                field_signal = f.points(i, &obs.bandpass, band_specs[i].1, &mut img)?;
             }
             let edge = if render_kind == RenderKind::Artificial && (st.deposited > 0 || inline_meta_ref.is_some() || field.is_some()) {
                 kernel.map_or(0.0, |(_, k, meta)| super::observe::point_edge_signal(&img, k, meta))
@@ -1128,7 +1135,8 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
             };
             let smooth = render_smooth_components(store, smooth_components, geometry, &obs.bandpass, None, &units, &mut img).map_err(|e| e.under(&p))?;
             if let Some(f) = &field {
-                f.finish(store, i, &obs.bandpass, &units, &mut img).map_err(|e| e.under("/field"))?;
+                target_signal += super::field::smooth_flux(&smooth);
+                field_signal += f.finish(store, i, &obs.bandpass, &units, &mut img).map_err(|e| e.under("/field"))?;
             }
             timings.lap("smooth");
 
@@ -1295,12 +1303,16 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
                 }
             };
 
+            if field.is_some() {
+                let total = target_signal + field_signal;
+                summary["field_flux_fraction_before_dust"] = json!((total > 0.).then(|| field_signal / total));
+            }
             // Large field catalogs can have tens of thousands of profiles.
             // Keep complete per-object diagnostics in retained observations.
             if is_scene && smooth.len() > 100 {
                 summary.as_object_mut().unwrap().remove("smooth_components");
                 summary["num_smooth_components"] = json!(smooth.len());
-                summary["smooth_flux_in_frame"] = json!(smooth.iter().filter_map(|v| v["captured_in_frame"].as_f64()).sum::<f64>());
+                summary["smooth_flux_in_frame"] = json!(super::field::smooth_flux(&smooth));
             }
             let mut entry = json!({ "bandpass": obs.bandpass, "observation_artifact_id": oid, "summary": summary });
             let keep_plane = |name: &str, default_on: bool| -> bool {
@@ -1418,6 +1430,18 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
         observations.push(band.entry);
         artifacts.extend(band.artifacts);
         rgb_planes.push(band.rgb);
+    }
+
+    if field.is_some() {
+        let dominant: Vec<_> = observations.iter().filter_map(|obs| {
+            let fraction = obs["summary"]["field_flux_fraction_before_dust"].as_f64()?;
+            (fraction > 0.8).then(|| format!("{} ({:.1}%)", obs["bandpass"].as_str().unwrap(), 100. * fraction))
+        }).collect();
+        if !dominant.is_empty() {
+            ctx.warn("FIELD_DOMINATES", format!(
+                "The field supplies over 80% of the in-frame light before foreground extinction and convolution in {}. Check the target luminosity, bright-star counts and field magnitude limits.",
+                dominant.join(", ")));
+        }
     }
 
     let mut rgb_preview_id: Option<String> = None;

@@ -66,7 +66,7 @@ Run `artpop-rust telescope list --format text` offline to inspect filters, detec
 ```
 
 - The preset supplies calibration, PSFs, sky, read noise, artificial rendering and a zero-padded boundary. Omit `source.geometry.pixel_scale_arcsec` for the finest selected native scale. Short names resolve within the chosen camera. Use exact names for ambiguous source columns. Match the exposure, sky and noise to the observation.
-- `Rubin_LSST` and `Subaru_HSC` use per-band Moffat seeing offline. Override `seeing_fwhm_arcsec` to match the field.
+- `Rubin_LSST` and `Subaru_HSC` use per-band Moffat seeing offline. Override `seeing_fwhm_arcsec` to match the field. Rubin includes modeled four-arm diffraction. Use `spike_rotations_deg` for an equal-weight stack of known angles, or `diffraction_spikes: false` for circular seeing alone. HSC stays circular.
 - `Roman_WFI`, `JWST_NIRCam`, `HST_ACS_WFC`, `HST_WFC3_UVIS` and `HST_WFC3_IR` fetch verified kernels on first use. For ACS use F606W and F814W. A null `psf_kind` requires a PSF override. For HST, select the actual camera. Its empirical kernels already include detector sampling.
 - For different exposures, supply top-level `observations` and omit `telescope.filters`. For manual calibration, omit `telescope` and use `instrument` with a shared `psf` like `{"kind":"reference","instrument":"JWST_NIRCam"}`. The filter follows each band.
 - Keep `result.stages.telescope` and `result.stages.reference_psfs` for provenance. Use `telescope.fetch` with `psfs: "both"` before offline rotation or rescaling. Inspect the brightest stars for visible kernel edges before choosing `variant: "extended"` on a space reference.
