@@ -1,5 +1,7 @@
 """Exercise the bundled galaxy catalog helper as a CLI, including file safety."""
+import csv
 import json
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -52,6 +54,29 @@ class SceneHelperCliTests(unittest.TestCase):
         self.out.write_text("valuable data")
         self.invoke(valid=False)
         self.assertEqual(self.out.read_text(), "valuable data")
+
+    def test_serialized_flux_and_component_budget_for_all_morphologies(self):
+        bands = ["g", "r", "i"]
+        target = self.scene["source"]["rows"][0]
+        kinds = ["spiral", "elliptical", "irregular", "disk", "smooth", "auto"]
+        # Separate centers so a redistribution between unrelated galaxies
+        # cannot be hidden by conservation of the catalog total.
+        rows = [dict(target, x=i * 10000, morphology=kind) for i, kind in enumerate(kinds)]
+        self.scene["source"]["rows"] = rows
+        flags = ["--seed", "79", "--max-components", "40"]
+        self.invoke(*flags)
+        with self.out.open(newline="") as stream:
+            components = list(csv.DictReader(stream))
+        for i, kind in enumerate(kinds):
+            group = [c for c in components if round(float(c["x"]) / 10000) == i]
+            self.assertTrue(1 <= len(group) <= 40, kind)
+            for band in bands:
+                flux = math.fsum(10 ** (-0.4 * (float(c[band]) - target["mags"][band])) for c in group)
+                self.assertAlmostEqual(flux, 1.0, delta=1e-10, msg=f"{kind} {band}")
+        first = self.out.read_bytes()
+        self.out = self.out.with_name("replay.csv")
+        self.invoke(*flags)
+        self.assertEqual(first, self.out.read_bytes())
 
     def test_invalid_requests_do_not_write_partial_files(self):
         self.invoke("--width", "12", valid=False)
