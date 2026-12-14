@@ -418,7 +418,7 @@ For bright stars inspect the final stretch and check for `PSF_EDGE_VISIBLE`. For
 
 **Inspect the color image**
 
-Check bright stars at full resolution. A straight cutoff in the outer halo calls for a larger PSF. A colored rim around a star can also come from unequal PSF widths across bands. For a mixed-channel deep field try `"rgb": {"filename":"field.png","preset":"galaxy","auto_dynamic_range":true,"psf_match_chroma":true,"desaturate_cores":0.65,"saturation":0.8}` inside `outputs`. For a cluster dominated by one stellar population try `"disable_white_balance":true` to keep its intrinsic color differences. These display settings leave the detector images and FITS counts unchanged.
+Check bright stars at full resolution. A straight cutoff in the outer halo calls for a larger PSF. A colored rim around a star can also come from unequal PSF widths across bands. For a mixed-channel deep field try `"rgb": {"filename":"field.png","preset":"galaxy","auto_dynamic_range":true,"psf_match_chroma":true,"desaturate_cores":0.65,"saturation":0.8}` inside `outputs`. If prominent diffraction spikes still show rings of color, try `"chroma_sigma":3.5` to `6` pixels with `"desaturate_cores":0.42`. Check nearby galaxies at full resolution because this smooths their fine color structure too. For a cluster dominated by one stellar population try `"disable_white_balance":true` to keep the input channel scaling. These display settings leave the detector images and FITS counts unchanged.
 
 **Cache, verify and reproduce**
 
