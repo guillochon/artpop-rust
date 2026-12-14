@@ -189,6 +189,8 @@ fn transform_extends_after_bin_and_crop_and_records_fit() {
         ("extend", json!({"size":129,"spike_slope":-1}), "/extend/spike_slope"),
         ("extend", json!({"size":129,"spike_angles_deg":[360]}), "/extend/spike_angles_deg"),
         ("bin_factor", json!(0), "/bin_factor"),
+        ("gaussian_blur_sigma_pixels", json!(1e200), "/gaussian_blur_sigma_pixels"),
+        ("target_fwhm_pixels", json!(1e200), "/target_fwhm_pixels"),
         ("crop_size", json!([31, 35]), "/crop_size"),
         ("execution", json!({"max_memory_bytes":4096}), "/extend/size"),
     ] {
@@ -196,5 +198,23 @@ fn transform_extends_after_bin_and_crop_and_records_fit() {
         req[field] = invalid;
         assert_eq!(e.err("system.validate", preflight(&req))["path"], format!("/request{path}"));
         assert_eq!(e.err("psf.transform", req)["path"], path);
+    }
+}
+
+#[test]
+fn analytic_work_and_spider_options_are_checked_before_rendering() {
+    let e = Env::new("analytic-limits");
+    for (key, value, expected) in [
+        ("factor", json!(usize::MAX), "/factor"),
+        ("spider_vanes", json!(1), "/spider_vanes"),
+        ("spider_fraction", json!(0.1), "/spider_fraction"),
+        ("pixel_scale_arcsec", json!(-1.), "/pixel_scale_arcsec"),
+        ("execution", json!({"max_memory_bytes":14000}), "/width"),
+    ] {
+        let mut req = json!({"kind":"gaussian","fwhm":{"value":2.0,"unit":"pixel"},"mode":"oversample"});
+        req[key] = value;
+        let err = e.err("system.validate", json!({"operation":"psf.build","request":req}));
+        assert_eq!(err["path"], format!("/request{expected}"));
+        assert_eq!(e.err("psf.build", req)["path"], expected);
     }
 }

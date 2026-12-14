@@ -542,7 +542,7 @@ For longer modeled rays, combine `"variant":"extended"` and `"extended_size_pixe
 
 ### Choosing a PSF
 
-For ground-based seeing, try `{"kind":"moffat","fwhm":{"value":0.7,"unit":"arcsec"},"mode":"oversample","factor":5}`. Center sampling remains the default for Gaussian and Moffat profiles. If you see `PSF_UNDERSAMPLED` below 2.5 pixels FWHM, use `oversample` or `integrate`.
+For ground-based seeing, try `{"kind":"moffat","fwhm":{"value":0.7,"unit":"arcsec"},"mode":"oversample","factor":5}`. Center sampling remains the default for Gaussian and Moffat profiles. If you see `PSF_UNDERSAMPLED` below 2.5 pixels FWHM, use `oversample` or `integrate`. Oversampling uses width × height × factor² profile evaluations with a limit of 500 million. The kernel and sampling grids must fit the memory budget.
 
 For an idealized telescope, use an inline PSF like this one. Supply a separate PSF on each observation when wavelength changes. Standalone diffraction `psf.build` needs `pixel_scale_arcsec` while inline kernels inherit the image scale.
 

@@ -79,6 +79,35 @@ impl Default for KernelOptions {
     }
 }
 
+impl KernelOptions {
+    /// Validate dimensions and bound allocations before creating sample grids.
+    pub fn workspace_bytes(&self, width: usize, height: usize) -> Result<u64> {
+        if width.is_multiple_of(2) || height.is_multiple_of(2) {
+            return Err(Error::invalid("/width", "PSF dimensions must be positive odd integers."));
+        }
+        let pixels = width.saturating_mul(height);
+        if pixels > 25_000_000 {
+            return Err(Error::new(crate::error::ErrorCode::ResourceLimit, "PSF kernel is too large.").at("/width"));
+        }
+        let scratch = match self.mode {
+            Discretization::LinearInterp => (width + 1) * (height + 1),
+            Discretization::Oversample => {
+                let f = self.factor;
+                if f == 0 {
+                    return Err(Error::invalid("/factor", "Oversampling factor must be positive."));
+                }
+                if pixels.saturating_mul(f).saturating_mul(f) > 500_000_000 {
+                    return Err(Error::new(crate::error::ErrorCode::ResourceLimit,
+                        "Oversampling exceeds 500 million profile evaluations. Reduce factor or kernel size.").at("/factor"));
+                }
+                (width + height) * f
+            }
+            _ => 0,
+        };
+        Ok((pixels + scratch) as u64 * size_of::<f64>() as u64)
+    }
+}
+
 /// numpy.linspace values.
 fn linspace(start: f64, stop: f64, num: usize) -> Vec<f64> {
     if num == 1 {
@@ -91,10 +120,7 @@ fn linspace(start: f64, stop: f64, num: usize) -> Vec<f64> {
 }
 
 pub fn kernel(profile: &Profile, width: usize, height: usize, opts: &KernelOptions) -> Result<(Image, KernelInfo)> {
-    if width == 0 || height == 0 || width.is_multiple_of(2) || height.is_multiple_of(2) {
-        return Err(Error::invalid("/width", "PSF dimensions must be positive odd integers.")
-            .with_details(serde_json::json!({ "width": width, "height": height })));
-    }
+    opts.workspace_bytes(width, height)?;
     match *profile {
         Profile::Gaussian { sigma } => crate::error::require_positive(sigma, "/fwhm", "Gaussian width")?,
         Profile::Moffat { gamma, alpha } => {
@@ -136,9 +162,6 @@ pub fn kernel(profile: &Profile, width: usize, height: usize, opts: &KernelOptio
         }
         Discretization::Oversample => {
             let f = opts.factor;
-            if f == 0 {
-                return Err(Error::invalid("/factor", "Oversampling factor must be positive."));
-            }
             let ff = f as f64;
             let xs = linspace(-hx - 0.5 * (1.0 - 1.0 / ff), (hx + 1.0) - 0.5 * (1.0 + 1.0 / ff), width * f);
             let ys = linspace(-hy - 0.5 * (1.0 - 1.0 / ff), (hy + 1.0) - 0.5 * (1.0 + 1.0 / ff), height * f);
@@ -209,8 +232,13 @@ pub fn gaussian_blur(img: &Image, sigma_pix: f64) -> Result<Image> {
     if !sigma_pix.is_finite() || sigma_pix < 0.0 {
         return Err(Error::invalid("/gaussian_blur_sigma_pixels", "Gaussian blur sigma must be finite and nonnegative."));
     }
-    if sigma_pix == 0.0 {
+    // Below this threshold even the nearest off-center tap rounds to
+    // zero. Squaring a subnormal sigma would make the center weight NaN.
+    if sigma_pix < 0.025 {
         return Ok(img.clone());
+    }
+    if sigma_pix > img.width.max(img.height) as f64 {
+        return Err(Error::invalid("/gaussian_blur_sigma_pixels", "Blur sigma exceeds the PSF extent."));
     }
     let rad = (5.0 * sigma_pix).ceil().max(3.0) as usize;
     let mut k1 = vec![0.0f64; 2 * rad + 1];
