@@ -199,7 +199,7 @@ fn build() -> Vec<OperationDef> {
         op!("artifact.import", artifact::ImportRequest, artifact::import, PRODUCE, false, "moderate", "Import a FITS image, CSV catalog/positions, or portable bundle directory as a validated artifact."),
         op!("artifact.export", artifact::ExportRequest, artifact::export, EXPORT, false, "moderate", "Export an artifact member to FITS, CSV, JSON, PNG/SVG, or a portable bundle directory."),
         op!("artifact.clone", artifact::CloneRequest, artifact::clone, PRODUCE, false, "light", "Return an alias for an immutable artifact, optionally exporting a physical copy."),
-        op!("simulate.scene", simulate::SceneRequest, simulate::scene, REFERENCE, true, "heavy", "Render a source artifact or inline observed catalog in multiple bands with optional PSFs, detector noise and RGB/FITS output. Only artificial observations need a seed."),
+        op!("simulate.scene", simulate::SceneRequest, simulate::scene, REFERENCE, true, "heavy", "Render a source artifact or inline observed catalog in multiple bands with optional field stars, background galaxies, dust, PSFs, noise and RGB/FITS output. Seed artificial observations and generated fields."),
         OperationDef {
             // Estimates consume the resolved population directly, before a render plan exists.
             validate: |v| {
@@ -207,7 +207,7 @@ fn build() -> Vec<OperationDef> {
                 req.bind_filters()?;
                 Ok(serde_json::to_value(req).unwrap_or(Value::Null))
             },
-            ..op!("simulate.run", simulate::RunRequest, simulate::run, REFERENCE, true, "heavy", "End-to-end: population, source, PSF, and one or more observations with exports.")
+            ..op!("simulate.run", simulate::RunRequest, simulate::run, REFERENCE, true, "heavy", "Render a stellar population, optional field layers, telescope optics and one or more observations with exports.")
         },
         op!("job.submit", jobs::SubmitRequest, jobs::submit, JOB, false, "light", "Submit a producing operation as a durable background job (idempotency keys supported)."),
         op!("job.status", jobs::StatusRequest, jobs::status, QUERY, false, "light", "State, stage, and timing of a job."),

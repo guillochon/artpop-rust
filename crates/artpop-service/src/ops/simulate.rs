@@ -138,7 +138,7 @@ pub struct SimulateRgbSpec {
     /// Output PNG filename inside `outputs.directory` (default: `"composite.png"`).
     #[serde(default = "default_rgb_filename")]
     pub filename: String,
-    /// Named rendering preset (`cluster`, `galaxy`, `wide_mosaic`, `lupton`; default: `galaxy`).
+    /// Named rendering preset (`balanced`, `cluster`, `galaxy`, `wide_mosaic`, `lupton`; default: `galaxy`).
     #[serde(default = "default_rgb_preset")]
     pub preset: RgbPreset,
     /// Optional ordered subset of observed bandpasses to composite (default: all observations).
@@ -259,6 +259,9 @@ pub struct OutputsSpec {
 pub struct RunRequest {
     pub population: PopulationRequest,
     pub source: SourceSpec,
+    /// Optional AB field stars, galaxies, CSV overlays and patchy foreground extinction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<super::field::FieldSpec>,
     /// Shared PSF (analytic, per-band reference or imported PSF artifact); `pixel_scale_arcsec` defaults to source geometry's.
     #[serde(default)]
     pub psf: Option<PsfSpec>,
@@ -300,6 +303,9 @@ impl<'de> Deserialize<'de> for SceneInput {
 pub struct SceneRequest {
     /// A source artifact ID or an inline source.catalog request (geometry and rows or csv).
     pub source: SceneInput,
+    /// Optional AB field stars, galaxies, CSV overlays and patchy foreground extinction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<super::field::FieldSpec>,
     #[serde(default)]
     pub psf: Option<PsfSpec>,
     #[serde(default)]
@@ -323,6 +329,7 @@ enum Input {
 }
 
 struct Plan {
+    field: Option<super::field::FieldSpec>,
     telescope: Option<super::telescope::Preset>,
     input: Input,
     psf: Option<PsfSpec>,
@@ -352,7 +359,7 @@ fn resolve_render(render: Option<RenderSpec>, telescope: bool) -> Result<RenderS
 impl RunRequest {
     pub(crate) fn bind_filters(&mut self) -> Result<()> {
         if let Some(preset) = &mut self.telescope {
-            preset.bind_mist(&mut self.population, &mut self.source, &mut self.observations, &mut self.outputs)?;
+            preset.bind_columns(Some((&mut self.population, &mut self.source)), &mut self.observations, &mut self.outputs, None)?;
         }
         Ok(())
     }
@@ -360,22 +367,22 @@ impl RunRequest {
 
 fn population_plan(mut req: RunRequest) -> Result<Plan> {
     req.bind_filters()?;
-    let RunRequest { population, source, psf, instrument, observations, render, outputs, telescope } = req;
+    let RunRequest { population, source, field, psf, instrument, observations, render, outputs, telescope } = req;
     let render = resolve_render(render, telescope.is_some())?;
-    Ok(Plan { input: Input::Population(Box::new((population, source))), psf, instrument, observations, render, outputs, telescope })
+    Ok(Plan { field, input: Input::Population(Box::new((population, source))), psf, instrument, observations, render, outputs, telescope })
 }
 
 pub fn scene(ctx: &Ctx, req: SceneRequest) -> Result<OpOutput> {
     render_plan(ctx, scene_plan(req)?, false)
 }
 
-pub(super) fn preflight(ctx: &Ctx, op: &str, v: Value) -> Result<()> {
+pub(super) fn preflight(ctx: &Ctx, op: &str, v: Value) -> Result<Value> {
     let plan = if op == "simulate.scene" { scene_plan(crate::parse_request(v, "")?)? } else { population_plan(crate::parse_request(v, "")?)? };
-    render_plan(ctx, plan, true).map(|_| ())
+    render_plan(ctx, plan, true).map(|out| out.result)
 }
 
 fn scene_plan(req: SceneRequest) -> Result<Plan> {
-    let SceneRequest { source, psf, instrument, observations, render, outputs, telescope } = req;
+    let SceneRequest { source, field, psf, instrument, observations, render, outputs, telescope } = req;
     let render = resolve_render(render, telescope.is_some())?;
     if outputs.export_formats.contains(&ExportKind::Csv) {
         return Err(Error::invalid("/outputs/export_formats", "Population CSV export is only available with simulate.run."));
@@ -383,7 +390,7 @@ fn scene_plan(req: SceneRequest) -> Result<Plan> {
     if outputs.retain.as_ref().is_some_and(|v| v.iter().any(|k| matches!(k, RetainKind::Isochrone | RetainKind::Population))) {
         return Err(Error::invalid("/outputs/retain", "A scene can retain source, psf and observations."));
     }
-    Ok(Plan { input: Input::Scene(source), psf, instrument, observations, render, outputs, telescope })
+    Ok(Plan { field, input: Input::Scene(source), psf, instrument, observations, render, outputs, telescope })
 }
 
 fn prepare_population(
@@ -503,12 +510,33 @@ fn prepare_population(
 
 fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput> {
     let mut telescope_stage = None;
-    if let Some(telescope) = &req.telescope {
+    if let Some(telescope) = &mut req.telescope {
+        // The artifact or catalog determines whether a short or qualified column
+        // is actually available. Resolve this before binding the per-band PSFs.
+        let available: Option<Vec<String>> = match &req.input {
+            Input::Population(build) => match &build.0.isochrone {
+                super::population::IsochroneInput::Artifact(a) => Some(ctx.store().load(&a.artifact_id, "/population/isochrone/artifact_id", &["isochrone"])?.meta("filters")?),
+                _ => None,
+            },
+            Input::Scene(SceneInput::Catalog(c)) => c.rows.as_ref().and_then(|r| r.first()).map(|r| r.mags.keys().cloned().collect())
+                .or_else(|| c.csv.as_ref().map(|v| v.magnitude_columns.keys().cloned().collect())),
+            Input::Scene(SceneInput::Artifact(a)) => Some(ctx.store().load(&a.artifact_id, "/source/artifact_id", &["source"])?.meta("bands")?),
+        };
+        if let Some(names) = available {
+            let pop = match &mut req.input {
+                Input::Population(build) => Some((&mut build.0, &mut build.1)),
+                _ => None,
+            };
+            telescope.bind_columns(pop, &mut req.observations, &mut req.outputs, Some(&names))?;
+        }
         let (scale, stage) = telescope.apply(ctx, &mut req.observations, &mut req.instrument, req.psf.is_some())?;
         match &mut req.input {
             Input::Population(build) => { build.1.geometry.pixel_scale_arcsec.get_or_insert(scale); }
             Input::Scene(SceneInput::Catalog(c)) => { c.geometry.pixel_scale_arcsec.get_or_insert(scale); }
             Input::Scene(SceneInput::Artifact(_)) => (),
+        }
+        if let Some(csv) = req.field.as_mut().and_then(|f| f.csv.as_mut()) {
+            telescope.bind_field_csv(csv, &req.observations)?;
         }
         telescope_stage = Some(stage);
     }
@@ -662,6 +690,20 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
     for (i, obs) in req.observations.iter().enumerate() {
         validate_psf(&obs.psf).map_err(|e| e.under(&format!("/observations/{i}/psf")))?;
     }
+    if req.field.is_some() {
+        let system: String = match &req.input {
+            Input::Population(build) => match &build.0.isochrone {
+                super::population::IsochroneInput::Mist(m) => m.magnitude_system.clone(),
+                super::population::IsochroneInput::Artifact(a) => ctx.store().load(&a.artifact_id, "/population/isochrone/artifact_id", &["isochrone"])?.meta("magnitude_system")?,
+            },
+            Input::Scene(SceneInput::Catalog(c)) => c.magnitude_system.clone(),
+            Input::Scene(SceneInput::Artifact(a)) => ctx.store().load(&a.artifact_id, "/source/artifact_id", &["source"])?.meta("magnitude_system")?,
+        };
+        if !system.eq_ignore_ascii_case("AB") {
+            return Err(Error::new(artpop_core::ErrorCode::UnitMismatch, "A field requires a source in AB magnitudes.").at("/field"));
+        }
+    }
+    let field = req.field.take().map(|f| f.prepare(ctx, geometry, &req.observations, telescope_stage.as_ref(), validate_only)).transpose()?;
     // Resolve output directory and preflight `overwrite: false` BEFORE running heavy simulation stages.
     let out_dir_path: Option<(String, PathBuf)> = match &req.outputs.directory {
         Some(raw) => Some((raw.clone(), ctx.read_path(raw, "/outputs/directory")?)),
@@ -826,7 +868,12 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
                 }
             }
         }
-        return Ok(OpOutput::default());
+        let mut estimate = Value::Null;
+        if let Some(f) = field {
+            estimate = json!({"stars":f.info["stars"], "galaxies":f.info["galaxies"], "area_arcmin2":f.info["area_arcmin2"],
+                "csv_rows":f.info["csv"]["rows"], "working_bytes_estimate":f.info["working_bytes_estimate"]});
+        }
+        return Ok(OpOutput::new(estimate));
     }
 
     let retain_all = req.outputs.retain.is_none();
@@ -881,6 +928,13 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
         PreparedSource::Recipe(s, _) => (&s.geometry, s.magnitude_system.as_str(), &s.bands, &s.smooth),
         PreparedSource::Catalog(s) => (&s.geometry, s.magnitude_system.as_str(), &s.bands, &s.smooth),
     };
+
+    if let Some(f) = &field {
+        if !magnitude_system.eq_ignore_ascii_case("AB") {
+            return Err(Error::new(artpop_core::ErrorCode::UnitMismatch, "A field requires a source in AB magnitudes.").at("/field"));
+        }
+        stages.insert("field".into(), f.info.clone());
+    }
 
     // 3. PSF(s): resolve shared PSF (analytic or imported artifact) plus any per-band overrides.
     let psf_in_mem: Option<(String, Image, Value)> = match req.psf.take() {
@@ -1062,19 +1116,20 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
 
             let mut band_arts = Vec::new();
             let kernel = per_band_ref[i].as_ref().or(psf_ref);
-            let edge = if render_kind == RenderKind::Artificial && (st.deposited > 0 || inline_meta_ref.is_some()) {
+            if let Some(f) = &field {
+                f.points(i, &obs.bandpass, band_specs[i].1, &mut img)?;
+            }
+            let edge = if render_kind == RenderKind::Artificial && (st.deposited > 0 || inline_meta_ref.is_some() || field.is_some()) {
                 kernel.map_or(0.0, |(_, k, meta)| super::observe::point_edge_signal(&img, k, meta))
             } else { 0.0 };
-            let smooth = match render_kind {
-                RenderKind::Ideal => {
-                    let units = SmoothUnits::Flux { zpt: output_zpt };
-                    render_smooth_components(store, smooth_components, geometry, &obs.bandpass, None, &units, &mut img).map_err(|e| e.under(&p))?
-                }
-                RenderKind::Artificial => {
-                    let units = SmoothUnits::Counts { instrument: inst_built.as_ref().unwrap(), exposure_s: obs.exposure_s.unwrap(), zpt: output_zpt };
-                    render_smooth_components(store, smooth_components, geometry, &obs.bandpass, None, &units, &mut img).map_err(|e| e.under(&p))?
-                }
+            let units = match render_kind {
+                RenderKind::Ideal => SmoothUnits::Flux { zpt: output_zpt },
+                RenderKind::Artificial => SmoothUnits::Counts { instrument: inst_built.as_ref().unwrap(), exposure_s: obs.exposure_s.unwrap(), zpt: output_zpt },
             };
+            let smooth = render_smooth_components(store, smooth_components, geometry, &obs.bandpass, None, &units, &mut img).map_err(|e| e.under(&p))?;
+            if let Some(f) = &field {
+                f.finish(store, i, &obs.bandpass, &units, &mut img).map_err(|e| e.under("/field"))?;
+            }
             timings.lap("smooth");
 
             let mut inputs = vec![src_id.clone()];
@@ -1106,6 +1161,9 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
                         "boundary": boundary,
                         "planes": { "image": unit },
                     });
+                    if let Some(f) = &field {
+                        meta["field"] = f.info.clone();
+                    }
                     if let Some(im) = inline_meta_ref {
                         meta["inline_stars"] = im.clone();
                     }
@@ -1186,6 +1244,9 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
                         "noise": { "poisson": artpop_core::rng::POISSON_ALGORITHM, "normal": artpop_core::rng::NORMAL_ALGORITHM, "blocks": artpop_core::rng::BLOCK_ALGORITHM, "streams": ["observe.shot_noise/<band>/block<k>", "observe.read_noise/<band>/block<k>"] },
                         "planes": planes,
                     });
+                    if let Some(f) = &field {
+                        meta["field"] = f.info.clone();
+                    }
                     if let Some(im) = inline_meta_ref {
                         meta["inline_stars"] = im.clone();
                     }

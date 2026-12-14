@@ -313,11 +313,15 @@ pub fn validate(ctx: &Ctx, mut req: ValidateRequest) -> Result<OpOutput> {
         }
         "source.build" => super::source::preflight(&nested, crate::parse_request(resolved.clone(), "/request")?, exec.max_grid_pixels)
             .map_err(|e| e.under("/request"))?,
-        "simulate.run" | "simulate.scene" => super::simulate::preflight(&nested, d.id, resolved.clone()).map_err(|e| e.under("/request"))?,
+        "simulate.run" | "simulate.scene" => {
+            super::simulate::preflight(&nested, d.id, resolved.clone()).map_err(|e| e.under("/request"))?;
+        }
         _ => {}
     }
     let mut warnings = Vec::new();
-    let needs_seed = match d.id {
+    let field_seed = resolved.get("field").is_some_and(|f| f.is_object() && f["seed"].is_null() &&
+        (!f["preset"].is_null() || ["dust_av","stars_per_arcmin2","galaxies_per_arcmin2"].iter().any(|k| f[k].as_f64().is_some_and(|v| v>0.0))));
+    let needs_seed = field_seed || match d.id {
         "simulate.scene" => resolved.pointer("/render/kind").and_then(Value::as_str).unwrap_or("artificial") == "artificial",
         "simulate.run" => resolved["population"]["resolved"] != false || resolved["render"]["kind"] != "ideal",
         "population.build" => resolved["resolved"] != false,
@@ -418,6 +422,13 @@ pub fn estimate(ctx: &Ctx, mut req: EstimateRequest) -> Result<OpOutput> {
     let (obj, exec) = ctx.svc.prepare(req.request).map_err(|e| e.under("/request"))?;
     let resolved = (d.validate)(Value::Object(obj)).map_err(|e| e.under("/request"))?;
     let mut est = json!({ "operation": d.id, "cost": d.cost, "stochastic": d.stochastic });
+    if matches!(d.id, "simulate.run" | "simulate.scene") && resolved["field"].is_object() {
+        let nested = Ctx {
+            svc: ctx.svc, exec: exec.clone(), operation: d.id,
+            warnings: Default::default(), seed_used: Default::default(), data_ids: Default::default(),
+        };
+        est["field"] = super::simulate::preflight(&nested, d.id, resolved.clone()).map_err(|e| e.under("/request"))?;
+    }
     let image_bytes = |w: u64, h: u64, planes: u64| w * h * 8 * planes;
     let band_count = || resolved.pointer("/telescope/filters").or_else(|| resolved.get("observations"))
         .and_then(Value::as_array).map_or(0, Vec::len) as u64;

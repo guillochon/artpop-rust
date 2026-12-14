@@ -33,6 +33,17 @@ pub struct Reference {
     pub detector: Option<String>,
     #[serde(default)]
     pub variant: Variant,
+    /// For variant=extended, odd output side before rotation, larger than the resampled stamp and at most 2047.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extended_size_pixels: Option<usize>,
+    /// Extra Gaussian sigma in final pixels, after resampling, extension and rotation.
+    #[serde(default, alias = "gaussian_blur_sigma_pixels", skip_serializing_if = "Option::is_none")]
+    pub blur_sigma_pixels: Option<f64>,
+    /// Broaden to this FWHM in arcsec instead of specifying blur_sigma_pixels.
+    /// Unweighted circular Gaussian core fit, fixed at the peak, no background,
+    /// using pixels above 15% of peak within a centered square up to 17x17.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_fwhm_arcsec: Option<f64>,
     /// Counterclockwise from +x towards +y in the image plane.
     #[serde(default)]
     pub rotation_deg: f64,
@@ -75,6 +86,9 @@ impl Reference {
         let scale = self.pixel_scale_arcsec.or(geom).unwrap_or_else(|| band.scale());
         require_positive(scale, "/pixel_scale_arcsec", "Pixel scale")?;
         let budget = ctx.exec.max_memory_bytes;
+        if self.extended_size_pixels.is_some() && self.variant != Variant::Extended {
+            return Err(Error::invalid("/extended_size_pixels", "An explicit wing size requires variant=extended."));
+        }
         if let Some(default) = band.seeing() {
             if self.variant != Variant::Native || self.rotation_deg != 0. {
                 return Err(Error::invalid(
@@ -93,6 +107,7 @@ impl Reference {
                 return Err(Error::new(ErrorCode::ResourceLimit, "Seeing kernel exceeds 2047 pixels or memory limit.")
                     .at("/pixel_scale_arcsec"));
             }
+            self.check_matching(side, scale, budget)?;
             return Ok((band, scale, Model::Ground { seeing, side }));
         }
         if self.seeing_fwhm_arcsec.is_some() {
@@ -120,17 +135,26 @@ impl Reference {
                 "The entire PSF would fit in one pixel. Use a finer scale.",
             ));
         }
+        let mut final_side = side;
         let extension = if self.variant == Variant::Extended {
-            let size = (2 * side + 1).max(255);
+            let size = self.extended_size_pixels.unwrap_or((2 * side + 1).max(255));
             let ext = Extension { size, halo_slope: 3., spike_slope: 2., spike_angles_deg: None };
-            ext.validate(side, side, budget.saturating_sub((8 * side * side) as u64)).map_err(|e| e.at("/variant"))?;
-            if self.rotation_deg != 0. {
-                resample::output_size(size, size, scale, scale, self.rotation_deg, budget)?;
-            }
+            ext.validate(side, side, budget.saturating_sub((8 * side * side) as u64)).map_err(|mut e| {
+                if self.extended_size_pixels.is_some() && e.path.as_deref() == Some("/size") {
+                    e.path = Some("/extended_size_pixels".into());
+                }
+                e.at("/variant")
+            })?;
+            final_side = if self.rotation_deg != 0. {
+                resample::output_size(size, size, scale, scale, self.rotation_deg, budget)?
+            } else {
+                size
+            };
             Some(ext)
         } else {
             None
         };
+        self.check_matching(final_side, scale, budget)?;
         Ok((band, scale, Model::Space { psf, asset, input_scale, extension }))
     }
 
@@ -143,6 +167,7 @@ impl Reference {
         let budget = ctx.exec.max_memory_bytes;
         let mut meta = json!({"kind":"reference","instrument":self.instrument,"filter":band.filter.filter,
             "variant":self.variant,"rotation_deg":self.rotation_deg,"pixel_scale_arcsec":scale});
+        let mut boundary = None;
         let k = match model {
             Model::Ground { seeing, side } => {
                 let mode = if seeing / scale < 1.5 { Discretization::Integrate } else { Discretization::Oversample };
@@ -177,6 +202,7 @@ impl Reference {
                     let (mut extended, info) = ext.apply(&native, budget).map_err(|e| e.at("/variant"))?;
                     drop(native);
                     meta["extension"] = json!(info);
+                    meta["extended_size_pixels"] = json!(ext.size);
                     ctx.warn("PSF_WINGS_MODELED","Reference wings are extrapolated. Fitted angles are before rotation. Check the taper at the final stretch.");
                     if self.rotation_deg == 0. {
                         let sum = extended.sum();
@@ -193,23 +219,22 @@ impl Reference {
                         // Keep this value with the kernel so reusing a stored PSF
                         // gives the same cutoff diagnostic as an inline reference.
                         let ratio = input_scale / scale;
-                        meta["boundary_peak"] = json!(rotated_boundary_peak(
-                            &kernel,
-                            w as f64 * ratio,
-                            h as f64 * ratio,
-                            self.rotation_deg
-                        ));
+                        boundary = Some((w as f64 * ratio, h as f64 * ratio));
                     }
                     kernel
                 }
             }
         };
+        let (k, fwhm) = self.match_kernel(ctx, k, scale, &mut meta)?;
+        if let Some((width, height)) = boundary {
+            meta["boundary_peak"] = json!(rotated_boundary_peak(&k, width, height, self.rotation_deg));
+        }
         meta["width"] = json!(k.width);
         meta["height"] = json!(k.height);
-        let fwhm = psf::measure_gaussian_fwhm_pix(&k);
         // A zero from the core fitter means insufficient samples. Do not
         // report it as a measured zero-width PSF or invent subpixel detail.
         meta["measured_fwhm_pixels"] = json!((fwhm > 0.).then_some(fwhm));
+        meta["measured_fwhm_arcsec"] = json!((fwhm > 0.).then_some(fwhm * scale));
         if fwhm == 0. {
             ctx.warn("PSF_UNDERSAMPLED", format!("{} has too few samples across the reference PSF core for a Gaussian FWHM fit. The measured width is unavailable.", band.filter.filter));
         }

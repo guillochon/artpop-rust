@@ -70,6 +70,14 @@ fn cached_epsf_retains_detector_response_and_checks_hash_on_every_read() {
     assert!(ext["result"]["extension"].is_object());
     assert!(ext["result"]["width"].as_u64().unwrap() > 255);
     assert!((ext["result"]["sum"].as_f64().unwrap() - 1.).abs() < 1e-11);
+    let mut larger = req.clone();
+    larger["variant"] = json!("extended");
+    larger["extended_size_pixels"] = json!(511);
+    larger["blur_sigma_pixels"] = json!(0.5);
+    let wings = e.ok("psf.build", larger);
+    assert_eq!(wings["result"]["width"], 511);
+    assert_eq!(wings["result"]["extended_size_pixels"], 511);
+    assert!((wings["result"]["sum"].as_f64().unwrap() - 1.).abs() < 1e-11);
     let fetched =
         e.ok("telescope.fetch", json!({"instrument":"HST_ACS_WFC","filters":["F606W"],"curves":false,"psfs":"both"}));
     assert_eq!(fetched["result"]["files"].as_array().unwrap().len(), 1);
@@ -121,12 +129,14 @@ fn preset_scene_calibrates_flux_infers_scale_and_honors_overrides() {
     req["telescope"].as_object_mut().unwrap().remove("filters");
     req["telescope"]["read_noise_electrons"] = json!(0.);
     req["telescope"]["seeing_fwhm_arcsec"] = json!(0.9);
+    req["telescope"]["blur_sigma_pixels"] = json!(0.4);
     req["observations"] = json!([{"bandpass":"LSST_g","exposure_s":75,"sky_sb_mag_arcsec2":23.2},
         {"bandpass":"LSST_i","psf":{"kind":"gaussian","fwhm":{"unit":"pixel","value":3.}}}]);
     let second = e.ok("simulate.scene", req.clone());
     let s = &second["result"]["stages"];
     assert_eq!(s["reference_psfs"].as_array().unwrap().len(), 1);
     assert_eq!(s["reference_psfs"][0]["psf"]["model"]["seeing_fwhm_arcsec"], 0.9);
+    assert_eq!(s["reference_psfs"][0]["psf"]["applied_blur_sigma_pixels"], 0.4);
     assert_eq!(s["telescope"]["bands"][0]["sky_sb_mag_arcsec2"], 23.2);
     assert_eq!(s["telescope"]["bands"][1]["preset_psf"], false);
     let obs = &s["observations"][0]["summary"];
@@ -135,6 +145,8 @@ fn preset_scene_calibrates_flux_infers_scale_and_honors_overrides() {
     req["source"]["rows"][0]["r_eff_arcsec"] = json!(0.6);
     let est = e.ok("system.estimate", json!({"operation":"simulate.scene","request":req}));
     assert_eq!(est["result"]["num_bands"], 2);
+    req["telescope"]["blur_sigma_pixels"] = json!({"i":0.3});
+    assert_eq!(e.err("simulate.scene", req)["path"], "/telescope/blur_sigma_pixels");
     assert!(!e.dir.join("data/references").exists());
 }
 
@@ -170,12 +182,15 @@ fn population_preset_inherits_scale_without_manual_observations() {
     let iso = e.fixture_isochrone();
     let req = json!({"population":{"isochrone":{"artifact_id":iso},"normalization":{"kind":"count","value":300},"distance":{"value":1,"unit":"Mpc"}},
         "source":{"geometry":{"width":101,"height":101},"spatial_model":{"kind":"uniform"}},
-        "telescope":{"instrument":"Rubin_LSST","filters":["LSST_g","LSST_i"],"exposure_s":30},
+        "telescope":{"instrument":"Rubin_LSST","filters":["LSST_g","LSST_i"],"exposure_s":30,"blur_sigma_pixels":{"g":0.55,"Rubin_LSST_i":0.4}},
         "outputs":{"retain":[]},"execution":{"seed":7}});
     e.ok("system.validate", json!({"operation":"simulate.run","request":req}));
     let run = e.ok("simulate.run", req);
     assert_eq!(run["result"]["stages"]["observations"].as_array().unwrap().len(), 2);
     assert_eq!(run["result"]["stages"]["telescope"]["pixel_scale_arcsec"], 0.2);
+    let refs = &run["result"]["stages"]["reference_psfs"];
+    assert_eq!(refs[0]["psf"]["applied_blur_sigma_pixels"], 0.55);
+    assert_eq!(refs[1]["psf"]["applied_blur_sigma_pixels"], 0.4);
 }
 
 /// Opt-in end-to-end check for updating the pinned libraries. Exercise the
@@ -232,7 +247,8 @@ fn mist_short_names_are_scoped_to_the_preset_camera() {
         },
         "source":{"geometry":{"width":65,"height":65},"spatial_model":{"kind":"uniform"},
             "inline_stars":[{"x":30,"y":30,"mags":{"F606W":20,"F814W":19}}]},
-        "telescope":{"instrument":"HST_ACS_WFC","filters":["F606W","F814W"],"exposure_s":90},
+        "telescope":{"instrument":"HST_ACS_WFC","filters":["F606W","F814W"],"exposure_s":90,
+            "blur_sigma_pixels":{"F606W":0.5572,"ACS_WFC_F814W":0.53}},
         "outputs":{"rgb":{"bands":["F606W","ACS_WFC_F814W"]}},"execution":{"seed":10}
     });
     let validate = |v: &Value| json!({"operation":"simulate.run","request":v});
@@ -291,4 +307,124 @@ fn rotated_reference_keeps_the_cutoff_diagnostic_when_reused() {
     );
     assert_eq!(coarse["result"]["measured_fwhm_pixels"], Value::Null);
     assert!(coarse["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "PSF_UNDERSAMPLED"));
+}
+
+#[test]
+fn acs_matching_reproduces_transform_in_one_scene_request() {
+    let e = Env::new("telescope-match-acs");
+    cache(
+        &e,
+        "psf-v1-r1/HST_ACS_WFC-WFC2-F606W-native.f64",
+        include_bytes!("../../../fixtures/HST_ACS_WFC-WFC2-F606W-native.f64.zst"),
+    );
+    let mut spec = json!({"kind":"reference","instrument":"HST_ACS_WFC","filter":"F606W"});
+    let native = e.ok("psf.build", spec.clone());
+    let transformed = e.ok(
+        "psf.transform",
+        json!({
+            "psf":id(&native,"psf_artifact_id"),"gaussian_blur_sigma_pixels":0.5572
+        }),
+    );
+    let digest = |id: &Value| {
+        let manifest = e.ok("artifact.inspect", json!({"artifact_id":id}));
+        manifest["result"]["manifest"]["members"][0]["sha256"].as_str().unwrap().to_owned()
+    };
+    let expected = digest(&transformed["result"]["psf_artifact_id"]);
+    assert_ne!(expected, digest(&native["result"]["psf_artifact_id"]));
+    spec["gaussian_blur_sigma_pixels"] = json!(0.5572);
+    let direct = e.ok("psf.build", spec.clone());
+    assert_eq!(digest(&direct["result"]["psf_artifact_id"]), expected);
+    spec.as_object_mut().unwrap().remove("gaussian_blur_sigma_pixels");
+    spec["target_fwhm_arcsec"] = direct["result"]["measured_fwhm_arcsec"].clone();
+    let fitted = e.ok("psf.build", spec);
+    let width = fitted["result"]["measured_fwhm_pixels"].as_f64().unwrap();
+    assert!((width - direct["result"]["measured_fwhm_pixels"].as_f64().unwrap()).abs() <= 0.001);
+    let req = json!({
+        "source":{"geometry":{"width":51,"height":51},"rows":[{"x":25,"y":25,"mags":{"F606W":19}}]},
+        "telescope":{"instrument":"ACS_WFC","filters":["F606W"],"blur_sigma_pixels":{"ACS_WFC_f606w":0.5572}},
+        "render":{"kind":"ideal"},"outputs":{"retain":["psf"]}
+    });
+    let scene = e.ok("simulate.scene", req);
+    let psf = &scene["result"]["stages"]["reference_psfs"][0]["psf"];
+    assert_eq!(digest(&psf["psf_artifact_id"]), expected);
+    assert_eq!(psf["applied_blur_sigma_pixels"], 0.5572);
+    assert_eq!(psf["pre_blur_fwhm_arcsec"], native["result"]["measured_fwhm_arcsec"]);
+    assert_eq!(psf["measured_fwhm_pixels"], transformed["result"]["measured_fwhm_pixels"]);
+    assert!((psf["sum"].as_f64().unwrap() - 1.).abs() < 1e-12);
+    assert!(psf["peak"].as_f64().unwrap() < native["result"]["peak"].as_f64().unwrap());
+}
+
+#[test]
+fn target_width_uses_scene_scale_and_leaves_unlisted_or_broader_bands_alone() {
+    let e = Env::new("telescope-match-target");
+    let mut req = ground();
+    req["source"]["geometry"]["pixel_scale_arcsec"] = json!(0.17);
+    req["telescope"]["target_fwhm_arcsec"] = json!({"g":1.02});
+    let scene = e.ok("simulate.scene", req);
+    let refs = &scene["result"]["stages"]["reference_psfs"];
+    let psf = &refs[0]["psf"];
+    assert_eq!(psf["target_fwhm_arcsec"], 1.02);
+    assert!(psf["applied_blur_sigma_pixels"].as_f64().unwrap() > 0.);
+    assert!((psf["measured_fwhm_pixels"].as_f64().unwrap() - 6.).abs() <= 0.001);
+    assert!((psf["measured_fwhm_arcsec"].as_f64().unwrap() - 1.02).abs() <= 0.00017);
+    assert!(refs[1]["psf"].get("applied_blur_sigma_pixels").is_none());
+    let tighter = e.ok(
+        "psf.build",
+        json!({
+            "kind":"reference","instrument":"HSC","filter":"i","target_fwhm_arcsec":0.2
+        }),
+    );
+    assert_eq!(tighter["result"]["applied_blur_sigma_pixels"], 0.);
+    assert_eq!(tighter["result"]["pre_blur_fwhm_arcsec"], tighter["result"]["measured_fwhm_arcsec"]);
+    assert!(tighter["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "TARGET_UNREACHABLE"));
+}
+
+#[test]
+fn matching_and_extended_size_preflight_enforce_limits_before_download() {
+    let e = Env::new("telescope-match-invalid");
+    let jwst = json!({
+        "source":{"geometry":{"width":51,"height":51},"rows":[{"x":25,"y":25,"mags":{"F150W":20,"F444W":19}}]},
+        "telescope":{"instrument":"JWST","filters":["F150W","F444W"],"variant":"extended",
+            "extended_size_pixels":1023,"rotation_deg":12,"blur_sigma_pixels":{"NIRCAM_F150W":0.4}},
+        "render":{"kind":"ideal"}
+    });
+    e.ok("system.validate", json!({"operation":"simulate.scene","request":jwst}));
+    let mut ir = jwst;
+    ir["source"]["rows"][0]["mags"] = json!({"F160W":19});
+    ir["telescope"] = json!({"instrument":"WFC3_IR","filters":["F160W"],"blur_sigma_pixels":{"WFC3_IR_F160W":0.5218}});
+    e.ok("system.validate", json!({"operation":"simulate.scene","request":ir}));
+    let base = json!({"kind":"reference","instrument":"ACS_WFC","filter":"F606W"});
+    for (fields, path) in [
+        (json!({"target_fwhm_arcsec":0.12,"blur_sigma_pixels":0.4}), "/target_fwhm_arcsec"),
+        (json!({"target_fwhm_arcsec":0.}), "/target_fwhm_arcsec"),
+        (json!({"target_fwhm_arcsec":1e200}), "/target_fwhm_arcsec"),
+        (json!({"blur_sigma_pixels":-0.1}), "/blur_sigma_pixels"),
+        (json!({"blur_sigma_pixels":1e200}), "/blur_sigma_pixels"),
+        (json!({"extended_size_pixels":511}), "/extended_size_pixels"),
+        (json!({"variant":"extended","extended_size_pixels":25}), "/extended_size_pixels"),
+        (json!({"variant":"extended","extended_size_pixels":256}), "/extended_size_pixels"),
+        (json!({"variant":"extended","extended_size_pixels":2049}), "/extended_size_pixels"),
+    ] {
+        let mut spec = base.clone();
+        spec.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        let err = e.err("system.validate", json!({"operation":"psf.build","request":spec}));
+        assert_eq!(err["path"], format!("/request{path}"), "{err}");
+    }
+    for (size, sigma, limit) in [(511, 0.5, 3_000_000), (2047, 20., 500_000_000)] {
+        let mut req = base.clone();
+        req["variant"] = json!("extended");
+        req["extended_size_pixels"] = json!(size);
+        req["blur_sigma_pixels"] = json!(sigma);
+        req["execution"] = json!({"max_memory_bytes":limit});
+        let err = e.err("psf.build", req);
+        assert_eq!(err["code"], "RESOURCE_LIMIT", "{err}");
+        assert_eq!(err["path"], "/blur_sigma_pixels");
+    }
+    for invalid in [json!({}), json!({"g":0.4,"LSST_g":0.5}), json!({"HSC_g":0.4}), json!({"r":0.4}), json!(-1.)] {
+        let mut req = ground();
+        req["telescope"]["blur_sigma_pixels"] = invalid;
+        let err = e.err("system.validate", json!({"operation":"simulate.scene","request":req}));
+        assert_eq!(err["path"], "/request/telescope/blur_sigma_pixels", "{err}");
+    }
+    assert!(!e.dir.join("data/references").exists());
 }

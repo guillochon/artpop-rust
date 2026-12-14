@@ -3,13 +3,14 @@
 //! and full curves are independent, on-demand downloads.
 mod fetch;
 mod library;
+mod matching;
 mod optics;
 mod preset;
 
 pub use fetch::{FetchRequest, fetch};
 use library::{Filter, Psf, filters, psfs};
 pub use optics::{Reference, Variant};
-pub use preset::Preset;
+pub use preset::{BandValue, Preset};
 
 use crate::{Ctx, OpOutput};
 use artpop_core::error::{Error, Result};
