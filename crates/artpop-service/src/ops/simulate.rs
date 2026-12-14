@@ -395,12 +395,7 @@ fn scene_plan(ctx: &Ctx, req: SceneRequest) -> Result<Plan> {
         SceneInput::Catalog(c) => Input::Catalog(c),
         SceneInput::Artifact(a) => {
             let source = ctx.store().load(&a.artifact_id, "/source/artifact_id", &["source"])?;
-            let points: u64 = source.meta("num_stars")?;
-            let smooth = source.manifest.metadata["smooth_components"].as_array().map_or(0, Vec::len);
-            if points.saturating_add(smooth as u64) > ctx.exec.max_stars {
-                return Err(Error::new(artpop_core::ErrorCode::ResourceLimit, "Stored source exceeds execution.max_stars.")
-                    .at("/source/artifact_id"));
-            }
+            RecipeSource::check_replay_limit(&source, ctx.exec.max_stars)?;
             Input::Stored(Box::new(source))
         }
     };

@@ -788,6 +788,26 @@ pub struct RecipeSource {
 }
 
 impl RecipeSource {
+    /// Count the work hidden by a compact source before reading any member
+    /// arrays. Magnitude cuts can discard draws, and clipping can discard
+    /// positions, so the number of stored stars alone is not a replay bound.
+    pub(crate) fn check_replay_limit(source: &Loaded, limit: u64) -> Result<()> {
+        let points: u64 = source.meta("num_stars")?;
+        let smooth = source.manifest.metadata["smooth_components"].as_array().map_or(0, Vec::len);
+        let mut required = points.saturating_add(smooth as u64);
+        if source.manifest.metadata.get("source_recipe").is_some() {
+            let recipe: SourceRecipe = source.meta("source_recipe")?;
+            let draws = recipe.pop_recipes.iter().fold(0u64, |n, r| n.saturating_add(r.recipe.total_draws()));
+            required = required.max(recipe.spatial.generated_count() as u64).max(draws);
+        }
+        if required > limit {
+            return Err(Error::new(ErrorCode::ResourceLimit, "Stored source replay exceeds execution.max_stars.")
+                .at("/source/artifact_id")
+                .with_details(json!({"required":required,"max_stars":limit})));
+        }
+        Ok(())
+    }
+
     pub fn try_load(l: &Loaded) -> Result<Option<RecipeSource>> {
         let Some(val) = l.manifest.metadata.get("source_recipe") else {
             return Ok(None);
