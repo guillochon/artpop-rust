@@ -454,6 +454,7 @@ pub fn estimate(ctx: &Ctx, mut req: EstimateRequest) -> Result<OpOutput> {
         let summary = super::simulate::preflight(&nested, d.id, resolved.clone(), super::simulate::Action::Estimate)
             .map_err(|e| e.under("/request"))?;
         ctx.warnings.borrow_mut().extend(nested.warnings.into_inner());
+        ctx.data_ids.borrow_mut().extend(nested.data_ids.into_inner());
         if let Value::Object(fields) = summary {
             est.as_object_mut().unwrap().extend(fields);
         }

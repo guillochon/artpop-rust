@@ -678,12 +678,16 @@ fn scene_balance(bands: &[Image], noise: &[f64], valid: &[bool], minimum: f64) -
                     if !ok { continue; }
                     count += 1;
                     for (t, b) in totals.iter_mut().zip(bands) {
-                        *t += b.data[i] - minimum;
+                        *t += b.data[i];
                     }
                 }
             }
+            // The display subtracts a common floor *after* applying gains.
+            // Use the floor to select bright tiles, but balance their raw
+            // fluxes so equalized colors stay equal after subtraction.
+            let floor = minimum.max(0.0) * count as f64;
             let min_snr = 6.0 * (count as f64).sqrt();
-            if count < side * side / 2 || !totals.iter().zip(noise).all(|(&v, &s)| v.is_finite() && v > min_snr * s) {
+            if count < side * side / 2 || !totals.iter().zip(noise).all(|(&v, &s)| v.is_finite() && v > floor + min_snr * s) {
                 continue;
             }
             let sum = totals.iter().sum::<f64>();
@@ -2541,6 +2545,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scene_gains_preserve_neutral_pixels_above_a_nonzero_display_floor() {
+        let render = |values: [f64; 3]| {
+            let planes = values.map(|v| Image::new(32, 32, vec![v; 1024]).unwrap());
+            let bands = planes.each_ref().map(|image| BandInput {
+                image, scale: 1., wavelength_um: None, hue_deg: None, known_sky_sigma: None, label: None,
+            });
+            let options = RgbAdvancedOptions { white_balance: Some(WhiteBalance::Scene), ..Default::default() };
+            render_multiband_rgb(&bands, true, 8., 5., 10., Origin::Lower, 32, &options).unwrap()
+        };
+        let (png, diag) = render([11., 12., 13.]);
+        assert!(diag.white_balance_applied);
+        for (gain, input) in diag.effective_scales.iter().zip([11., 12., 13.]) {
+            assert!((gain * input - 12.).abs() < 1e-12);
+        }
+        assert_eq!(png, render([12.; 3]).0);
+    }
+
+    #[test]
     fn scene_balance_uses_common_apertures_and_rejects_a_bright_outlier() {
         let mut bands = [Image::zeros(64, 32), Image::zeros(64, 32), Image::zeros(64, 32)];
         let mut valid = vec![true; 64 * 32];
@@ -2549,7 +2571,8 @@ mod tests {
         }
         bands[0].data[20] = 1e6;
         let ratios = scene_balance(&bands, &[1.; 3], &valid, 10.).unwrap();
-        assert_eq!(ratios, [1. / 6., 2. / 6., 3. / 6.]);
+        assert_eq!(ratios, [11. / 36., 12. / 36., 13. / 36.]);
+        assert!(scene_balance(&bands, &[0.; 3], &valid, 11.).is_none());
         // A dropout, masked field or pure sky cannot provide a neutral point.
         assert!(scene_balance(&bands, &[1., 1., 100.], &valid, 10.).is_none());
         valid[64 * 7..].fill(false);

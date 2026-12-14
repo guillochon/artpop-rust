@@ -280,7 +280,11 @@ fn mist_v2_5_roman_alpha_enhanced_and_2d_interpolation() {
     sim["field"]["csv"]["magnitude_columns"] = json!({"Roman_F062":"mag"});
     sim["observations"][0]["bandpass"] = json!("Roman_F062");
     e.ok("system.validate",json!({"operation":"simulate.run","request":sim}));
-    e.ok("simulate.run",sim);
+    let estimate = e.ok("system.estimate", json!({"operation":"simulate.run","request":sim}));
+    let rendered = e.ok("simulate.run",sim);
+    let ids = &estimate["provenance"]["data_manifest_ids"];
+    assert_eq!(ids.as_array().unwrap().len(), 1);
+    assert_eq!(ids, &rendered["provenance"]["data_manifest_ids"]);
 
     // 8. `data.list` canonicalizes aliases (`WFIRST` -> matches `mist-v2.5-Roman` & filters `available_remote`).
     let listed = e.ok("data.list", json!({ "photometric_system": "WFIRST" }));
