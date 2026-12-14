@@ -769,9 +769,9 @@ fn clip_bbox(x0: f64, y0: f64, half_x: f64, half_y: f64, width: usize, height: u
         return None;
     }
     let xa = if half_x.is_finite() { ((x0 - half_x).floor() as isize).clamp(0, width as isize) as usize } else { 0 };
-    let xb = if half_x.is_finite() { ((x0 + half_x).ceil() as isize + 1).clamp(0, width as isize) as usize } else { width };
+    let xb = if half_x.is_finite() { ((x0 + half_x).ceil() as isize).saturating_add(1).clamp(0, width as isize) as usize } else { width };
     let ya = if half_y.is_finite() { ((y0 - half_y).floor() as isize).clamp(0, height as isize) as usize } else { 0 };
-    let yb = if half_y.is_finite() { ((y0 + half_y).ceil() as isize + 1).clamp(0, height as isize) as usize } else { height };
+    let yb = if half_y.is_finite() { ((y0 + half_y).ceil() as isize).saturating_add(1).clamp(0, height as isize) as usize } else { height };
     if xa < xb && ya < yb { Some((xa, xb, ya, yb)) } else { None }
 }
 
@@ -945,6 +945,67 @@ impl PreparedModel<'_> {
                 out.fill(0.0);
                 let _ = self.add_row_range(y, 0, out);
             }
+        }
+    }
+
+    /// Pixel-integrate sharp Sérsic cores when rendering smooth light.
+    /// The point-evaluated model and discrete sampling grids stay unchanged.
+    /// Away from the core retain the vectorizable row path.
+    pub fn add_smooth_row_range(&self, y: f64, x_start: usize, out: &mut [f64]) -> f64 {
+        let PreparedKind::Sersic { x0, y0, c_r, s_r, neg_s_b, c_b, amplitude, neg_bn, pow, .. } = self.kind else {
+            return self.add_row_range(y, x_start, out);
+        };
+        let minor = 1.0 / neg_s_b.hypot(c_b);
+        let q = minor * c_r.hypot(s_r);
+        let radius = (8.0 / q.sqrt()).min(48.0);
+        if (y - y0).abs() > radius {
+            return self.add_row_range(y, x_start, out);
+        }
+        let left = ((x0 - radius).ceil() as usize).saturating_sub(x_start).min(out.len());
+        let right = ((x0 + radius + 1.0).floor() as usize).saturating_sub(x_start).min(out.len());
+        let mut total = self.add_row_range(y, x_start, &mut out[..left])
+            + self.add_row_range(y, x_start + right, &mut out[right..]);
+        // Distances in the circularized profile, scaled to minor-axis
+        // pixels. Bound the refinement work for nearly singular ellipses.
+        let metric = [c_r * minor, s_r * minor, neg_s_b * minor, c_b * minor];
+        // Work in offsets throughout. Adding subpixel displacements to a
+        // large absolute coordinate can erase very compact profiles.
+        let eval = |dx: f64, dy: f64| {
+            let u = dx.mul_add(c_r, dy * s_r);
+            let v = dx.mul_add(neg_s_b, dy * c_b);
+            amplitude * fastmath::exp_f64(neg_bn * (sersic_z_pow(u.mul_add(u, v * v), pow) - 1.0))
+        };
+        let min_side = (minor * 1e-4).clamp(1e-20, 1e-6);
+        for (j, dst) in out[left..right].iter_mut().enumerate() {
+            let x = (x_start + left + j) as f64;
+            let value = Self::integrate_core(x - x0, y - y0, 1.0, min_side, metric, &eval);
+            *dst += value;
+            total += value;
+        }
+        total
+    }
+
+    // Tensor-product two-point Gauss quadrature, recursively refining only
+    // cells near the cusp. A fixed supersampling factor misses tiny profiles
+    // between nodes and can overcount by orders of magnitude at integer centers.
+    fn integrate_core(
+        dx: f64, dy: f64, side: f64, min_side: f64, metric: [f64; 4], eval: &impl Fn(f64, f64) -> f64,
+    ) -> f64 {
+        let [a, b, c, d] = metric;
+        let u = a * dx + b * dy;
+        let v = c * dx + d * dy;
+        if side > min_side && u * u + v * v < 2.25 * side * side && dx.abs().max(dy.abs()) < 64.0 * side {
+            let h = side * 0.25;
+            let mut integral = 0.0;
+            for i in [-h, h] {
+                for j in [-h, h] {
+                    integral += Self::integrate_core(dx + i, dy + j, side * 0.5, min_side, metric, eval);
+                }
+            }
+            integral
+        } else {
+            let h = side * (0.5 / 3.0_f64.sqrt());
+            0.25 * side * side * (eval(dx-h, dy-h) + eval(dx+h, dy-h) + eval(dx-h, dy+h) + eval(dx+h, dy+h))
         }
     }
 

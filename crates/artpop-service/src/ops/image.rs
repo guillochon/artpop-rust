@@ -299,7 +299,7 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
     };
 
     enum ItemKind {
-        Analytic { model: artpop_core::spatial::Model },
+        Analytic { model: artpop_core::spatial::Model, integrate: bool },
         Grid { grid_idx: usize, scale: f64, dx_int: isize, dy_int: isize },
     }
     struct ActiveItem {
@@ -404,7 +404,8 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
             "captured_in_frame": 0.0
         }));
         if let Some((x0, x1, y0, y1)) = bbox {
-            items.push(ActiveItem { diag_idx, x0, x1, y0, y1, kind: ItemKind::Analytic { model } });
+            let integrate = c.integrate_pixels || geometry.coordinates == Coordinates::PixelCentersV1;
+            items.push(ActiveItem { diag_idx, x0, x1, y0, y1, kind: ItemKind::Analytic { model, integrate } });
         }
     }
 
@@ -416,13 +417,13 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
     let prepared_models: Vec<Option<artpop_core::spatial::PreparedModel<'_>>> = items
         .iter()
         .map(|it| match &it.kind {
-            ItemKind::Analytic { model } => model.prepare().map(Some),
+            ItemKind::Analytic { model, .. } => model.prepare().map(Some),
             ItemKind::Grid { .. } => Ok(None),
         })
         .collect::<Result<_>>()?;
 
     const STRIP_ROWS: usize = 64;
-    let strip_sums: Vec<Vec<f64>> = image
+    let strip_sums: Vec<Vec<(usize, f64)>> = image
         .data
         .par_chunks_mut(width * STRIP_ROWS)
         .enumerate()
@@ -430,29 +431,32 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
             let sy0 = strip_idx * STRIP_ROWS;
             let n_rows = strip_data.len() / width;
             let sy1 = sy0 + n_rows;
-            let mut local_captured = vec![0.0f64; items.len()];
-            // Collect only components overlapping this horizontal strip `[sy0, sy1)`.
-            let active: Vec<usize> = items
+            // Sparse partial sums avoid multiplying the full catalog size
+            // by the number of strips for fields of compact sources.
+            let mut active: Vec<(usize, f64)> = items
                 .iter()
                 .enumerate()
                 .filter(|(_, it)| it.y0 < sy1 && it.y1 > sy0)
-                .map(|(idx, _)| idx)
+                .map(|(idx, _)| (idx, 0.0))
                 .collect();
-            if active.is_empty() {
-                return local_captured;
-            }
             for (r_off, row) in strip_data.chunks_exact_mut(width).enumerate() {
                 let y = sy0 + r_off;
                 let yf = y as f64;
-                for &idx in &active {
+                for (idx, captured) in &mut active {
+                    let idx = *idx;
                     let it = &items[idx];
                     if y < it.y0 || y >= it.y1 {
                         continue;
                     }
                     match it.kind {
-                        ItemKind::Analytic { .. } => {
+                        ItemKind::Analytic { integrate, .. } => {
                             let pm = prepared_models[idx].as_ref().unwrap();
-                            local_captured[idx] += pm.add_row_range(yf, it.x0, &mut row[it.x0..it.x1]);
+                            let dst = &mut row[it.x0..it.x1];
+                            *captured += if integrate {
+                                pm.add_smooth_row_range(yf, it.x0, dst)
+                            } else {
+                                pm.add_row_range(yf, it.x0, dst)
+                            };
                         }
                         ItemKind::Grid { grid_idx, scale, dx_int, dy_int } => {
                             let wg = &loaded_grids[grid_idx];
@@ -469,19 +473,19 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
                                     s += v;
                                 }
                             }
-                            local_captured[idx] += s;
+                            *captured += s;
                         }
                     }
                 }
             }
-            local_captured
+            active
         })
         .collect();
 
     let mut totals = vec![0.0f64; items.len()];
     for strip in strip_sums {
-        for (t, v) in totals.iter_mut().zip(strip) {
-            *t += v;
+        for (idx, value) in strip {
+            totals[idx] += value;
         }
     }
     for (idx, it) in items.iter().enumerate() {
@@ -864,6 +868,10 @@ pub struct RgbRequest {
     /// (default `true` for `cluster`, `galaxy`, and `wide_mosaic` presets when `stretch` is omitted).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_stretch: Option<bool>,
+    /// Fit asinh Q and stretch together to preserve bright and faint structure.
+    /// Explicit q, stretch or auto_stretch=false take precedence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_dynamic_range: Option<bool>,
     /// Black-point offset in units of measured luminance sky sigma (`black = black_sigma * sigma_L`).
     /// Positive values (e.g. `0.5`) clip faint sky to pure black for high cluster contrast; negative values
     /// (e.g. `-1.8`, default in `galaxy` preset) lift luminance before clamping to preserve natural two-sided sky grain.
@@ -941,6 +949,7 @@ pub struct RgbOverrideFields<'a> {
     pub hue_range: Option<[f64; 2]>,
     pub auto_sky: Option<bool>,
     pub auto_stretch: Option<bool>,
+    pub auto_dynamic_range: Option<bool>,
     pub black_sigma: Option<f64>,
     pub psf_match_chroma: Option<bool>,
     pub white_balance: Option<&'a artpop_io::preview::WhiteBalance>,
@@ -1003,10 +1012,12 @@ pub fn resolve_rgb_options(preset: Option<RgbPreset>, ov: &RgbOverrideFields<'_>
         None => base_adv.black_sigma,
     };
 
+    let adaptive = ov.auto_dynamic_range.unwrap_or(false) && ov.q.is_none() && ov.stretch.is_none();
     let adv = artpop_io::preview::RgbAdvancedOptions {
         hue_range: ov.hue_range.or(base_adv.hue_range),
         auto_sky: ov.auto_sky.unwrap_or(base_adv.auto_sky),
-        auto_stretch: ov.auto_stretch.unwrap_or(if ov.stretch.is_some() { false } else { base_adv.auto_stretch }),
+        auto_stretch: ov.auto_stretch.unwrap_or(ov.stretch.is_none() && (base_adv.auto_stretch || adaptive)),
+        auto_dynamic_range: adaptive && ov.auto_stretch != Some(false),
         black_sigma: resolved_black_sigma,
         psf_match_chroma: ov.psf_match_chroma.unwrap_or(base_adv.psf_match_chroma),
         white_balance: resolved_wb,
@@ -1037,6 +1048,7 @@ pub fn resolve_rgb_preset(preset: Option<RgbPreset>) -> (f64, f64, artpop_io::pr
                 hue_range: Some([218.0, 16.0]),
                 auto_sky: true,
                 auto_stretch: true,
+                auto_dynamic_range: false,
                 black_sigma: Some(0.5),
                 psf_match_chroma: true,
                 white_balance: Some(WhiteBalance::Stars { percentile_low: 25.0, percentile_high: 90.0 }),
@@ -1061,6 +1073,7 @@ pub fn resolve_rgb_preset(preset: Option<RgbPreset>) -> (f64, f64, artpop_io::pr
                 hue_range: Some([218.0, 16.0]),
                 auto_sky: true,
                 auto_stretch: true,
+                auto_dynamic_range: false,
                 black_sigma: Some(-1.8),
                 psf_match_chroma: false,
                 white_balance: None,
@@ -1085,6 +1098,7 @@ pub fn resolve_rgb_preset(preset: Option<RgbPreset>) -> (f64, f64, artpop_io::pr
                 hue_range: Some([218.0, 16.0]),
                 auto_sky: true,
                 auto_stretch: true,
+                auto_dynamic_range: false,
                 black_sigma: Some(0.5),
                 psf_match_chroma: true,
                 white_balance: Some(WhiteBalance::Stars { percentile_low: 70.0, percentile_high: 96.0 }),
@@ -1395,7 +1409,6 @@ struct RenderedRgb {
     png: Vec<u8>,
     diag: artpop_io::preview::RgbDiagnostics,
     adv: artpop_io::preview::RgbAdvancedOptions,
-    q: f64,
     inputs: Vec<String>,
     channels_meta: Value,
     warnings: Vec<(&'static str, String)>,
@@ -1411,6 +1424,7 @@ fn render_rgb_request(ctx: &Ctx, req: &RgbRequest, max_size: usize) -> Result<Re
             hue_range: req.hue_range,
             auto_sky: req.auto_sky,
             auto_stretch: req.auto_stretch,
+            auto_dynamic_range: req.auto_dynamic_range,
             black_sigma: req.black_sigma,
             psf_match_chroma: req.psf_match_chroma,
             white_balance: req.white_balance.as_ref(),
@@ -1517,7 +1531,7 @@ fn render_rgb_request(ctx: &Ctx, req: &RgbRequest, max_size: usize) -> Result<Re
         .collect();
     let (png, diag) = artpop_io::preview::render_multiband_rgb(&band_inputs, identity_3band, q, stretch, req.minimum, req.origin, max_size, &adv)?;
     let warnings = collect_rgb_warnings(&calibrations, &scales, &adv, &diag);
-    Ok(RenderedRgb { png, diag, adv, q, inputs, channels_meta, warnings })
+    Ok(RenderedRgb { png, diag, adv, inputs, channels_meta, warnings })
 }
 
 pub fn rgb(ctx: &Ctx, req: RgbRequest) -> Result<OpOutput> {
@@ -1543,7 +1557,7 @@ pub fn rgb(ctx: &Ctx, req: RgbRequest) -> Result<OpOutput> {
         "channels": rendered.channels_meta,
         "preset": req.preset,
         "scales": req.scales,
-        "q": rendered.q,
+        "q": rendered.diag.resolved_q,
         "stretch": rendered.diag.resolved_stretch,
         "minimum": req.minimum,
         "advanced": rendered.adv,

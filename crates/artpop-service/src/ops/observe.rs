@@ -44,7 +44,7 @@ fn yes() -> bool {
 pub struct IdealRequest {
     pub source: ArtifactInput,
     pub bandpass: String,
-    /// Existing PSF artifact (`"sha256:..."` or `{"artifact_id": "..."}`) OR inline analytic PSF (`{"kind": "moffat"|"gaussian", ...}`).
+    /// Existing PSF artifact (`"sha256:..."` or `{"artifact_id": "..."}`) OR inline analytic PSF (`{"kind": "moffat"|"gaussian"|"diffraction", ...}`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub psf: Option<PsfSpec>,
     #[serde(default = "zpt27")]
@@ -63,7 +63,39 @@ pub struct IdealRequest {
     pub include_smooth: bool,
 }
 
+/// Estimate the brightest individual PSF cutoff *before* adding diffuse
+/// light. Multiple points in one detector pixel act as a single source.
+pub(super) fn point_edge_signal(points: &Image, psf: &Image) -> f64 {
+    if psf.width < 3 || psf.height < 3 {
+        return 0.0;
+    }
+    let mut edge: f64 = 0.0;
+    for (y, row) in psf.data.chunks_exact(psf.width).enumerate() {
+        if y == 0 || y + 1 == psf.height {
+            edge = row.iter().fold(edge, |m, v| m.max(v.abs()));
+        } else {
+            edge = edge.max(row[0].abs()).max(row[psf.width - 1].abs());
+        }
+    }
+    if edge == 0.0 {
+        return 0.0;
+    }
+    let peak = points.data.iter().copied().fold(0.0, f64::max);
+    peak * edge / psf.sum().abs()
+}
+
+pub(super) fn warn_psf_edge(ctx: &Ctx, band: &str, signal: f64, sky: f64, read_noise: f64) {
+    let noise = (sky + read_noise * read_noise).sqrt();
+    if noise > 0.0 && signal >= noise {
+        ctx.warn("PSF_EDGE_VISIBLE", format!(
+            "{band}: the brightest point-source pixel contributes up to {:.1} times the background RMS at the PSF boundary. Inspect bright stars for abrupt edges and use a wider kernel with measured or modeled wings.",
+            signal / noise
+        ));
+    }
+}
+
 struct Rendered {
+    point_edge_signal: f64,
     image: Image,
     stats: Value,
     smooth: Vec<Value>,
@@ -97,6 +129,9 @@ fn render(
     let mut stats = serde_json::to_value(&st).unwrap();
     stats["marked_outside_excluded"] = json!(marked_outside);
     timings.lap("deposit");
+    let edge = if st.deposited > 0 && ctx.operation == "observe.artificial" {
+        psf.map_or(0.0, |(_, k, _)| point_edge_signal(&img, k))
+    } else { 0.0 };
     let mut smooth = Vec::new();
     if let Some(units) = smooth_units {
         if selection.is_all() {
@@ -115,7 +150,7 @@ fn render(
         inputs.push(pid.to_string());
     }
     timings.lap("convolve");
-    Ok(Rendered { image: img, stats, smooth, convolution, inputs, timings })
+    Ok(Rendered { point_edge_signal: edge, image: img, stats, smooth, convolution, inputs, timings })
 }
 
 /// Streaming render directly from a [`RecipeSource`] (zero full star arrays in RAM),
@@ -142,6 +177,9 @@ fn render_recipe(
     let mut stats = serde_json::to_value(&st).unwrap();
     stats["marked_outside_excluded"] = json!(marked_outside);
     timings.lap("deposit");
+    let edge = if st.deposited > 0 && ctx.operation == "observe.artificial" {
+        psf.map_or(0.0, |(_, k, _)| point_edge_signal(&img, k))
+    } else { 0.0 };
     let mut smooth = Vec::new();
     if let Some(units) = smooth_units {
         smooth = render_smooth_components(ctx.store(), &rs.smooth, &rs.geometry, band, None, units, &mut img)?;
@@ -175,7 +213,7 @@ fn render_recipe(
         inputs.push(p.artifact_id.clone());
     }
     timings.lap("convolve");
-    Ok(Rendered { image: img, stats, smooth, convolution, inputs, timings })
+    Ok(Rendered { point_edge_signal: edge, image: img, stats, smooth, convolution, inputs, timings })
 }
 
 /// In-memory output returned to `simulate.run` so FITS/PNG exports can run
@@ -341,7 +379,7 @@ pub struct ArtificialRequest {
     /// Constant sky surface brightness (mag/arcsec^2); omit for no sky.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sky_sb_mag_arcsec2: Option<f64>,
-    /// Existing PSF artifact (`"sha256:..."` or `{"artifact_id": "..."}`) OR inline analytic PSF (`{"kind": "moffat"|"gaussian", ...}`).
+    /// Existing PSF artifact (`"sha256:..."` or `{"artifact_id": "..."}`) OR inline analytic PSF (`{"kind": "moffat"|"gaussian"|"diffraction", ...}`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub psf: Option<PsfSpec>,
     #[serde(default = "zpt27")]
@@ -442,6 +480,7 @@ fn finish_artificial(
         Some(sb) => inst.sb_to_counts_per_pixel(sb, bandpass, exposure_s, geometry.pixel_scale("/source/geometry")?)?,
         None => 0.0,
     };
+    warn_psf_edge(ctx, bandpass, r.point_edge_signal, sky, inst.read_noise);
     let raw = imager::realize_counts(&expected, sky, inst.read_noise, seed, bandpass)?;
     timings.lap("noise");
     let cal = inst.calibration_factor(bandpass, exposure_s, output_zpt)?;

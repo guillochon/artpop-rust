@@ -445,7 +445,7 @@ fn every_operation_has_a_strict_object_schema() {
         let defs = s["$defs"].as_object().expect("$defs object");
         check_refs(&s, defs, d.id);
     }
-    assert_eq!(artpop_service::registry::all().len(), 69);
+    assert_eq!(artpop_service::registry::all().len(), 71);
     // `filters.import` example must be non-empty and valid under `system.validate` even without nested schema_version.
     let e = Env::new("schema-validate");
     let mut ex = artpop_service::ops::system::example("filters.import");
@@ -2523,6 +2523,8 @@ fn rgb_calibration_warnings_across_observations_convolved_fits_and_wb() {
         psf_match_applied: false,
         psf_sigmas_px: None,
         tamed_halo_count: 0,
+        resolved_q: 8.0,
+        auto_dynamic_range_applied: false,
         resolved_stretch: 5.0,
         auto_stretch_applied: false,
         luma_percentiles: [0.0; 4],

@@ -52,7 +52,7 @@ pub fn capabilities(ctx: &Ctx, req: CapabilitiesRequest) -> Result<OpOutput> {
             "mass_stopping": ["whole_batch", "nearest_target"],
             "grid_samplers": ["cdf", "alias"],
             "coordinate_conventions": ["pixel-centers-v1", "artpop-0.1.2"],
-            "psf_profiles": ["gaussian", "moffat"],
+            "psf_profiles": ["gaussian", "moffat", "diffraction"],
             "psf_discretization": ["center", "linear_interp", "oversample", "integrate"],
             "convolution": { "boundaries": ["wrap", "fill"], "methods": ["auto", "direct", "fft"] },
             "interpolation": ["linear", "nearest", "nearest-up", "previous", "next", "zero", "slinear", "quadratic", "cubic", "integer spline order"],
@@ -155,6 +155,12 @@ pub fn example(id: &str) -> Value {
             "geometry": { "width": 701, "height": 701, "pixel_scale_arcsec": 0.2 },
             "execution": seed
         }),
+        "source.catalog" => {
+            let mut catalog = example("simulate.scene")["source"].take();
+            catalog["schema_version"] = json!("1");
+            catalog
+        }
+        "simulate.scene" => include_str!("../../../../examples/simulate-scene.json").parse().unwrap(),
         "source.compose" => json!({
             "schema_version": "1",
             "sources": [{ "artifact_id": "sha256:..." }, { "artifact_id": "sha256:..." }]
@@ -284,9 +290,39 @@ pub fn validate(ctx: &Ctx, mut req: ValidateRequest) -> Result<OpOutput> {
         .map(String::from);
     let (obj, exec) = ctx.svc.prepare(req.request).map_err(|e| e.under("/request"))?;
     let resolved = (d.validate)(Value::Object(obj)).map_err(|e| e.under("/request"))?;
+    // Use the nested request's limits. This only reads input metadata and
+    // tables, never samples a population, renders an image or writes artifacts.
+    let nested = Ctx {
+        svc: ctx.svc, exec: exec.clone(), operation: d.id,
+        warnings: Default::default(), seed_used: Default::default(), data_ids: Default::default(),
+    };
+    match d.id {
+        "psf.build" => super::psf::preflight(&nested, &crate::parse_request(resolved.clone(), "/request")?, None)
+            .map_err(|e| e.under("/request"))?,
+        "psf.transform" => {
+            super::psf::transform_input(&nested, &crate::parse_request(resolved.clone(), "/request")?)
+                .map_err(|e| e.under("/request"))?;
+        }
+        "source.catalog" => {
+            let catalog: super::catalog::CatalogRequest = crate::parse_request(resolved.clone(), "/request")?;
+            catalog.prepare(&nested, exec.max_stars).map_err(|e| e.under("/request"))?;
+        }
+        "source.build" => super::source::preflight(&nested, crate::parse_request(resolved.clone(), "/request")?, exec.max_grid_pixels)
+            .map_err(|e| e.under("/request"))?,
+        "simulate.run" | "simulate.scene" => super::simulate::preflight(&nested, d.id, resolved.clone()).map_err(|e| e.under("/request"))?,
+        _ => {}
+    }
     let mut warnings = Vec::new();
-    if d.stochastic && exec.seed.is_none() {
-        warnings.push("This stochastic operation will fail without execution.seed.");
+    let needs_seed = match d.id {
+        "simulate.scene" => resolved.pointer("/render/kind").and_then(Value::as_str) == Some("artificial"),
+        "simulate.run" => resolved["population"]["resolved"] != false || resolved["render"]["kind"] == "artificial",
+        "population.build" => resolved["resolved"] != false,
+        "source.build" => resolved.get("uniform_surface_brightness").is_some() ||
+            resolved.get("population").is_some_and(|p| p["resolved"] != false),
+        _ => d.stochastic,
+    };
+    if needs_seed && exec.seed.is_none() {
+        warnings.push("This operation may need execution.seed. Supply a seed for sampling or detector noise.");
     }
     match raw_inst_omitted_eff_kind.as_deref() {
         Some("physical") | Some("bandpasses") => {
@@ -411,11 +447,31 @@ pub fn estimate(ctx: &Ctx, mut req: EstimateRequest) -> Result<OpOutput> {
                 }
             }
         }
+        "source.catalog" | "simulate.scene" => {
+            let source = if d.id == "source.catalog" { &resolved } else { &resolved["source"] };
+            let (geometry, rows) = if let Some(id) = source["artifact_id"].as_str() {
+                let l = ctx.store().load(id, "/request/source/artifact_id", &["source"])?;
+                (l.meta::<crate::types::Geometry>("geometry")?, None)
+            } else {
+                let catalog: super::catalog::CatalogRequest = crate::parse_request(source.clone(), "/request")?;
+                let s = catalog.prepare(ctx, exec.max_stars).map_err(|e| e.under("/request"))?;
+                (s.geometry, Some(s.components.len()))
+            };
+            let pixels = geometry.width as u64 * geometry.height as u64;
+            est["image_pixels"] = json!(pixels);
+            est["catalog_rows_retained"] = json!(rows);
+            if d.id == "simulate.scene" {
+                let nb = resolved["observations"].as_array().map_or(0, Vec::len) as u64;
+                let planes = if resolved["render"]["kind"] == "artificial" { 2 } else { 1 };
+                est["num_bands"] = json!(nb);
+                est["working_image_bytes"] = json!(pixels * 8 * nb * planes);
+            }
+        }
         "spatial.grid-build" | "spatial.sample" | "source.build" => {
             let w = resolved.get("width").or_else(|| resolved.pointer("/geometry/width")).and_then(Value::as_u64).unwrap_or(0);
             let h = resolved.get("height").or_else(|| resolved.pointer("/geometry/height")).and_then(Value::as_u64).unwrap_or(0);
             est["image_pixels"] = json!(w * h);
-            est["grid_note"] = json!("Sérsic grids have side 2*ceil(r_eff_pixels*num_effective_radii)+1; each cell costs 8 bytes (16 with the alias sampler).");
+            est["grid_note"] = json!("Only discrete Sérsic sampling uses a grid of side 2*ceil(r_eff_pixels*num_effective_radii)+1; each cell costs 8 bytes (16 with the alias sampler).");
             if d.id == "source.build"
                 && let Some(pop_val) = resolved.get("population").filter(|v| v.is_object() && v.get("artifact_id").is_none())
             {

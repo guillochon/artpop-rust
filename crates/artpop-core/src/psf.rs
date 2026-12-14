@@ -1,8 +1,11 @@
-//! Gaussian and Moffat PSF kernels with Astropy's four discretization modes.
+//! Analytic and diffraction PSF kernels.
 //!
 //! Kernels are evaluated on `x in [-(nx-1)/2, (nx-1)/2]` (odd sizes), then
 //! normalized to unit sum. `integrate` uses an exact erf product for Gaussians
 //! and nested adaptive Gauss–Kronrod quadrature for Moffat profiles.
+
+pub mod diffraction;
+pub mod wings;
 
 use crate::error::{Error, Result};
 use crate::image::Image;

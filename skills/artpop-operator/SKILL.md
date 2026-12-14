@@ -5,7 +5,7 @@ description: Operate artpop-rust to simulate astronomical images and stellar pop
 
 # Operating `artpop-rust` (CLI & MCP)
 
-`artpop-rust` exposes 69 typed scientific operations over one registry served identically by CLI (`artpop-rust <domain> <action>`) and MCP (`artpop_<domain>_<action>`).
+`artpop-rust` exposes 71 typed scientific operations over one registry served identically by CLI (`artpop-rust <domain> <action>`) and MCP (`artpop_<domain>_<action>`).
 
 ## 1. Setup & Discovery
 
@@ -13,12 +13,12 @@ description: Operate artpop-rust to simulate astronomical images and stellar pop
   ```bash
   artpop-rust mcp config                  # JSON (default), or --style toml | command
   ```
-  Defaults: `stdio` transport, `--profile core` (23 high-level tools; all 69 remain callable by name, pass `--profile full` to list all 69), `~/.artpop-rust/artifacts`, `~/.artpop-rust/data`, and auto-allowed safe cwd (when not `/` or `$HOME`).
+  Defaults: `stdio` transport, `--profile core` (25 high-level tools; all 71 remain callable by name, pass `--profile full` to list all 71), `~/.artpop-rust/artifacts`, `~/.artpop-rust/data`, and auto-allowed safe cwd (when not `/` or `$HOME`).
 - **Same-session CLI execution:** When skills are installed mid-session (e.g. via `artpop-rust init ./artpop-rust-simulation`), drive `artpop-rust` immediately via CLI without restarting your client.
 - **Inspect schemas & examples before guessing field names:**
   - MCP: `artpop_system_schema` (`{"operation": "simulate.run"}`) or read resource `artpop://schemas/{operation}/1`.
   - CLI: `artpop-rust <domain> <action> --help` or `artpop-rust example <operation>`.
-- **Warm multi-step & parallel CLI sessions:** Prefer `artpop-rust --ephemeral batch --input -` for serial pipelines or `artpop-rust batch --jobs 8 --input jobs.jsonl` for parallel multi-component builds sharing one in-memory artifact cache (emits ordered JSONL envelopes). Check limits in `artpop-rust <domain> <action> --help`, pre-flight massive populations with `population.sample-fraction` / `system.estimate`, and prune cached artifacts selectively with `artpop-rust clean --older-than 7d --keep-last 20`.
+- **Preflight large batches** with `artpop-rust batch --validate --input jobs.jsonl`. It checks each request, reports all errors and writes no artifacts. Include an optional `id` alongside `operation` and `request` for correlation. Run independent jobs via `artpop-rust batch --jobs 8 --input jobs.jsonl`. Results stay in input order and stop at the first reported error unless you add `--continue-on-error`. Both modes exit nonzero on failure. For serial dependencies in one session use `artpop-rust --ephemeral batch --input -`.
 
 ## 2. Core Contract Rules
 
@@ -26,7 +26,7 @@ description: Operate artpop-rust to simulate astronomical images and stellar pop
   - integer: `{"execution": {"seed": 42}}`
   - hex: `"0x2a"` or 16 lowercase hex digits `"000000000000002a"`
   - fresh logged seed: `"random"` (resolved 16-hex seed is recorded in `resolved_request` and `provenance`)
-- **Content-addressed artifacts:** Producing operations return `sha256:...` IDs cached in memory; files are only written by `artifact.export` or `simulate.run` (`outputs.directory`).
+- **Content-addressed artifacts:** Producing operations return `sha256:...` IDs cached in memory; files are only written by `artifact.export` or simulation outputs (`outputs.directory`).
 - **Inline visual feedback:** In MCP, `artpop_image_preview` and `artpop_image_rgb` automatically attach an inline `image/png` block (automatically re-rendered at a compact size if the full artifact PNG exceeds 512 KiB, while keeping the full PNG in the store).
 
 ## 3. Fast Workflow Selection
@@ -38,7 +38,8 @@ description: Operate artpop-rust to simulate astronomical images and stellar pop
    - Set `render.output_zpt` to match physical surface-brightness units when needed (e.g. `25.27` for `MJy/sr` at `0.11"/px`, `22.26` for `MJy/sr` at `0.44"/px`).
    - Pass `outputs.rgb` (`{"filename": "out.png", "preset": "galaxy"|"cluster", "max_size": 1400}`) with `outputs.retain: []` to emit a clean auto-stretched shareable PNG directly without writing FITS files; add `outputs.export_formats: ["fits"]` and `outputs.fits_planes: ["image"]` only when FITS files are requested.
 2. **Multi-source sky scenes (cluster + background galaxies + bright foreground stars):**
-   - Build each component via `source.build` (`population` + `spatial_model`, `catalog` CSV, or `inline_stars` for a few bright foreground stars without temp CSVs). For large 50–200 component scenes (deep fields, galaxy groups), run independent `source.build` calls in parallel (e.g. 8 workers sharing `ARTPOP_ARTIFACT_DIR` and `ARTPOP_DATA_DIR`) before calling `source.compose` — a 195-galaxy field builds in ~10 s.
+   - For observed photometry, start with `artpop-rust example simulate.scene`. Supply `source.geometry` and `source.rows` for a small scene, or `source.csv` for a large numeric table. Each object has `x, y` and per-band apparent magnitudes. Add `r_eff_arcsec, n, q, theta_deg` for a smooth Sérsic profile. No isochrones are needed.
+   - For mixed scenes, build the field once with `source.catalog`, synthesize stellar populations with `source.build`, then pass the `source.compose` artifact ID as `source` to `simulate.scene` with the usual observation and output options.
    - Combine same-geometry sources with `source.compose`, or observe specialized components separately (e.g. a bright foreground star with a large extended spider-spike PSF via `observe.ideal`) and add calibrated planes with `image.combine`.
 3. **Effective-area filter calibration:**
    Import observatory effective-area tables (in m²) via `filters.import` with `transmission_kind: "effective_area_m2"`, then reference that catalog in `instrument: {"kind": "filter_curves", "catalog": {"artifact_id": ...}}` — `artpop-rust` automatically computes and uses exact `synphot`-equivalent AB zero points.

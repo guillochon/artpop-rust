@@ -7,10 +7,10 @@ description: Simulate Roman Space Telescope WFI observations in artpop-rust.
 
 Use this skill whenever simulating Nancy Grace Roman Space Telescope Wide Field Instrument (WFI) observations in `artpop-rust`.
 
-## 1. Quick-Start Analytic PSF vs. Official NASA GSFC PSF Kit
+## 1. Choosing a WFI point spread function
 
-- **Fast one-shot / quick-start default (zero extra downloads):** Use inline Moffat PSFs with 6 spider vanes (`spider_vanes: 6`, coadd FWHMs `F062 = 0.26"`, `F106 = 0.23"`, `F184 = 0.19"`) and `instrument: {"kind": "instrumental", "zero_points": {"F062": 26.607, "F106": 26.352, "F184": 25.913}, "read_noise_electrons": 5.6}`.
-- **Maximum optical authenticity (official NASA GSFC FITS PSFs + effective-area curves, ~101 MiB download):** Run the bundled stdlib script (`scripts/fetch_roman_kit.py`, located alongside this `SKILL.md`) to download verified NASA GSFC PSFs, NASA Technical Information v1.6 effective areas & zero points, and optionally MIST v2.5 native AB Roman isochrones. By default it writes into `~/.artpop-rust/{artifacts,data}`, matching `artpop-rust mcp serve` and CLI defaults (override with `--artifact-dir` / `--data-dir` if customized):
+- **Offline approximation**. For a quick preview, use an inline pixel-integrated `{"kind":"diffraction","diameter_m":2.4,"filter":"F062","obscuration":0.32,"strut_angles_deg":[19,78,139,223,282,342],"width":101,"height":101}`. Set the filter for each observation, or substitute a measured `wavelength_nm` for `filter`. This illustrative pupil has six distinct spike axes. The older `spider_vanes` setting counts individual rays. Use `instrument: {"kind":"instrumental","zero_points":{"F062":26.607,"F106":26.352,"F184":25.913},"read_noise_electrons":5.6}` for the WFI02 example. The optical approximation omits wavelength averaging, aberrations, charge diffusion and drizzle. Inspect the brightest stars and check for `PSF_EDGE_VISIBLE`. A 101-pixel stamp is a starting point at the native detector scale.
+- **For realistic images prefer official NASA GSFC FITS PSFs and effective-area curves** (~101 MiB download). Run the bundled stdlib script (`scripts/fetch_roman_kit.py`, located alongside this `SKILL.md`) to download verified NASA GSFC PSFs, NASA Technical Information v1.6 effective areas & zero points, and optionally MIST v2.5 native AB Roman isochrones. By default it writes into `~/.artpop-rust/{artifacts,data}`, matching `artpop-rust mcp serve` and CLI defaults (override with `--artifact-dir` / `--data-dir` if customized):
 
 ```bash
 python3 <skill-dir>/scripts/fetch_roman_kit.py \
@@ -35,12 +35,20 @@ It writes `roman_kit_manifest.json` and prints the imported `filters` catalog ar
 
 ## 3. Critical Roman Physics & `artpop-rust` Recipes
 
-### A. Real Coadd PSF Broadening (Do NOT Skip!)
-In raw pre-flight optical PSFs, `F062` (`0.058"`) is ~2.5× narrower than `F184` (`0.146"`). Convolving with raw optical PSFs produces unnatural red-ringed halos around tiny blue star cores.
+### A. Matching the target coadd
 
-In real drizzled Roman WFI coadds (e.g. Program 1055 M13 L3 coadds), `0.11"` pixel integration, drizzling, IPC, and wavelength-dependent charge diffusion make the **bluest band the widest**:
-- Measured coadd FWHMs: **`F062 = 0.26"`**, **`F106 = 0.23"`**, **`F184 = 0.19"`**.
+Choose the instrument, SCA, pixel scale and processing stage first. The WFI02 reference at 0.11″/pixel has measured coadd FWHMs of **0.26″, 0.23″ and 0.19″** for F062, F106 and F184. Use those widths when reproducing that example. For another sampling or reduction, measure the output PSF again. Detector integration, diffusion and drizzle can change the relative widths. For field- or SED-dependent optics, see the [Roman STPSF overview](https://roman-docs.stsci.edu/simulation-tools/stpsf-space-telescope-point-spread-functions-for-roman/overview-of-stpsf).
+
 - Use **`psf.transform`** on the `OVERSAMP` (HDU 0) PSF artifact with `bin_factor: 8` (for `0.11"/px`) and `target_fwhm_pixels: <target_arcsec / 0.11>` (`2.36`, `2.09`, `1.73`) — `artpop-rust` solves for the exact detector+drizzle Gaussian blur sigma while preserving Roman's 6-strut 12-spoke diffraction spikes.
+
+A bright star can expose the square boundary of the 63×63 binned stamp. If the render reports `PSF_EDGE_VISIBLE`, prefer a larger instrument PSF when available. For an illustrative rendering you can extend the halo and each measured spike independently. For example, set `F106_OVERSAMP` to the kit manifest's `psf_oversamp_artifacts.F106` ID and use the same artifact directory as the kit.
+
+```bash
+artpop-rust psf transform --set psf="$F106_OVERSAMP" --set bin_factor=8 \
+  --set target_fwhm_pixels=2.09 --set 'extend={"size":255}'
+```
+
+Check `result.extension.spike_angles_deg` and `outside_input_fraction`. The WFI02 example gives 12 individual rays with uneven spacing. Inspect the taper against sky noise at the intended exposure. The extrapolation is a model of faint outer light. Use validated instrument kernels for precision photometry.
 
 ### B. Exact Throughput Calibration
 - Import `Roman_effarea_v8_SCA02_20240301.ecsv` curves with `filters.import` (`transmission_kind: "effective_area_m2"`, `wavelength_unit: "um"`) and pass `instrument: {"kind": "filter_curves", "catalog": {"artifact_id": ...}}`, **or** pass `kind: "instrumental"` directly with AB zero points from [`reference/roman_wfi_parameters.json`](reference/roman_wfi_parameters.json):

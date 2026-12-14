@@ -154,7 +154,7 @@ async fn mcp_session_matches_cli_artifacts() {
     let info = client.peer_info().unwrap();
     assert_eq!(info.server_info.as_ref().unwrap().name, "artpop-rust");
     let tools = client.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 69);
+    assert_eq!(tools.len(), 71);
     let t = tools.iter().find(|t| t.name == "artpop_population_build").unwrap();
     assert!(t.output_schema.is_some());
     assert_eq!(t.input_schema["additionalProperties"], json!(false));
@@ -214,7 +214,7 @@ fn mcp_protocol_revisions_negotiate() {
         ]);
         let init = msgs.iter().find(|m| m["id"] == 1).unwrap();
         assert_eq!(init["result"]["protocolVersion"], v);
-        assert_eq!(msgs.iter().find(|m| m["id"] == 2).unwrap()["result"]["tools"].as_array().unwrap().len(), 69);
+        assert_eq!(msgs.iter().find(|m| m["id"] == 2).unwrap()["result"]["tools"].as_array().unwrap().len(), 71);
     }
     let meta = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": { "name": "raw", "version": "0" }, "io.modelcontextprotocol/clientCapabilities": {} });
     let msgs = run(&[
@@ -436,7 +436,7 @@ async fn mcp_core_profile_and_config_defaults() {
     let cmd_txt = String::from_utf8(cmd_out.stdout).unwrap();
     assert!(cmd_txt.trim().ends_with("mcp serve"), "{cmd_txt}");
 
-    // Default `mcp serve` uses `--profile core` (21 tools), defaults data/artifacts to $ARTPOP_HOME,
+    // Default `mcp serve` uses `--profile core` (25 tools), defaults data/artifacts to $ARTPOP_HOME,
     // and still executes non-core operations if called directly by name.
     let transport = TokioChildProcess::new(tokio::process::Command::new(BIN).configure(|c| {
         c.env("ARTPOP_HOME", &fake_home);
@@ -448,6 +448,8 @@ async fn mcp_core_profile_and_config_defaults() {
     assert_eq!(tools.len(), artpop_mcp::CORE_OPERATIONS.len());
     assert!(tools.iter().any(|t| t.name == "artpop_simulate_run"));
     assert!(tools.iter().any(|t| t.name == "artpop_psf_transform"));
+    assert!(tools.iter().any(|t| t.name == "artpop_source_catalog"));
+    assert!(tools.iter().any(|t| t.name == "artpop_simulate_scene"));
     assert!(tools.iter().any(|t| t.name == "artpop_artifact_import"));
     assert!(tools.iter().any(|t| t.name == "artpop_observe_ideal"));
 
@@ -628,6 +630,7 @@ fn init_skills_show_rgb_from_artifacts_and_clean_cli() {
             &format!("LSST_i={i_id}"),
             "--preset",
             "galaxy",
+            "--auto-dynamic-range",
         ])
         .output()
         .unwrap();
@@ -636,6 +639,7 @@ fn init_skills_show_rgb_from_artifacts_and_clean_cli() {
     assert_eq!(&std::fs::read(&rgb_png).unwrap()[1..4], b"PNG");
     let rgb_val: Value = serde_json::from_slice(&rgb_out.stdout).unwrap();
     assert_eq!(rgb_val["diagnostics"]["white_balance_applied"], false);
+    assert_eq!(rgb_val["q"], rgb_val["diagnostics"]["resolved_q"]);
     assert_eq!(rgb_val["diagnostics"]["effective_scales"], json!([1.0, 1.0, 1.0]));
     assert!(rgb_val["warnings"].as_array().unwrap().is_empty(), "matching calibrated artifacts must not warn: {rgb_val}");
 
@@ -1166,4 +1170,68 @@ fn generate_cli_emits_self_contained_brief_and_json() {
     assert!(help_txt.contains("minimum") && help_txt.contains("tame_halos") && help_txt.contains("disable_tame_halos") && help_txt.contains("black_sigma"), "{help_txt}");
     assert!(help_txt.contains("bandpass") && help_txt.contains("exposure_s"), "expected observations[] item fields: {help_txt}");
     assert!(help_txt.contains("system schema --set operation=simulate.run"), "{help_txt}");
+}
+
+#[test]
+fn parallel_batch_errors_are_ordered_and_never_wait_for_more_input() {
+    use std::io::Write;
+    let d = Dir::new("batch-fail");
+    let good = |id: usize| json!({"id": id, "operation": "imf.integrate", "request": {"m_min": 0.1, "m_max": 1.0}});
+    let bad = json!({"id": "bad", "operation": "imf.integrate", "request": {"oops": true}});
+    let file = d.0.join("jobs.jsonl");
+    let mut lines = vec![good(0).to_string(), String::new(), good(1).to_string(), bad.to_string()];
+    for i in 3..1000 {
+        lines.push(good(i).to_string());
+    }
+    std::fs::write(&file, lines.join("\n")).unwrap();
+    for interactive in [false, true] {
+        let mut child = Command::new(BIN)
+            .args(["--artifact-dir", d.0.to_str().unwrap(), "batch", "--jobs", "4", "--input", if interactive { "-" } else { file.to_str().unwrap() }])
+            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        // Keep stdin open past the failure, as an interactive client would.
+        let mut input = child.stdin.take().unwrap();
+        if interactive {
+            writeln!(input, "{}", lines[..4].join("\n")).unwrap();
+        }
+        let start = Instant::now();
+        while child.try_wait().unwrap().is_none() {
+            if start.elapsed() > Duration::from_secs(10) {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("batch hung after a failed request (interactive={interactive})");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let out = child.wait_with_output().unwrap();
+        assert_eq!(out.status.code(), Some(2));
+        let envs: Vec<Value> = String::from_utf8(out.stdout).unwrap().lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+        assert_eq!(envs.len(), 3);
+        assert_eq!(envs[0]["id"], 0);
+        assert_eq!(envs[1]["id"], 1);
+        assert_eq!(envs[2]["id"], "bad");
+        assert_eq!(envs[2]["status"], "error");
+    }
+
+    let art = d.0.join("art");
+    let build = json!({"id": "build", "operation": "psf.build", "request": {"kind": "gaussian", "fwhm": {"value": 3, "unit": "pixel"}}});
+    std::fs::write(&file, format!("{bad}\n{build}\n{bad}\n")).unwrap();
+    for jobs in ["1", "4"] {
+        for flag in ["--validate", "--continue-on-error"] {
+            let out = Command::new(BIN)
+                .args(["--artifact-dir", art.to_str().unwrap(), "batch", flag, "--jobs", jobs, "--input", file.to_str().unwrap()])
+                .output().unwrap();
+            assert_eq!(out.status.code(), Some(2));
+            let envs: Vec<Value> = String::from_utf8(out.stdout).unwrap().lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+            assert_eq!(envs.len(), 3);
+            assert_eq!(envs[1]["id"], "build");
+            assert_eq!(envs[1]["status"], "completed", "{envs:?}");
+            if flag == "--validate" {
+                assert_eq!(envs[1]["result"]["valid"], true);
+                assert_eq!(envs[1]["result"]["operation"], "psf.build");
+                assert!(envs[1]["artifacts"].as_array().is_none_or(Vec::is_empty));
+            } else {
+                assert!(envs[1]["result"]["psf_artifact_id"].is_string());
+            }
+        }
+    }
 }
