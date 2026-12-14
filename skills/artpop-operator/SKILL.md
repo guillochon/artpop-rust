@@ -5,7 +5,9 @@ description: Operate artpop-rust to simulate astronomical images and stellar pop
 
 # Operating `artpop-rust` (CLI & MCP)
 
-`artpop-rust` exposes 71 typed scientific operations over one registry served identically by CLI (`artpop-rust <domain> <action>`) and MCP (`artpop_<domain>_<action>`).
+`artpop-rust` exposes 73 typed scientific operations over one registry served identically by CLI (`artpop-rust <domain> <action>`) and MCP (`artpop_<domain>_<action>`).
+
+Use `telescope.list` offline to discover reference bands and detectors. For `simulate.run` and `simulate.scene` start with `telescope: {"instrument":"Roman_WFI","filters":["F062","F106","F184"],"exposure_s":900}` and a seed. This supplies a calibrated instrument, per-band PSFs, representative sky and detector noise. `telescope.fetch` preloads kernels and effective-area curves. `psf.build` also accepts `kind: "reference"` with an instrument and filter. Rubin and Subaru use offline analytic seeing. Space kernels are cached on first use.
 
 ## 1. Setup & Discovery
 
@@ -13,7 +15,7 @@ description: Operate artpop-rust to simulate astronomical images and stellar pop
   ```bash
   artpop-rust mcp config                  # JSON (default), or --style toml | command
   ```
-  Defaults: `stdio` transport, `--profile core` (25 high-level tools; all 71 remain callable by name, pass `--profile full` to list all 71), `~/.artpop-rust/artifacts`, `~/.artpop-rust/data`, and auto-allowed safe cwd (when not `/` or `$HOME`).
+  Defaults: `stdio` transport, `--profile core` (27 high-level tools; all 73 remain callable by name, pass `--profile full` to list all 73), `~/.artpop-rust/artifacts`, `~/.artpop-rust/data`, and auto-allowed safe cwd (when not `/` or `$HOME`).
 - **Same-session CLI execution:** When skills are installed mid-session (e.g. via `artpop-rust init ./artpop-rust-simulation`), drive `artpop-rust` immediately via CLI without restarting your client.
 - **Inspect schemas & examples before guessing field names:**
   - MCP: `artpop_system_schema` (`{"operation": "simulate.run"}`) or read resource `artpop://schemas/{operation}/1`.

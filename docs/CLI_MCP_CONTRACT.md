@@ -1,6 +1,6 @@
 # CLI and MCP service contract
 
-Run `artpop-rust --format json operations` for the installed operation registry. All 71 operations below are available through the CLI and `artpop-rust mcp serve --profile full`. The default MCP profile advertises a smaller set that includes `source.catalog`, `simulate.scene` and `psf.transform`.
+Run `artpop-rust --format json operations` for the installed operation registry. All 73 operations below are available through the CLI and `artpop-rust mcp serve --profile full`. The default MCP profile advertises a smaller set that includes `source.catalog`, `simulate.scene`, `telescope.list`, `telescope.fetch` and `psf.transform`.
 
 Use `--output-dir` as an alias for the artifact store root `--artifact-dir`. Use `--get <pointer>` to print one envelope field and `--set key=value` to add fields absent from `--input`. Jobs run in detached `artpop-rust worker run-job` processes. The MCP transport is stdio.
 
@@ -155,7 +155,9 @@ A producing operation returns an artifact ID plus compact metadata. Query operat
 | `spatial.evaluate` | Built-in/model AST and x/y arrays or grid geometry | Model values; covers Constant2D, Plummer2D, Sérsic and ring |
 | `spatial.grid-build` | Model or supplied weights, grid geometry, sampler kind, memory budget | Validated reusable weighted-grid/CDF/alias artifact and normalization |
 | `spatial.sample` | Grid or Sérsic/Plummer/uniform request, count, physical geometry, offsets, outside policy, seed | Position artifact, generated/retained counts and mask; optional count histogram |
-| `psf.build` | Gaussian/Moffat with FWHM and sampling, or diffraction with aperture and wavelength/filter | Normalized PSF artifact, scale and sampling diagnostics |
+| `telescope.list` | Optional instrument | Offline bands, detectors, PSF availability, scales, zero points, sky and noise |
+| `telescope.fetch` | Instrument, filters, optional detector, sampling and curves | Verified cached file paths and optional effective-area catalog |
+| `psf.build` | Instrument reference, Gaussian/Moffat with FWHM and sampling, or diffraction with aperture and wavelength/filter | Normalized PSF artifact, scale and sampling diagnostics |
 | `psf.import` | Image artifact, FITS plane or inline values, normalization policy | Validated empirical PSF artifact |
 | `psf.transform` | PSF ID, optional blur or target FWHM, binning, crop and wing extension | Transformed PSF, measured core width and optional wing diagnostics |
 | `imager.inspect` | Tagged instrument spec or stored observation | Filter set, aperture area, calibration mode, units and validation |
@@ -352,11 +354,87 @@ Set `auto_dynamic_range: true` in `image.rgb` or `outputs.rgb`, or use `artpop-r
 
 Generated briefs and the catalog example opt in. Other requests keep the previous defaults. Explicit `q`, `stretch` or `auto_stretch: false` disable the adjustment. Inspect `diagnostics.resolved_q`, `resolved_stretch`, `auto_dynamic_range_applied` and `display_sky_rms_dn`. For quantitative comparisons, keep display settings fixed across frames.
 
+### Telescope presets
+
+Use `telescope` with `simulate.scene` for a catalog or stored source and with `simulate.run` for a stellar population. Start with an instrument, a list of AB bands ordered blue to red and an exposure per band. This example works with an empty cache, including in offline mode.
+
+```json
+{
+  "schema_version": "1",
+  "source": {
+    "geometry": {"width": 201, "height": 201},
+    "rows": [{"x": 100, "y": 100, "r_eff_arcsec": 2.1, "q": 0.7, "mags": {"g": 19.5, "r": 18.8, "i": 18.4}}]
+  },
+  "telescope": {"instrument": "Subaru_HSC", "filters": ["g", "r", "i"], "exposure_s": 300},
+  "execution": {"seed": 42},
+  "outputs": {"directory": "./output", "retain": [], "rgb": {"filename": "hsc.png", "preset": "galaxy"}}
+}
+```
+
+With a preset, omitting `render` selects artificial imaging with zero padding (`boundary: "fill"`) and output zero point 27. Set `render.kind` to `ideal` for a noiseless flux image. Artificial imaging needs a positive exposure per band and an execution seed. Match filter names to the columns of your catalog or isochrone. For example, use `LSST_g` and `hsc_g` with the respective MIST systems. The same label on two cameras does not convert the photometry.
+
+| Instrument | Available PSFs | Native arcsec/pixel | Model |
+| --- | --- | --- | --- |
+| `Roman_WFI` | F062 F087 F106 F129 F146 F158 F184 F213 | 0.11 | NASA GSFC K0V optical simulations at SCA02 (default), SCA09 and SCA18 centers |
+| `JWST_NIRCam` | F070W F090W F115W F150W F150W2 F200W, F277W F322W2 F356W F444W | 0.0311, 0.063 | STScI WebbPSF G0V simulation, one wavefront, A1 short and A5 long |
+| `HST_ACS_WFC` | F606W F814W | 0.05 | Empirical WFC2, post-SM4 |
+| `HST_WFC3_UVIS` | F275W F336W F438W F555W F606W F814W | 0.04 | Empirical UVIS2 |
+| `HST_WFC3_IR` | F105W F110W F125W F140W F160W | 0.13 | Empirical IR |
+| `Rubin_LSST` | u g r i z y | 0.20 | Analytic Moffat seeing |
+| `Subaru_HSC` | g r i z y | 0.168 | Analytic Moffat seeing |
+
+`telescope.list` works offline. Its `bands` array includes detectors, native scales, AB zero points, pivot wavelengths, download sizes and the assumed observing conditions. Seven extra Hubble filters have calibration only (`psf_kind: null`). Supply your own PSF for these. For mixed NIRCam bands omit `detector` so the camera follows each band.
+
+**Control the observing conditions**
+
+- The default pixel scale for an inline source is the finest selected scale. Set `source.geometry.pixel_scale_arcsec` explicitly to choose a different common grid. A stored source keeps its own geometry and needs a scale. Resampling creates a common simulated grid. It does not reproduce a dither sequence, detector distortion, drizzle, correlated noise or changes in the PSF across a field.
+- The preset converts AB magnitude to expected electrons with `exposure_s * 10^(0.4 * (zero_point_ab - magnitude))`. It assumes a single effective exposure per band. Roman uses 1.5 times minimum zodiacal light plus a thermal component. Other sky values and all read noises are illustrative. Override `telescope.sky_sb_mag_arcsec2`, `read_noise_electrons` and, for ground surveys, `seeing_fwhm_arcsec`. The circular seeing kernel has exponent 3.5 and uses 8× oversampling or adaptive quadrature for narrow cores.
+- To change individual bands, use `observations` in place of `telescope.filters`. Per-observation settings take precedence over common exposure, sky and PSF choices. A shared top-level `psf` overrides the preset for every band without a local override. Use either `instrument` or `telescope` for calibration.
+
+```json
+{
+  "telescope": {"instrument": "Roman_WFI", "exposure_s": 900, "detector": "SCA09", "rotation_deg": 35},
+  "observations": [
+    {"bandpass": "F062", "sky_sb_mag_arcsec2": 22.8},
+    {"bandpass": "F184", "exposure_s": 1800}
+  ]
+}
+```
+
+**Use just the optics**
+
+With manual calibration, add `"psf": {"kind":"reference","instrument":"JWST_NIRCam"}` at the top level or inside an observation. Both simulation paths and `observe.ideal` / `observe.artificial` bind the reference to the observed band and source scale. An explicit filter must match. Standalone `psf.build` requires the filter and defaults to native scale.
+
+```bash
+artpop-rust psf build --set kind=reference --set instrument=Roman_WFI --set filter=F062 \
+  --set detector=SCA02 --set variant=extended --set rotation_deg=35
+```
+
+`variant: "native"` keeps the supplied finite support by default. Rotation is in degrees from +x toward +y. For new sampling or arbitrary rotation, the client uses an optical grid where available (8× Roman and 4× NIRCam), integrates overlapping pixels and returns a centered odd unit-sum kernel. The empirical Hubble ePSFs already include detector response. Their native values are redistributed by pixel overlap without adding another pixel response. Finer sampling cannot recover missing detail.
+
+For bright stars inspect the final stretch and check for `PSF_EDGE_VISIBLE`. The optional space-only `variant: "extended"` fits a tapered halo and fixed-width rays on the unrotated detector grid before applying the requested angle. This adds extrapolated light and renormalizes the kernel. `PSF_WINGS_MODELED` flags this assumption. Check the fitted directions and flux or use [an explicit fit](#extending-a-finite-psf-stamp) for control over slopes and spike angles. For precision work use a PSF matched to the field, focus, spectrum and processing.
+
+**Cache, verify and reproduce**
+
+```bash
+artpop-rust telescope list --format text --set instrument=JWST_NIRCam
+artpop-rust telescope fetch --set instrument=JWST_NIRCam \
+  --set 'filters=["F090W","F200W","F444W"]' --set psfs=both
+artpop-rust --offline simulate scene --input examples/telescope-space.json
+```
+
+- A simulation fetches only the needed PSF arrays on first use. Zero points are compiled in. Ground PSFs need no downloads. `telescope.fetch` defaults to `psfs: "native"` and `curves: true`. Choose `both` for native and available optical grids, `none` for just curves, or `curves: false` for just PSFs. Use `result.catalog_artifact_id` as the `catalog` of an `instrument` with `kind: "filter_curves"`. These effective areas already include throughput and aperture. Leave efficiency at 1.
+- The pinned [PSF release](https://github.com/johnnygreco/artpop-rust-mist-data/releases/tag/psf-v1-r1) includes the original FITS files. The [filter release](https://github.com/johnnygreco/artpop-rust-mist-data/releases/tag/filters-v1-r1) includes space curves. Explicit ground curve requests fetch pinned tables directly from Rubin and NAOJ. Both assume 1.2 airmasses. See the [sources and credits](https://github.com/johnnygreco/artpop-rust-mist-data/blob/psf-v1-r1/REFERENCES.md) and the per-entry index metadata.
+- Files live under `<data-dir>/references/<release>/` independently of MIST and the artifact store. The client checks sizes and SHA-256 on download and on every cached read. A corrupt entry fails with `DATA_CORRUPT`. Remove only the reported file and fetch it again. A missing offline file raises `NETWORK_ERROR`. For internal mirrors, `ARTPOP_REFERENCE_MIRROR` replaces the GitHub release download base, preserving tags and checksums.
+- Save the request, seed and response. `result.stages.telescope` records the applied calibration and sky. `result.stages.reference_psfs` records the actual PSFs, including sampling, detector, source, file hashes and any modeled wings, even with `outputs.retain: []`. `system.validate` checks compatibility and sizes without downloading.
+
+When updating the embedded indexes, run `cargo test --workspace --test telescope -- --ignored` to check every download and curve integral, then exercise the cached kernels offline. Ordinary tests use two small release fixtures and never access the observatory services.
+
 ### Choosing a PSF
 
 For ground-based seeing, try `{"kind":"moffat","fwhm":{"value":0.7,"unit":"arcsec"},"mode":"oversample","factor":5}`. Center sampling remains the default for Gaussian and Moffat profiles. If you see `PSF_UNDERSAMPLED` below 2.5 pixels FWHM, use `oversample` or `integrate`.
 
-For an idealized telescope, use an inline PSF like this one. Supply a separate PSF on each observation when wavelength changes. Standalone `psf.build` needs `pixel_scale_arcsec` while inline kernels inherit the image scale.
+For an idealized telescope, use an inline PSF like this one. Supply a separate PSF on each observation when wavelength changes. Standalone diffraction `psf.build` needs `pixel_scale_arcsec` while inline kernels inherit the image scale.
 
 ```json
 {"kind":"diffraction","diameter_m":2.4,"wavelength_nm":800,"obscuration":0.3,

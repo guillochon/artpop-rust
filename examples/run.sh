@@ -16,3 +16,5 @@ SRC=$("$B" "${A[@]}" source build --input examples/source-sersic.json --set "pop
 "$B" "${A[@]}" simulate scene --input examples/simulate-scene.json --override "outputs.directory=$OUT/scene" --format text
 test -s "$OUT/scene/scene.png"
 ls "$OUT/simulation"
+"$B" "${A[@]}" --offline simulate scene --input examples/telescope-scene.json --override "outputs.directory=$OUT/telescope" --format text
+test -s "$OUT/telescope/rubin.png"

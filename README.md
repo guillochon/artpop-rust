@@ -148,6 +148,28 @@ Open `./output/scene.png`. The example turns on `outputs.rgb.auto_dynamic_range`
 
 See the [catalog and optics guide](docs/CLI_MCP_CONTRACT.md#catalog-scenes) for column definitions, pixel-integrated diffraction PSFs and batch preflight. If bright stars show a square cutoff, see the [before and after comparison for finite PSF stamps](docs/CLI_MCP_CONTRACT.md#extending-a-finite-psf-stamp). The [scene modeling skill](skills/astro-scene-modeling/SKILL.md) includes an optional seeded generator for redshifted background galaxies.
 
+### 5. Choose a telescope
+
+Give `simulate.scene` or `simulate.run` the instrument, filters and exposure. The preset supplies the plate scale, band-specific PSFs, AB calibration, sky and read noise. Keep the source magnitudes in the requested bands and set a seed for the detector noise.
+
+```json
+{"telescope": {"instrument": "JWST_NIRCam", "filters": ["F090W", "F200W", "F444W"], "exposure_s": 1200}}
+```
+
+Try the [offline Rubin scene](examples/telescope-scene.json) or the [NIRCam scene](examples/telescope-space.json) from the repository root.
+
+```bash
+artpop-rust telescope list --format text
+artpop-rust --offline simulate scene --input examples/telescope-scene.json
+artpop-rust simulate scene --input examples/telescope-space.json
+```
+
+![NIRCam example with two galaxies, faint background companions and bright stars with diffraction spikes](docs/images/telescope_nircam.png)
+
+The NIRCam example opts into `variant: "extended"` to model the faint wings around bright stars. By default space presets use finite NASA GSFC Roman WFI and STScI WebbPSF NIRCam simulations or empirical Hubble ACS/WFC and WFC3 PSFs. The first run downloads only the necessary kernels, checks their hashes and caches them for offline use. Rubin and Subaru HSC generate analytic Moffat PSFs offline with adjustable seeing.
+
+See [telescope presets](docs/CLI_MCP_CONTRACT.md#telescope-presets) for coverage, assumptions, overrides and offline preparation. For manual calibration, a shared `"psf": {"kind":"reference","instrument":"Roman_WFI"}` selects the correct kernel for each observed band.
+
 ---
 
 ## What It Supports
@@ -155,7 +177,7 @@ See the [catalog and optics guide](docs/CLI_MCP_CONTRACT.md#catalog-scenes) for 
 - **Stellar populations & spatial models:** Sample discrete stars and smooth unresolved light with `sersic`, `king`, `plummer`, logarithmic `spiral` (adjustable arms, pitch angle, clumpiness, and inclination), `uniform`, custom `grid` maps, and explicit star lists (`inline_stars`).
 - **Telescopes & filters:** Built-in setups for **Rubin/LSST**, **Roman WFI** (including NASA GSFC PSFs and effective-area curves), **Hubble ACS/WFC & WFC3**, **JWST NIRCam**, and **Subaru HSC**, plus all MIST v1.2 (12) and v2.5 (25) photometric systems and custom filter imports (`filters.import`).
 - **RGB image rendering:** Turn multi-band images into clean color composites with `image.rgb` or `artpop-rust rgb`, including automatic sky subtraction, auto-stretch, white balancing, HDR compression for bright cores and faint halos, and built-in presets (`cluster`, `galaxy`, `wide_mosaic`, `lupton`).
-- **CLI, batch, and MCP:** All 71 operations work the same way via the CLI (`artpop-rust <domain> <action>`), streaming JSONL batch mode (`artpop-rust --ephemeral batch --input -`), and the MCP server (`artpop-rust mcp serve`).
+- **CLI, batch, and MCP:** All 73 operations work the same way via the CLI (`artpop-rust <domain> <action>`), streaming JSONL batch mode (`artpop-rust --ephemeral batch --input -`), and the MCP server (`artpop-rust mcp serve`).
 
 ---
 
@@ -175,7 +197,7 @@ All 5 skills are built into the `artpop-rust` binary (installed by `artpop-rust 
 
 ## Performance, Testing & Docs
 
-`artpop-rust` runs **9.9× faster** (geometric mean) than Python ArtPop 0.1.2 with lower peak memory across every benchmarked workflow — from sub-second runs to ~2 seconds for million-star multi-band simulations. It is verified by **124 Rust tests** (`cargo test --workspace`), **36 Python ArtPop parity tests** (`validation/`), and automated CI benchmarks.
+`artpop-rust` runs **9.9× faster** (geometric mean) than Python ArtPop 0.1.2 with lower peak memory across every benchmarked workflow — from sub-second runs to ~2 seconds for million-star multi-band simulations. It is verified by the **Rust workspace tests** (`cargo test --workspace`), **36 Python ArtPop parity tests** (`validation/`), and automated CI benchmarks.
 
 - [Implementation status & ArtPop parity](docs/IMPLEMENTATION_STATUS.md)
 - [Benchmark results](docs/BENCHMARK_RESULTS.md) & [benchmark runner](tools/perf_suite.py)

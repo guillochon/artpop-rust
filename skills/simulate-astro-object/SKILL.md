@@ -57,7 +57,21 @@ Use this skill as the **primary end-to-end playbook** whenever a user asks to si
    ```
    *(Short Roman filter names `F062`/`F106`/`F184` and JWST NIRCam names `F090W`/`F150W`/`F200W` resolve transparently to MIST v2.5 `Roman_F*` / `NIRCAM_F*`. When calling `isochrone.mist` or `population.build` directly on `JWST` or `UBVRIplus` in AB mags, pass `"filters": ["F090W", "F150W", "F200W"]` so unused columns without AB zero points are skipped — `simulate.run` does this automatically. Note that `EEP_MISALIGNED` or `EXTRAPOLATED_TAIL` warnings are expected and harmless when interpolating off-grid `[Fe/H]` or `[a/Fe]` values.)*
 
-### Illustrative Observatory Parameters (Quick-Start Starting Points)
+### Start with a telescope preset
+
+Run `artpop-rust telescope list --format text` offline to inspect filters, detectors and PSF coverage. For `simulate.run` and `simulate.scene` set the top-level `telescope` and `execution.seed` alongside the population or catalog, geometry and outputs. For example, use this with a source whose AB columns are LSST_g, LSST_r and LSST_i.
+
+```json
+{"telescope":{"instrument":"Rubin_LSST","filters":["LSST_g","LSST_r","LSST_i"],"exposure_s":900},"execution":{"seed":42}}
+```
+
+- The preset supplies calibration, PSFs, sky, read noise, artificial rendering and a zero-padded boundary. Omit `source.geometry.pixel_scale_arcsec` for the finest selected native scale. Keep the exact source column names. Match the exposure, sky and noise to the observation.
+- `Rubin_LSST` and `Subaru_HSC` use per-band Moffat seeing offline. Override `seeing_fwhm_arcsec` to match the field.
+- `Roman_WFI`, `JWST_NIRCam`, `HST_ACS_WFC`, `HST_WFC3_UVIS` and `HST_WFC3_IR` fetch verified kernels on first use. For ACS use F606W and F814W. A null `psf_kind` requires a PSF override. For HST, select the actual camera. Its empirical kernels already include detector sampling.
+- For different exposures, supply top-level `observations` and omit `telescope.filters`. For manual calibration, omit `telescope` and use `instrument` with a shared `psf` like `{"kind":"reference","instrument":"JWST_NIRCam"}`. The filter follows each band.
+- Keep `result.stages.telescope` and `result.stages.reference_psfs` for provenance. Use `telescope.fetch` with `psfs: "both"` before offline rotation or rescaling. Inspect the brightest stars for visible kernel edges before choosing `variant: "extended"` on a space reference.
+
+### Manual observatory parameters
 
 *Values below are illustrative starting points for realistic mock imaging. For quantitative SNR predictions (especially across strongly wavelength-dependent NIR bands), prefer `"kind": "instrumental"` with published per-band AB zero points or `filter_curves` with `transmission_kind: "effective_area_m2"`.*
 
@@ -149,7 +163,7 @@ Pass `outputs.rgb` with `retain: []` and omit `export_formats` to write **only**
 
 1. Start with `artpop-rust example simulate.scene`. Each `source.rows` object has pixel positions `x, y` and observed `mags`. Add a positive `r_eff_arcsec` for a Sérsic component. Use `source.csv` with `path` and `magnitude_columns` for large catalogs. Run `artpop-rust simulate scene --input scene.json`.
 2. To mix a field with a resolved population, use `source.catalog` and `source.build` once per distinct input, merge with `source.compose` and pass the returned ID as `source` to `simulate.scene`. Geometry and magnitude system must agree.
-3. Use per-band PSFs at the final pixel scale. For ground-based seeing, oversample the Moffat core. For realistic space optics prefer measured or observatory PSFs via `psf.import`. Offline, `{"kind":"diffraction","diameter_m":2.4,"wavelength_nm":800}` models a monochromatic circular aperture. It omits segmented mirrors and aberrations. Widen the kernel for `PSF_TRUNCATED` or `PSF_EDGE_VISIBLE`. If a wider measured PSF is unavailable, try `psf.transform` with `{"extend":{"size":255}}` on a centered stamp. Inspect the fitted rays, modeled flux and the brightest star at the final stretch. Use `spike_angles_deg: []` inside `extend` for a halo alone.
+3. Use per-band PSFs at the final pixel scale. For ground-based seeing, oversample the Moffat core. Use a reference PSF by default. For field-specific optics use `psf.import`. Offline, `{"kind":"diffraction","diameter_m":2.4,"wavelength_nm":800}` models a monochromatic circular aperture. It omits segmented mirrors and aberrations. Widen the kernel for `PSF_TRUNCATED` or `PSF_EDGE_VISIBLE`. If a wider measured PSF is unavailable, try `psf.transform` with `{"extend":{"size":255}}` on a centered stamp. Inspect the fitted rays, modeled flux and the brightest star at the final stretch. Use `spike_angles_deg: []` inside `extend` for a halo alone.
 4. Use the same `outputs` as `simulate.run`. For interactive color tuning retain observations and use `image.rgb` with a crop. For calibrated FITS add `export_formats: ["fits"]` and `fits_planes: ["image"]`.
 5. To reproduce the render, save the full response (`artpop-rust simulate scene --input scene.json > run.json`), original request, catalog, PSF inputs and any commands and seeds used to create them. Keep referenced artifacts until you can regenerate them.
 6. Prune old intermediate artifacts with `artpop-rust clean --older-than 7d --keep-last 20` (or `artpop-rust clean` to clear all cached artifacts; leaves `./output/` deliverables and `~/.artpop-rust/data` MIST grids untouched).
