@@ -291,6 +291,7 @@ pub fn ideal_from_recipe(
 }
 
 pub fn ideal(ctx: &Ctx, mut req: IdealRequest) -> Result<OpOutput> {
+    super::psf::bind_reference(&mut req.psf, &req.bandpass).map_err(|e| e.under("/psf"))?;
     let t0 = std::time::Instant::now();
     let mut extra_arts = Vec::new();
     if req.selection.is_all() {
@@ -579,6 +580,7 @@ fn finish_artificial(
 }
 
 pub fn artificial(ctx: &Ctx, mut req: ArtificialRequest) -> Result<OpOutput> {
+    super::psf::bind_reference(&mut req.psf, &req.bandpass).map_err(|e| e.under("/psf"))?;
     let t0 = std::time::Instant::now();
     let mut extra_arts = Vec::new();
     if req.selection.is_all() && !req.include_magnitude_errors {

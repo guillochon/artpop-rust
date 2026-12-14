@@ -42,7 +42,7 @@ pub struct ServiceConfig {
     pub data_dir: Option<PathBuf>,
     pub limits: Limits,
     pub file_policy: FilePolicy,
-    /// Whether `data.fetch` may use the network.
+    /// Whether MIST and telescope reference downloads may use the network.
     pub allow_network: bool,
     /// Bounded in-process artifact cache budget in bytes (0 disables caching).
     pub cache_bytes: usize,

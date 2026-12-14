@@ -33,7 +33,7 @@ const MAX_INLINE_PREVIEW_BYTES: usize = 512 * 1024;
 
 /// Tool surface advertised by `tools/list`.
 /// - `Full` exposes every registered operation (default).
-/// - `Core` exposes a curated 25-tool subset for lean agent context windows;
+/// - `Core` exposes a curated 27-tool subset for lean agent context windows;
 ///   any operation can still be called directly if referenced by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum McpProfile {
@@ -57,6 +57,8 @@ pub const CORE_OPERATIONS: &[&str] = &[
     "source.build",
     "source.catalog",
     "source.compose",
+    "telescope.list",
+    "telescope.fetch",
     "psf.build",
     "psf.import",
     "psf.transform",
@@ -189,7 +191,7 @@ fn cached_prompts() -> Vec<Prompt> {
         .with_title("Set up MIST isochrone data"),
         Prompt::new(
             "simulate_roman_cluster",
-            Some("Simulate a realistic Roman Space Telescope WFI globular cluster (King profile, empirical PSFs, coadd calibration, HDR RGB)."),
+            Some("Simulate a realistic Roman Space Telescope WFI globular cluster (King profile, NASA GSFC PSFs, AB calibration, HDR RGB)."),
             Some(vec![
                 PromptArgument::new("distance_kpc").with_description("Cluster distance in kpc (default: 7.2 for M13)."),
                 PromptArgument::new("mass_msun").with_description("Current stellar mass in Msun (default: 500000)."),
@@ -261,8 +263,8 @@ fn render_prompt(name: &str, args: &serde_json::Map<String, Value>) -> Result<Ge
             let text = format!(
                 "Simulate a Roman Space Telescope WFI globular cluster ({mass} Msun at {dist} kpc in [{bands}]) with artpop-rust:\n\
                  1. Fetch/load MIST v2.5 native AB Roman isochrones (`artpop_data_fetch` with `photometric_system: \"Roman\"`, supporting `[a/Fe]` up to `+0.6` and all 8 WFI imaging filters `Roman_F062..Roman_F213`; or import an EHB-adjusted Roman AB CSV via `artpop_isochrone_import`).\n\
-                 2. Import per-band NASA GSFC WFI PSFs (`artpop_psf_import` with `extname: \"DET_SAMP\"` or `\"OVERSAMP\"`) and optionally apply detector/drizzle blur via `artpop_psf_transform` (`target_fwhm_pixels` + `bin_factor`).\n\
-                 3. Run `artpop_simulate_run` with `spatial_model: {{\"kind\": \"king\", \"core_radius\": {{\"value\": 0.56, \"unit\": \"arcmin\"}}, \"concentration\": 1.53}}` (optionally adding bright foreground stars via `source.inline_stars`), `pixel_scale_arcsec: 0.11`, `boundary: \"fill\"`, per-band empirical `observations[i].psf`, and Roman effective-area filters (`artpop_filters_import` with `transmission_kind: \"effective_area_m2\"`) with `execution: {{\"seed\": 42}}`.\n\
+                 2. Check `artpop_telescope_list` for Roman_WFI. By default NASA GSFC kernels for SCA02 download on demand. Use `artpop_telescope_fetch` for offline preparation.\n\
+                 3. Run `artpop_simulate_run` with `spatial_model: {{\"kind\": \"king\", \"core_radius\": {{\"value\": 0.56, \"unit\": \"arcmin\"}}, \"concentration\": 1.53}}`. Set `telescope.instrument` to `Roman_WFI`, `telescope.filters` to the requested band list, `telescope.exposure_s` to the exposure per band and `execution.seed` to 42. The preset supplies the plate scale, PSFs, calibration, sky and read noise.\n\
                  4. Render an HDR color image with `artpop_image_rgb` using `bands: [...]` and `preset: \"cluster\"` (warm amber hues `[240, 15]`, full-frame sky, PSF-matched chroma, Malin diffuse HDR, and OKLab saturation)."
             );
             Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)]).with_description("Guided Roman WFI globular cluster simulation workflow"))
@@ -301,7 +303,7 @@ impl ServerHandler for ArtpopMcp {
             .with_server_info(Implementation::new("artpop-rust", artpop_core::ENGINE_VERSION).with_title("artpop-rust stellar population and image simulator"))
             .with_instructions(
                 "High-performance scientific tools for artificial stellar populations and mock astronomical images (Rust port of ArtPop 0.1.2). \
-                 For end-to-end galaxy or star-cluster simulations prefer `artpop_simulate_run` (supports per-band empirical PSFs and fused multi-band deposition). \
+                 Use `artpop_simulate_run` for populations and `artpop_simulate_scene` for catalogs. Inspect `artpop_telescope_list` for telescope presets that supply band-specific PSFs, scale and calibration. \
                  `schema_version` defaults to \"1\" if omitted; stochastic tools require `execution.seed` (integer like 42, \"0x2a\", 16 hex digits, or \"random\"). \
                  Producing tools return content-addressed artifact IDs (`sha256:...`) cached in memory for instant reuse across calls; \
                  export files with `artpop_artifact_export`. `artpop_image_preview` and `artpop_image_rgb` return inline PNG images. \

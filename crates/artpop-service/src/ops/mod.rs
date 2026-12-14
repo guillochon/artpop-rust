@@ -16,6 +16,7 @@ pub mod simulate;
 pub mod source;
 pub mod spatial;
 pub mod system;
+pub mod telescope;
 
 use artpop_core::error::{Error, Result};
 use serde_json::{Value, json};

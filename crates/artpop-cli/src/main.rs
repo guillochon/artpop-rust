@@ -28,7 +28,8 @@ Quick start:
   artpop-rust init ./artpop-rust-simulation             Create a project workspace with bundled Agent Skills (zero restart needed)
   artpop-rust setup                                     Auto-detect AI harnesses, install skills, and register MCP
   artpop-rust rgb out.png F062=a.fits F106=b.fits F184=c.fits --preset cluster
-  artpop-rust operations [DOMAIN]                       List all 71 operations (or filter by domain)
+  artpop-rust telescope list --format text              Browse telescope presets and available PSFs offline
+  artpop-rust operations [DOMAIN]                       List all 73 operations (or filter by domain)
   artpop-rust <domain> --help                           List operations in a domain (e.g. `population --help`)
   artpop-rust <domain> <action> --help                  Show fields, defaults, and example for any operation
   artpop-rust example <operation>                       Print a ready-to-run JSON request for any operation
@@ -50,7 +51,7 @@ struct Global {
     /// Artifact store root (alias: --output-dir). Default: $ARTPOP_ARTIFACT_DIR or ~/.artpop-rust/artifacts.
     #[arg(long, global = true, alias = "output-dir", value_name = "DIR")]
     artifact_dir: Option<PathBuf>,
-    /// Model data directory (MIST manifests). Default: $ARTPOP_DATA_DIR or ~/.artpop-rust/data.
+    /// Model data directory (MIST and telescope reference cache). Default: $ARTPOP_DATA_DIR or ~/.artpop-rust/data.
     #[arg(long, global = true, value_name = "DIR")]
     data_dir: Option<PathBuf>,
     /// Output format for results (default: json for operations; text at terminal for setup/operations/skills).
@@ -59,7 +60,7 @@ struct Global {
     /// Pretty-print JSON (default when stdout is a terminal).
     #[arg(long, global = true)]
     pretty: bool,
-    /// Disable network access (data.fetch fails with NETWORK_ERROR).
+    /// Disable network access. Cached telescope references remain available.
     #[arg(long, global = true)]
     offline: bool,
     /// Print only this JSON pointer (strings unquoted), e.g. `--get /result/population_artifact_id`
@@ -206,7 +207,7 @@ enum McpAction {
     Serve {
         #[arg(long, default_value = "stdio")]
         transport: String,
-        /// Tool surface advertised by `tools/list`: `core` (curated 25-tool subset, default) or `full` (all 71).
+        /// Tool surface advertised by `tools/list`: `core` (curated 27-tool subset, default) or `full` (all 73).
         #[arg(long, value_enum, default_value_t = McpProfileArg::Core)]
         profile: McpProfileArg,
         /// Extra directories requests may read or write (defaults to cwd if safe; artifact & data dirs are always allowed).
@@ -314,7 +315,7 @@ struct SetupArgs {
     /// MCP launcher command: `auto` (uses `uvx` when invoked from uvx cache), `binary`, or `uvx`.
     #[arg(long, value_enum, default_value_t = McpCmdArg::Auto)]
     mcp_command: McpCmdArg,
-    /// Tool surface advertised by MCP `tools/list`: `core` (curated 25-tool subset, default) or `full` (all 71).
+    /// Tool surface advertised by MCP `tools/list`: `core` (curated 27-tool subset, default) or `full` (all 73).
     #[arg(long, value_enum, default_value_t = McpProfileArg::Core)]
     profile: McpProfileArg,
     /// Copy skill files into harness directories instead of symlinking.
@@ -705,6 +706,24 @@ fn text_summary(v: &Value) -> String {
         }
     }
     if let Some(r) = v.get("result").and_then(Value::as_object) {
+        if op == "telescope.list" && let Some(bands) = r.get("bands").and_then(Value::as_array) {
+            s.push_str(&format!("\n  {:<15} {:<8} {:<8} {:<12} {:>9} {:>8} {:>7} {:>7}",
+                "Instrument", "Detector", "Filter", "PSF", "arcsec/px", "AB ZP", "Sky AB", "Seeing"));
+            let mut sorted: Vec<_> = bands.iter().collect();
+            sorted.sort_by(|a, b| a["instrument"].as_str().cmp(&b["instrument"].as_str())
+                .then_with(|| a["detector"].as_str().cmp(&b["detector"].as_str()))
+                .then_with(|| a["pivot_nm"].as_f64().partial_cmp(&b["pivot_nm"].as_f64()).unwrap_or(std::cmp::Ordering::Equal)));
+            for b in sorted {
+                let number = |key: &str, places: usize| b[key].as_f64().map_or_else(|| "-".into(), |x| format!("{x:.places$}"));
+                s.push_str(&format!("\n  {:<15} {:<8} {:<8} {:<12} {:>9} {:>8} {:>7} {:>7}",
+                    b["instrument"].as_str().unwrap_or("-"), b["detector"].as_str().unwrap_or("-"),
+                    b["filter"].as_str().unwrap_or("-"), b["psf_kind"].as_str().unwrap_or("supply PSF"),
+                    number("pixel_scale_arcsec", 4), number("zero_point_ab", 3),
+                    number("sky_sb_mag_arcsec2", 2), number("seeing_fwhm_arcsec", 2)));
+            }
+            s.push_str("\n  AB ZP gives 1 electron/s. Sky is in mag/arcsec² and seeing is FWHM in arcsec.");
+            return s;
+        }
         if op == "data.list" {
             if let Some(dd) = r.get("data_dir").and_then(Value::as_str) {
                 s.push_str(&format!("\n  {:<28} {dd}", "data_dir"));

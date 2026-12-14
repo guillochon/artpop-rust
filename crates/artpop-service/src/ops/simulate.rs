@@ -259,13 +259,19 @@ pub struct OutputsSpec {
 pub struct RunRequest {
     pub population: PopulationRequest,
     pub source: SourceSpec,
-    /// Shared PSF (analytic spec or imported PSF artifact); `pixel_scale_arcsec` defaults to source geometry's.
+    /// Shared PSF (analytic, per-band reference or imported PSF artifact); `pixel_scale_arcsec` defaults to source geometry's.
     #[serde(default)]
     pub psf: Option<PsfSpec>,
     #[serde(default)]
     pub instrument: Option<InstrumentSpec>,
+    /// Telescope calibration, sky, plate scale and per-band PSFs. Replaces instrument.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telescope: Option<super::telescope::Preset>,
+    #[serde(default)]
     pub observations: Vec<ObservationSpec>,
-    pub render: RenderSpec,
+    /// Telescope presets default to an artificial exposure and a zero-padded boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render: Option<RenderSpec>,
     #[serde(default)]
     pub outputs: OutputsSpec,
 }
@@ -298,8 +304,14 @@ pub struct SceneRequest {
     pub psf: Option<PsfSpec>,
     #[serde(default)]
     pub instrument: Option<InstrumentSpec>,
+    /// Telescope calibration, sky, plate scale and per-band PSFs. Replaces instrument.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telescope: Option<super::telescope::Preset>,
+    #[serde(default)]
     pub observations: Vec<ObservationSpec>,
-    pub render: RenderSpec,
+    /// Telescope presets default to an artificial exposure and a zero-padded boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render: Option<RenderSpec>,
     /// As in simulate.run, excluding population CSV exports and population/isochrone retention.
     #[serde(default)]
     pub outputs: OutputsSpec,
@@ -311,6 +323,7 @@ enum Input {
 }
 
 struct Plan {
+    telescope: Option<super::telescope::Preset>,
     input: Input,
     psf: Option<PsfSpec>,
     instrument: Option<InstrumentSpec>,
@@ -325,12 +338,21 @@ enum PreparedSource {
 }
 
 pub fn run(ctx: &Ctx, req: RunRequest) -> Result<OpOutput> {
-    render_plan(ctx, population_plan(req), false)
+    render_plan(ctx, population_plan(req)?, false)
 }
 
-fn population_plan(req: RunRequest) -> Plan {
-    let RunRequest { population, source, psf, instrument, observations, render, outputs } = req;
-    Plan { input: Input::Population(Box::new((population, source))), psf, instrument, observations, render, outputs }
+fn resolve_render(render: Option<RenderSpec>, telescope: bool) -> Result<RenderSpec> {
+    match render {
+        Some(r) => Ok(r),
+        None if telescope => Ok(RenderSpec { kind: RenderKind::Artificial, boundary: Boundary::Fill, output_zpt: zpt27() }),
+        None => Err(Error::invalid("/render", "Supply a render specification or telescope preset.")),
+    }
+}
+
+fn population_plan(req: RunRequest) -> Result<Plan> {
+    let RunRequest { population, source, psf, instrument, observations, render, outputs, telescope } = req;
+    let render = resolve_render(render, telescope.is_some())?;
+    Ok(Plan { input: Input::Population(Box::new((population, source))), psf, instrument, observations, render, outputs, telescope })
 }
 
 pub fn scene(ctx: &Ctx, req: SceneRequest) -> Result<OpOutput> {
@@ -338,19 +360,20 @@ pub fn scene(ctx: &Ctx, req: SceneRequest) -> Result<OpOutput> {
 }
 
 pub(super) fn preflight(ctx: &Ctx, op: &str, v: Value) -> Result<()> {
-    let plan = if op == "simulate.scene" { scene_plan(crate::parse_request(v, "")?)? } else { population_plan(crate::parse_request(v, "")?) };
+    let plan = if op == "simulate.scene" { scene_plan(crate::parse_request(v, "")?)? } else { population_plan(crate::parse_request(v, "")?)? };
     render_plan(ctx, plan, true).map(|_| ())
 }
 
 fn scene_plan(req: SceneRequest) -> Result<Plan> {
-    let SceneRequest { source, psf, instrument, observations, render, outputs } = req;
+    let SceneRequest { source, psf, instrument, observations, render, outputs, telescope } = req;
+    let render = resolve_render(render, telescope.is_some())?;
     if outputs.export_formats.contains(&ExportKind::Csv) {
         return Err(Error::invalid("/outputs/export_formats", "Population CSV export is only available with simulate.run."));
     }
     if outputs.retain.as_ref().is_some_and(|v| v.iter().any(|k| matches!(k, RetainKind::Isochrone | RetainKind::Population))) {
         return Err(Error::invalid("/outputs/retain", "A scene can retain source, psf and observations."));
     }
-    Ok(Plan { input: Input::Scene(source), psf, instrument, observations, render, outputs })
+    Ok(Plan { input: Input::Scene(source), psf, instrument, observations, render, outputs, telescope })
 }
 
 fn prepare_population(
@@ -469,6 +492,28 @@ fn prepare_population(
 }
 
 fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput> {
+    let mut telescope_stage = None;
+    if let Some(telescope) = &req.telescope {
+        let (scale, stage) = telescope.apply(ctx, &mut req.observations, &mut req.instrument, req.psf.is_some())?;
+        match &mut req.input {
+            Input::Population(build) => { build.1.geometry.pixel_scale_arcsec.get_or_insert(scale); }
+            Input::Scene(SceneInput::Catalog(c)) => { c.geometry.pixel_scale_arcsec.get_or_insert(scale); }
+            Input::Scene(SceneInput::Artifact(_)) => (),
+        }
+        telescope_stage = Some(stage);
+    }
+    // A top-level reference is a template. Materialize it once per actual
+    // observation, respecting any more specific per-band PSF override.
+    let reference = if matches!(req.psf, Some(PsfSpec::Build(super::psf::BuildRequest::Reference(_)))) {
+        req.psf.take()
+    } else { None };
+    for (i, obs) in req.observations.iter_mut().enumerate() {
+        if obs.psf.is_none() && let Some(PsfSpec::Build(super::psf::BuildRequest::Reference(template))) = &reference {
+            obs.psf = Some(PsfSpec::Build(super::psf::BuildRequest::Reference(template.clone())));
+        }
+        super::psf::bind_reference(&mut obs.psf, &obs.bandpass)
+            .map_err(|e| e.under(&format!("/observations/{i}/psf")))?;
+    }
     let stored_geometry: Geometry;
     let (geometry, source_spec) = match &req.input {
         Input::Population(build) => (&build.1.geometry, Some(&build.1)),
@@ -478,6 +523,9 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
             (&stored_geometry, None)
         }
     };
+    if let Some(stage) = telescope_stage.as_mut() {
+        stage["pixel_scale_arcsec"] = json!(geometry.pixel_scale("/source/geometry")?);
+    }
     if req.observations.is_empty() {
         return Err(Error::invalid("/observations", "Give at least one observation."));
     }
@@ -594,6 +642,15 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
         if req.render.kind == RenderKind::Artificial && !obs.exposure_s.is_some_and(|s| s > 0.0) {
             return Err(Error::invalid(&format!("/observations/{i}/exposure_s"), "Artificial observations need a positive exposure_s."));
         }
+    }
+    let validate_psf = |spec: &Option<PsfSpec>| match spec {
+        Some(PsfSpec::Build(psf)) => super::psf::preflight(ctx, psf, geometry.pixel_scale_arcsec),
+        Some(PsfSpec::Artifact(a)) => ctx.store().load(&a.artifact_id, "/artifact_id", &["psf"]).map(|_| ()),
+        None => Ok(()),
+    };
+    validate_psf(&req.psf).map_err(|e| e.under("/psf"))?;
+    for (i, obs) in req.observations.iter().enumerate() {
+        validate_psf(&obs.psf).map_err(|e| e.under(&format!("/observations/{i}/psf")))?;
     }
     // Resolve output directory and preflight `overwrite: false` BEFORE running heavy simulation stages.
     let out_dir_path: Option<(String, PathBuf)> = match &req.outputs.directory {
@@ -739,15 +796,6 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
     };
 
     if validate_only {
-        let validate_psf = |spec: &Option<PsfSpec>| match spec {
-            Some(PsfSpec::Build(psf)) => super::psf::preflight(ctx, psf, geometry.pixel_scale_arcsec),
-            Some(PsfSpec::Artifact(a)) => ctx.store().load(&a.artifact_id, "/artifact_id", &["psf"]).map(|_| ()),
-            None => Ok(()),
-        };
-        validate_psf(&req.psf).map_err(|e| e.under("/psf"))?;
-        for (i, obs) in req.observations.iter().enumerate() {
-            validate_psf(&obs.psf).map_err(|e| e.under(&format!("/observations/{i}/psf")))?;
-        }
         let bands = match req.input {
             Input::Population(build) => {
                 let (pop, source) = *build;
@@ -777,6 +825,9 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
     let mut artifacts = Vec::new();
     let mut stages = serde_json::Map::new();
 
+    if let Some(stage) = telescope_stage {
+        stages.insert("telescope".into(), stage);
+    }
     let is_scene = matches!(req.input, Input::Scene(_));
     let (prepared, src_id, population_output) = match req.input {
         Input::Population(build) => {
@@ -830,11 +881,15 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
         }
         None => None,
     };
+    let mut reference_stages = Vec::new();
     let mut per_band_psfs: Vec<Option<(String, Image, Value)>> = Vec::with_capacity(req.observations.len());
     for (i, obs) in req.observations.iter_mut().enumerate() {
         let band_psf = match obs.psf.take() {
             Some(spec) => {
-                let (resolved, _) = resolve_psf_spec(ctx, spec, geometry.pixel_scale_arcsec, retains(RetainKind::Psf), &format!("/observations/{i}/psf"), &mut artifacts)?;
+                let (resolved, stage) = resolve_psf_spec(ctx, spec, geometry.pixel_scale_arcsec, retains(RetainKind::Psf), &format!("/observations/{i}/psf"), &mut artifacts)?;
+                if stage["kind"] == "reference" {
+                    reference_stages.push(json!({"bandpass":obs.bandpass,"psf":stage}));
+                }
                 Some(resolved)
             }
             None => None,
@@ -842,6 +897,9 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
         per_band_psfs.push(band_psf);
     }
 
+    if !reference_stages.is_empty() {
+        stages.insert("reference_psfs".into(), Value::Array(reference_stages));
+    }
     let retain_obs = retains(RetainKind::Observations);
 
     // 4. Fused multi-band deposition (draws positions, masses, and isochrone

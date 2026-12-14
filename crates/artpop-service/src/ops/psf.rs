@@ -106,6 +106,8 @@ pub enum BuildRequest {
     Moffat(AnalyticRequest),
     /// Monochromatic pupil FFT with square-pixel integration and optional Gaussian jitter.
     Diffraction(DiffractionRequest),
+    /// Pinned instrument kernel or analytic ground seeing, matched to each band.
+    Reference(super::telescope::Reference),
 }
 
 // The registry adds its two envelope fields and additionalProperties=false at
@@ -130,7 +132,7 @@ fn build_schema(schema: &mut schemars::Schema) {
             }
         }
     }
-    properties.insert("kind".into(), json!({"type":"string","enum":["gaussian","moffat","diffraction"]}));
+    properties.insert("kind".into(), json!({"type":"string","enum":["gaussian","moffat","diffraction","reference"]}));
     schema.insert("type".into(), json!("object"));
     schema.insert("required".into(), json!(["kind"]));
     schema.insert("properties".into(), Value::Object(properties));
@@ -249,6 +251,15 @@ impl<'de> Deserialize<'de> for PsfSpec {
     }
 }
 
+/// Bind only instrument references. Explicit optical wavelengths and reusable
+/// user kernels can still be shared across different bands.
+pub(super) fn bind_reference(spec: &mut Option<PsfSpec>, band: &str) -> Result<()> {
+    if let Some(PsfSpec::Build(BuildRequest::Reference(reference))) = spec {
+        reference.bind(band)?;
+    }
+    Ok(())
+}
+
 /// Resolve an artifact or inline PSF specification into `(psf_id, kernel, metadata)` and stage summary.
 pub fn resolve_psf_spec(
     ctx: &Ctx,
@@ -290,7 +301,7 @@ pub fn resolve_psf_spec(
             } else {
                 "ephemeral-psf".into()
             };
-            stage["psf_artifact_id"] = json!(pid);
+            if retain_psf { stage["psf_artifact_id"] = json!(pid); }
             Ok(((pid, k, meta), stage))
         }
     }
@@ -330,6 +341,7 @@ fn resolve_pupil(p: &DiffractionRequest, default_pixel_scale: Option<f64>) -> Re
 
 pub(super) fn preflight(ctx: &Ctx, req: &BuildRequest, default_scale: Option<f64>) -> Result<()> {
     match req {
+        BuildRequest::Reference(p) => p.preflight(ctx, default_scale)?,
         BuildRequest::Diffraction(p) => {
             let (pupil, scale) = resolve_pupil(p, default_scale)?;
             pupil.fft_sizes(p.width, p.height, scale, ctx.exec.max_memory_bytes)?;
@@ -355,6 +367,7 @@ pub(super) fn preflight(ctx: &Ctx, req: &BuildRequest, default_scale: Option<f64
 
 fn make_kernel(ctx: &Ctx, req: BuildRequest, default_pixel_scale: Option<f64>) -> Result<(Image, Value, Value)> {
     let (k, mut meta, mut stage) = match req {
+        BuildRequest::Reference(p) => p.make(ctx, default_pixel_scale)?,
         BuildRequest::Diffraction(p) => {
             let (pupil, scale) = resolve_pupil(&p, default_pixel_scale)?;
             let (k, info) = pupil.kernel(p.width, p.height, scale, ctx.exec.max_memory_bytes)?;

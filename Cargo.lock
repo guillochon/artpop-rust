@@ -132,6 +132,7 @@ version = "0.0.7"
 dependencies = [
  "artpop-core",
  "artpop-io",
+ "flate2",
  "indexmap",
  "libc",
  "lzma-rust2",
