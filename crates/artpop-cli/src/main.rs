@@ -369,6 +369,7 @@ enum SkillsAction {
 
 #[derive(Clone, Copy, ValueEnum, PartialEq, Eq)]
 enum RgbPresetArg {
+    Balanced,
     Cluster,
     Galaxy,
     #[value(alias = "wide_mosaic")]
@@ -378,6 +379,7 @@ enum RgbPresetArg {
 
 #[derive(Clone, Copy, ValueEnum, PartialEq, Eq)]
 enum RgbWbArg {
+    Scene,
     Stars,
     Percentile,
     None,
@@ -390,7 +392,7 @@ struct RgbCliArgs {
     /// Two or more aligned FITS inputs or observation artifact IDs (`F062=path.fits`, `F062=sha256:...`, or `path.fits`).
     #[arg(required = true, num_args = 2..)]
     bands: Vec<String>,
-    /// Rendering preset (`cluster` default: stars WB, PSF-matched chroma, Malin HDR; `galaxy`: calibrated AB colors / no WB, sky-grain floor, highlight roll-off).
+    /// Rendering preset. Use balanced for mixed fields, cluster for stellar cores, galaxy to preserve calibrated colors.
     #[arg(long, value_enum, default_value_t = RgbPresetArg::Cluster)]
     preset: RgbPresetArg,
     /// Hue endpoints `BLUE,RED` in degrees (e.g. `240,15`).
@@ -2109,6 +2111,7 @@ fn run_rgb_cli(g: &Global, a: RgbCliArgs) -> i32 {
     use artpop_service::ops::image::{RgbBandCalibration, RgbPreset, collect_rgb_warnings, resolve_rgb_preset};
 
     let preset = match a.preset {
+        RgbPresetArg::Balanced => RgbPreset::Balanced,
         RgbPresetArg::Cluster => RgbPreset::Cluster,
         RgbPresetArg::Galaxy => RgbPreset::Galaxy,
         RgbPresetArg::WideMosaic => RgbPreset::WideMosaic,
@@ -2117,6 +2120,7 @@ fn run_rgb_cli(g: &Global, a: RgbCliArgs) -> i32 {
     let (def_q, def_stretch, mut adv) = resolve_rgb_preset(Some(preset));
     let q = a.q.unwrap_or(def_q);
     let stretch = a.stretch.unwrap_or(def_stretch);
+    adv.auto_dynamic_range &= a.q.is_none() && a.stretch.is_none() && !a.no_auto_stretch;
     if a.stretch.is_some() || a.no_auto_stretch {
         adv.auto_stretch = false;
     } else if a.auto_dynamic_range && a.q.is_none() {
@@ -2156,6 +2160,7 @@ fn run_rgb_cli(g: &Global, a: RgbCliArgs) -> i32 {
     }
     if let Some(wb) = a.wb {
         adv.white_balance = match wb {
+            RgbWbArg::Scene => Some(WhiteBalance::Scene),
             RgbWbArg::Stars => Some(WhiteBalance::Stars { percentile_low: 25.0, percentile_high: 90.0 }),
             RgbWbArg::Percentile => Some(WhiteBalance::Percentile { q: 99.0 }),
             RgbWbArg::None => None,
