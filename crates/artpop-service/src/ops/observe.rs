@@ -11,7 +11,7 @@ use crate::codec::{SourceLoad, image_member_owned, load_source_with, read_image}
 use crate::ops::Timings;
 use crate::ops::image::{SmoothUnits, load_psf, render_smooth, render_smooth_components};
 use crate::ops::imager::InstrumentSpec;
-use crate::ops::psf::{PsfSpec, resolve_psf_spec};
+use crate::ops::psf::{PsfSpec, ResolvedPsf, resolve_psf_spec};
 use crate::ops::source::source_mask;
 use crate::recipe::{PreparedSpatial, RecipeSource};
 use crate::store::{AffineTransform, Member};
@@ -330,7 +330,7 @@ pub fn ideal(ctx: &Ctx, mut req: IdealRequest) -> Result<OpOutput> {
                 Some(spec) => Some(resolve_psf_spec(ctx, spec, rs.geometry.pixel_scale_arcsec, true, "/psf", &mut extra_arts)?.0),
                 None => None,
             };
-            let psf_tuple = resolved_psf.as_ref().map(|(id, k, m)| (id.as_str(), k, m));
+            let psf_tuple = resolved_psf.as_ref().and_then(ResolvedPsf::stored);
             let mut out = ideal_from_recipe(
                 ctx,
                 &rs,
@@ -359,7 +359,7 @@ pub fn ideal(ctx: &Ctx, mut req: IdealRequest) -> Result<OpOutput> {
         Some(spec) => Some(resolve_psf_spec(ctx, spec, s.geometry.pixel_scale_arcsec, true, "/psf", &mut extra_arts)?.0),
         None => None,
     };
-    let psf_tuple = resolved_psf.as_ref().map(|(id, k, m)| (id.as_str(), k, m));
+    let psf_tuple = resolved_psf.as_ref().and_then(ResolvedPsf::stored);
     let scale = 10f64.powf(0.4 * req.output_zpt);
     let band_mags = s.band_column(&req.bandpass, "/bandpass")?;
     let mut flux = artpop_core::mem::zeroed_f64(band_mags.len());
@@ -666,7 +666,7 @@ pub fn artificial(ctx: &Ctx, mut req: ArtificialRequest) -> Result<OpOutput> {
                 Some(spec) => Some(resolve_psf_spec(ctx, spec, rs.geometry.pixel_scale_arcsec, true, "/psf", &mut extra_arts)?.0),
                 None => None,
             };
-            let psf_tuple = resolved_psf.as_ref().map(|(id, k, m)| (id.as_str(), k, m));
+            let psf_tuple = resolved_psf.as_ref().and_then(ResolvedPsf::stored);
             let mut out = artificial_from_recipe(
                 ctx,
                 &rs,
@@ -699,7 +699,7 @@ pub fn artificial(ctx: &Ctx, mut req: ArtificialRequest) -> Result<OpOutput> {
         Some(spec) => Some(resolve_psf_spec(ctx, spec, s.geometry.pixel_scale_arcsec, true, "/psf", &mut extra_arts)?.0),
         None => None,
     };
-    let psf_tuple = resolved_psf.as_ref().map(|(id, k, m)| (id.as_str(), k, m));
+    let psf_tuple = resolved_psf.as_ref().and_then(ResolvedPsf::stored);
     let band_mags = s.band_column(&req.bandpass, "/bandpass")?;
     let inst = req.instrument.build(ctx, "/instrument")?;
     if !inst.magnitude_system.eq_ignore_ascii_case(&s.magnitude_system) && s.magnitude_system != "unspecified" {

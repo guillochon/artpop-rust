@@ -381,7 +381,27 @@ fn adding_bands_does_not_change_sampled_masses_or_positions() {
     let rows = |p: &str| {
         e.ok("population.query", json!({ "artifact_id": p, "columns": ["initial_mass", "LSST_i"], "page": { "limit": 500 } }))["result"]["rows"].clone()
     };
-    assert_eq!(rows(&build(&iso6)), rows(&build(&iso2)));
+    let positions = |p: &str| {
+        let source = e.ok(
+            "source.build",
+            json!({
+                "population": {"artifact_id": p}, "spatial_model": {"kind":"uniform"},
+                "geometry": {"width": 31, "height": 31}, "execution": seed("0000000000000302"),
+            }),
+        );
+        e.ok(
+            "source.query",
+            json!({
+                "artifact_id": id(&source, "source_artifact_id"), "columns": ["x_pixel", "y_pixel"], "page": {"limit": 500}
+            }),
+        )["result"]["rows"]
+            .clone()
+    };
+    let (p6, p2) = (build(&iso6), build(&iso2));
+    assert_eq!(rows(&p6), rows(&p2));
+    let xy = positions(&p6);
+    assert_eq!(xy.as_array().unwrap().len(), 500);
+    assert!(xy == positions(&p2), "adding filters moved stars");
 }
 
 #[test]

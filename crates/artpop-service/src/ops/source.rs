@@ -462,7 +462,7 @@ pub fn build(ctx: &Ctx, req: BuildRequest) -> Result<OpOutput> {
     if let Some((rp, pop_id)) = maybe_recipe_pop {
         timings.lap("load_population");
         let (rs, _prep) =
-            build_recipe_source(ctx, &rp, &pop_id, &model, &req.geometry, req.offset_pixels, req.outside, req.label_type.as_deref(), req.smooth_light)?;
+            build_recipe_source(ctx, &rp, Some(&pop_id), &model, &req.geometry, req.offset_pixels, req.outside, req.label_type.as_deref(), req.smooth_light)?;
         timings.lap("sample_and_assemble");
         let mut res = recipe_source_summary(&rs);
         let (meta, members) = crate::recipe::source_recipe_bundle(
@@ -904,7 +904,7 @@ pub fn build_spatial_recipe(
 pub fn build_recipe_source(
     ctx: &Ctx,
     rp: &crate::recipe::RecipePopulation,
-    pop_id: &str,
+    pop_id: Option<&str>,
     model: &SpatialModelSpec,
     g: &Geometry,
     offset_pixels: [f64; 2],
@@ -916,7 +916,7 @@ pub fn build_recipe_source(
     let d0 = rp.components[0].distance_pc;
     let single = rp.components.iter().all(|c| (c.distance_pc - d0).abs() <= 1e-9 * d0);
     let seed = if n > 0 { ctx.seed()? } else { artpop_core::rng::Seed(0) };
-    let keys = [pop_id];
+    // Storage policy and photometric bands change artifact IDs, never the spatial draw.
     let (rec_opt, grid_weights, profile, shape, model_meta) = build_spatial_recipe(
         ctx,
         model,
@@ -927,7 +927,7 @@ pub fn build_recipe_source(
         if single { Some(d0) } else { None },
         seed,
         Some("source.position"),
-        &keys,
+        &[],
     )?;
     let spatial_rec = rec_opt.ok_or_else(|| Error::internal("Expected a spatial recipe."))?;
     // Validate label_type upfront so bad label names fail immediately.
@@ -1559,8 +1559,7 @@ fn population_source(ctx: &Ctx, p: &Population, pop_id: &str, model: &SpatialMod
     let n = p.num_stars();
     let d0 = p.components[0].distance_pc;
     let single = p.components.iter().all(|c| (c.distance_pc - d0).abs() <= 1e-9 * d0);
-    let keys = [pop_id];
-    let draws = if n > 0 { Some(spatial::Draws { seed: ctx.seed()?, stage: "source.position", keys: &keys }) } else { None };
+    let draws = if n > 0 { Some(spatial::Draws { seed: ctx.seed()?, stage: "source.position", keys: &[] }) } else { None };
     let (positions, profile, shape, model_meta) =
         sample_spatial(ctx, model, n, g, (req.offset_pixels[0], req.offset_pixels[1]), req.outside, if single { Some(d0) } else { None }, draws)?;
     let (generated, outside) = (positions.generated, positions.outside_count());

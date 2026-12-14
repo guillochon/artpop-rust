@@ -86,17 +86,17 @@ pub fn resolve_isochrone_opt(
     input: &IsochroneInput,
     pointer: &str,
     persist_inline: bool,
-) -> Result<(Isochrone, String, Option<crate::store::ArtifactRef>)> {
+) -> Result<(Isochrone, Option<String>, Option<crate::store::ArtifactRef>)> {
     match input {
-        IsochroneInput::Artifact(a) => Ok((load_isochrone(ctx, &a.artifact_id, &format!("{pointer}/artifact_id"))?, a.artifact_id.clone(), None)),
+        IsochroneInput::Artifact(a) => Ok((load_isochrone(ctx, &a.artifact_id, &format!("{pointer}/artifact_id"))?, Some(a.artifact_id.clone()), None)),
         IsochroneInput::Mist(m) => {
             let req = MistRequest::from(m);
             let iso = mist_isochrone(ctx, &req).map_err(|e| if e.path.as_deref().is_some_and(|p| p.starts_with(pointer)) { e } else { e.under(pointer) })?;
             if persist_inline {
                 let r = put_isochrone(ctx, &iso)?;
-                Ok((iso, r.artifact_id.clone(), Some(r)))
+                Ok((iso, Some(r.artifact_id.clone()), Some(r)))
             } else {
-                Ok((iso, format!("ephemeral-mist:{}:{}:{}:{}", m.version, m.log_age_yr, m.feh, m.photometric_systems.join("+")), None))
+                Ok((iso, None, None))
             }
         }
     }
@@ -104,7 +104,8 @@ pub fn resolve_isochrone_opt(
 
 /// Resolve an isochrone input; returns the isochrone and its artifact reference.
 pub fn resolve_isochrone(ctx: &Ctx, input: &IsochroneInput, pointer: &str) -> Result<(Isochrone, String, Option<crate::store::ArtifactRef>)> {
-    resolve_isochrone_opt(ctx, input, pointer, true)
+    let (iso, id, artifact) = resolve_isochrone_opt(ctx, input, pointer, true)?;
+    Ok((iso, id.ok_or_else(|| Error::internal("Missing persisted isochrone ID."))?, artifact))
 }
 
 fn ten_pc() -> Quantity {
@@ -204,7 +205,8 @@ pub fn build_recipe_population(
     req: &BuildRequest,
     stage_key: &str,
 ) -> Result<(crate::recipe::RecipePopulation, String, Option<crate::store::ArtifactRef>)> {
-    build_recipe_population_opt(ctx, req, stage_key, true)
+    let (rp, id, artifact) = build_recipe_population_opt(ctx, req, stage_key, true)?;
+    Ok((rp, id.ok_or_else(|| Error::internal("Missing persisted isochrone ID."))?, artifact))
 }
 
 pub fn build_recipe_population_opt(
@@ -212,7 +214,7 @@ pub fn build_recipe_population_opt(
     req: &BuildRequest,
     stage_key: &str,
     persist_inline_iso: bool,
-) -> Result<(crate::recipe::RecipePopulation, String, Option<crate::store::ArtifactRef>)> {
+) -> Result<(crate::recipe::RecipePopulation, Option<String>, Option<crate::store::ArtifactRef>)> {
     if !req.resolved && req.mag_limit.is_some() {
         return Err(Error::invalid("/mag_limit", "Omit mag_limit when resolved is false (smooth-only mode)."));
     }

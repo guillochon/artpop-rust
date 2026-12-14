@@ -262,7 +262,19 @@ pub(super) fn bind_reference(spec: &mut Option<PsfSpec>, band: &str) -> Result<(
     Ok(())
 }
 
-/// Resolve an artifact or inline PSF specification into `(psf_id, kernel, metadata)` and stage summary.
+pub struct ResolvedPsf {
+    pub artifact_id: Option<String>,
+    pub kernel: Image,
+    pub metadata: Value,
+}
+
+impl ResolvedPsf {
+    pub fn stored(&self) -> Option<(&str, &Image, &Value)> {
+        Some((self.artifact_id.as_deref()?, &self.kernel, &self.metadata))
+    }
+}
+
+/// Resolve an artifact or inline PSF specification and summarize the effective kernel.
 pub fn resolve_psf_spec(
     ctx: &Ctx,
     spec: PsfSpec,
@@ -270,7 +282,7 @@ pub fn resolve_psf_spec(
     retain_psf: bool,
     pointer: &str,
     artifacts: &mut Vec<crate::store::ArtifactRef>,
-) -> Result<((String, Image, Value), Value)> {
+) -> Result<(ResolvedPsf, Value)> {
     match spec {
         PsfSpec::Artifact(a) => {
             let (k, meta) = load_psf(ctx, &a.artifact_id, &format!("{pointer}/artifact_id"))?;
@@ -288,22 +300,20 @@ pub fn resolve_psf_spec(
                 );
             }
             let stage = json!({ "psf_artifact_id": a.artifact_id, "width": k.width, "height": k.height, "kind": meta.get("kind") });
-            Ok(((a.artifact_id, k, meta), stage))
+            Ok((ResolvedPsf { artifact_id: Some(a.artifact_id), kernel: k, metadata: meta }, stage))
         }
         PsfSpec::Build(p) => {
             let (k, meta, mut stage) = make_kernel(ctx, p, default_pixel_scale).map_err(|e| e.under(pointer))?;
             let pid = if retain_psf {
                 let r = ctx.put("psf", meta.clone(), vec![image_member("kernel", &k, "fraction")], vec![]).map_err(|e| e.under(pointer))?;
                 let id = r.artifact_id.clone();
+                stage["psf_artifact_id"] = json!(id);
                 artifacts.push(r);
-                id
+                Some(id)
             } else {
-                "ephemeral-psf".into()
+                None
             };
-            if retain_psf {
-                stage["psf_artifact_id"] = json!(pid);
-            }
-            Ok(((pid, k, meta), stage))
+            Ok((ResolvedPsf { artifact_id: pid, kernel: k, metadata: meta }, stage))
         }
     }
 }

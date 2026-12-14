@@ -15,7 +15,7 @@ use crate::ops::image::{RgbOverrideFields, RgbPreset, SmoothUnits, collect_rgb_w
 use crate::ops::imager::InstrumentSpec;
 use crate::ops::population::{BuildRequest as PopulationRequest, MagFrame, build_recipe_population_opt, put_recipe_population};
 pub use crate::ops::psf::PsfSpec;
-use crate::ops::psf::resolve_psf_spec;
+use crate::ops::psf::{ResolvedPsf, resolve_psf_spec};
 use crate::ops::source::{SpatialModelSpec, build_recipe_source, recipe_source_summary};
 use crate::recipe::{PreparedSpatial, RecipePopulation, RecipeSource};
 use crate::store::{AffineTransform, Bundle, Member};
@@ -170,9 +170,12 @@ pub struct OutputsSpec {
     /// Directory for exported files and replayable simulation.json (omit to keep artifacts only).
     #[serde(default)]
     pub directory: Option<String>,
-    /// Artifacts to retain in the store (default: all four stages; pass `[]` to skip disk artifacts).
+    /// Keep all applicable stages by default. Use `[]` for exports only.
+    /// A retained source or population also stores its dependencies.
+    /// Without a directory, a requested RGB preview is always stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retain: Option<Vec<RetainKind>>,
+    /// Extra files to write in the output directory. Defaults to FITS unless RGB is requested.
     #[serde(default)]
     pub export_formats: Vec<ExportKind>,
     /// Optional subset of FITS planes to export for artificial observations
@@ -180,7 +183,7 @@ pub struct OutputsSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fits_planes: Option<Vec<String>>,
     /// Render a presentation-grade RGB composite PNG directly from the simulated bands (default: none).
-    /// When set with `outputs.directory` and empty `export_formats`, FITS files are NOT written unless requested.
+    /// Include `fits` in `export_formats` to save the individual bands alongside the composite.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rgb: Option<SimulateRgbSpec>,
     /// Also export variance planes for artificial observations.
@@ -342,7 +345,7 @@ fn prepare_population(
     retains: impl Fn(RetainKind) -> bool,
     stages: &mut serde_json::Map<String, Value>,
     artifacts: &mut Vec<crate::store::ArtifactRef>,
-) -> Result<(PreparedSource, String, RecipePopulation, String)> {
+) -> Result<(PreparedSource, Option<String>, RecipePopulation, Option<String>)> {
     // Build a streaming population recipe.
     // When an inline MIST isochrone omits `filters` and the isochrone artifact is not retained,
     // automatically restrict conversion to only the bands actually used by this simulation
@@ -383,14 +386,14 @@ fn prepare_population(
         artifacts.push(i);
     }
     let pop_ref = if retains(RetainKind::Population) || retains(RetainKind::Source) {
-        let r = put_recipe_population(ctx, &rp, vec![iso_id.clone()]).map_err(|e| e.under("/population"))?;
+        let r = put_recipe_population(ctx, &rp, iso_id.iter().cloned().collect()).map_err(|e| e.under("/population"))?;
         let id = r.artifact_id.clone();
         if retains(RetainKind::Population) {
             artifacts.push(r);
         }
-        id
+        Some(id)
     } else {
-        format!("ephemeral-pop:{iso_id}")
+        None
     };
     let mut pop_stage = json!({
         "filters": rp.filters,
@@ -410,7 +413,7 @@ fn prepare_population(
     let (rs, prep_spatial) = build_recipe_source(
         ctx,
         &rp,
-        &pop_ref,
+        pop_ref.as_deref(),
         &source.spatial_model,
         &source.geometry,
         source.offset_pixels,
@@ -438,14 +441,14 @@ fn prepare_population(
         if let Some(inline) = &source.inline_stars {
             meta["render_overlay"] = json!({"inline_stars":inline, "offset_pixels":source.offset_pixels, "outside":source.outside});
         }
-        let r = ctx.put("source", meta, members, vec![pop_ref.clone()]).map_err(|e| e.under("/source"))?;
+        let r = ctx.put("source", meta, members, pop_ref.iter().cloned().collect()).map_err(|e| e.under("/source"))?;
         let id = r.artifact_id.clone();
         src_stage["source_artifact_id"] = json!(id);
         src_stage["population_artifact_id"] = json!(pop_ref);
         artifacts.push(r);
-        id
+        Some(id)
     } else {
-        format!("ephemeral-src:{pop_ref}")
+        None
     };
     stages.insert("source".into(), src_stage);
 
@@ -1214,9 +1217,9 @@ fn execute_plan(ctx: &Ctx, mut req: Plan, camera: Camera) -> Result<OpOutput> {
                 let a = super::source::put_source(ctx, s.clone(), vec![])?;
                 summary["source_artifact_id"] = json!(a.artifact_id);
                 artifacts.push(a.clone());
-                a.artifact_id
+                Some(a.artifact_id)
             } else {
-                "ephemeral-catalog".to_owned()
+                None
             };
             stages.insert("source".into(), summary);
             (PreparedSource::Catalog(Box::new(s)), id, None)
@@ -1235,7 +1238,7 @@ fn execute_plan(ctx: &Ctx, mut req: Plan, camera: Camera) -> Result<OpOutput> {
             };
             summary["source_artifact_id"] = json!(id);
             stages.insert("source".into(), summary);
-            (prepared, id, None)
+            (prepared, Some(id), None)
         }
     };
     let (geometry, magnitude_system, bands, smooth_components) = match &prepared {
@@ -1251,7 +1254,7 @@ fn execute_plan(ctx: &Ctx, mut req: Plan, camera: Camera) -> Result<OpOutput> {
     }
 
     // 3. PSF(s): resolve shared PSF (analytic or imported artifact) plus any per-band overrides.
-    let psf_in_mem: Option<(String, Image, Value)> = match req.psf.take() {
+    let psf_in_mem: Option<ResolvedPsf> = match req.psf.take() {
         Some(spec) => {
             let (resolved, stage) = resolve_psf_spec(ctx, spec, geometry.pixel_scale_arcsec, retains(RetainKind::Psf), "/psf", &mut artifacts)?;
             stages.insert("psf".into(), stage);
@@ -1260,7 +1263,7 @@ fn execute_plan(ctx: &Ctx, mut req: Plan, camera: Camera) -> Result<OpOutput> {
         None => None,
     };
     let mut reference_stages = Vec::new();
-    let mut per_band_psfs: Vec<Option<(String, Image, Value)>> = Vec::with_capacity(req.observations.len());
+    let mut per_band_psfs: Vec<Option<ResolvedPsf>> = Vec::with_capacity(req.observations.len());
     for (i, obs) in req.observations.iter_mut().enumerate() {
         let band_psf = match obs.psf.take() {
             Some(spec) => {
@@ -1366,9 +1369,9 @@ fn execute_plan(ctx: &Ctx, mut req: Plan, camera: Camera) -> Result<OpOutput> {
                 field_signal = f.points(i, &obs.bandpass, band_specs[i].1, sampling, &mut img)?;
             }
             let edge = if render_kind == RenderKind::Artificial && (st.deposited > 0 || inline_meta_ref.is_some() || field.is_some()) {
-                kernel.map_or(0.0, |(_, k, meta)| {
+                kernel.map_or(0.0, |psf| {
                     let peak = field.as_ref().and_then(|f| f.screened_peak(i, &img));
-                    super::observe::point_edge_signal(&img, k, meta, peak)
+                    super::observe::point_edge_signal(&img, &psf.kernel, &psf.metadata, peak)
                 })
             } else { 0.0 };
             let units = match render_kind {
@@ -1383,13 +1386,13 @@ fn execute_plan(ctx: &Ctx, mut req: Plan, camera: Camera) -> Result<OpOutput> {
             }
             timings.lap("smooth");
 
-            let mut inputs = vec![src_id.clone()];
+            let mut inputs: Vec<_> = src_id.iter().cloned().collect();
             let mut convolution = Value::Null;
-            if let Some((pid, k, kmeta)) = kernel {
+            if let Some(ResolvedPsf { artifact_id: pid, kernel: k, metadata: kmeta }) = kernel {
                 let (out, info) = convolve::convolve(&img, k, boundary, Method::Auto, true).map_err(|e| e.under(&p))?;
                 img = out;
                 convolution = json!({ "psf_artifact_id": pid, "info": info, "psf": kmeta });
-                inputs.push(pid.clone());
+                inputs.extend(pid.iter().cloned());
             }
             timings.lap("convolve");
 
@@ -1548,7 +1551,7 @@ fn execute_plan(ctx: &Ctx, mut req: Plan, camera: Camera) -> Result<OpOutput> {
                 "selected": selected_signal, "in_frame": target_signal, "difference": selected_signal-target_signal,
                 "unit": if render_kind==RenderKind::Ideal {unit.as_str()} else {"counts"},
             });
-            if let Some((_,_,meta)) = kernel {
+            if let Some(ResolvedPsf { metadata: meta, .. }) = kernel {
                 summary["fwhm_pixels"] = meta.get("measured_fwhm_pixels").or_else(||meta.get("fwhm_pixels")).cloned().unwrap_or_default();
             }
             if field.is_some() {
@@ -1742,7 +1745,7 @@ fn execute_plan(ctx: &Ctx, mut req: Plan, camera: Camera) -> Result<OpOutput> {
     let mut res = json!({
         "population_artifact_id": population_output.as_ref().filter(|_| retains(RetainKind::Population)).map(|(_, id)| id),
         "source_artifact_id": if retains(RetainKind::Source) { json!(src_id) } else { Value::Null },
-        "psf_artifact_id": psf_in_mem.filter(|_| !is_scene || retains(RetainKind::Psf)).map(|(id, _, _)| id),
+        "psf_artifact_id": psf_in_mem.and_then(|psf| psf.artifact_id),
         "stages": stages,
     });
     if let Some(p) = rgb_path_out {

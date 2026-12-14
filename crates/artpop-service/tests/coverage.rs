@@ -178,6 +178,41 @@ fn simulate_population_end_to_end() {
 }
 
 #[test]
+fn retention_changes_only_stored_products() {
+    let e = Env::new("simulate-retention");
+    let iso = e.fixture_isochrone();
+    let render = |name: &str, retain: Value| {
+        let out = e.path(name);
+        let r = e.ok(
+            "simulate",
+            json!({
+                "population": {"isochrone": {"artifact_id": iso}, "normalization": {"kind":"count", "value": 100}},
+                "source": {"spatial_model": {"kind":"uniform"}, "geometry": {"width":31, "height":31, "pixel_scale_arcsec":0.2}},
+                "psf": {"kind":"gaussian", "fwhm":{"value":1.4,"unit":"pixel"}, "width":7, "height":7},
+                "observations": [{"bandpass":"LSST_i"}], "render": {"kind":"ideal"},
+                "outputs": {"directory":out, "retain":retain},
+                "execution": seed("0000000000000a02"),
+            }),
+        );
+        let file = std::path::Path::new(&out).join("LSST_i_image.fits");
+        let pixels = artpop_io::fits::read_image(&file, None, None).unwrap().image.data;
+        (r, pixels)
+    };
+    let (all, expected) = render("all", Value::Null);
+    let (only_obs, actual) = render("only-obs", json!(["observations"]));
+    assert!(actual == expected, "retention changed the image");
+    assert!(only_obs["result"]["psf_artifact_id"].is_null());
+    assert!(only_obs["result"]["stages"]["source"]["provenance"]["population_artifact_id"].is_null());
+    assert_eq!(only_obs["result"]["stages"]["population"]["isochrone_artifact_id"], iso);
+    let inputs = |r: &Value| {
+        let obs = &r["result"]["stages"]["observations"][0]["observation_artifact_id"];
+        e.ok("artifact.inspect", json!({"artifact_id":obs}))["result"]["manifest"]["inputs"].clone()
+    };
+    assert_eq!(inputs(&only_obs), json!([]));
+    assert_eq!(inputs(&all), json!([id(&all, "source_artifact_id"), id(&all, "psf_artifact_id")]));
+}
+
+#[test]
 fn king_psf_transform_effective_area_inline_stars_per_band_simulate_and_hdr_rgb() {
     let e = Env::new("roman-upgrades");
     let iso = e.fixture_isochrone();
