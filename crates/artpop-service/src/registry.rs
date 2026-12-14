@@ -27,7 +27,8 @@ pub const PRODUCE: Effects = Effects { read_only: false, writes_artifacts: true,
 pub const EXPORT: Effects = Effects { read_only: false, writes_artifacts: false, writes_files: true, network: false, destructive: false, idempotent: false };
 /// Writes into the configured data cache.
 pub const DATA: Effects = Effects { read_only: false, writes_artifacts: false, writes_files: true, network: false, destructive: false, idempotent: true };
-pub const REFERENCE: Effects = Effects { network: true, writes_files: true, ..PRODUCE };
+pub const REFERENCE: Effects = Effects { network: true, writes_files: true, idempotent: false, ..PRODUCE };
+const SIMULATION: Effects = Effects { destructive: true, ..REFERENCE };
 pub const NETWORK: Effects = Effects { read_only: false, writes_artifacts: false, writes_files: true, network: true, destructive: false, idempotent: true };
 /// Job control (state changes in the job store).
 pub const JOB: Effects = Effects { read_only: false, writes_artifacts: true, writes_files: false, network: false, destructive: false, idempotent: false };
@@ -82,7 +83,7 @@ impl OperationDef {
                 p.insert("schema_version".into(), json!({ "const": "1", "description": "Request schema version." }));
                 p.insert(
                     "execution".into(),
-                    json!({ "$ref": "#/$defs/ExecutionSpec", "description": if self.stochastic { "Required: provide execution.seed for this stochastic operation." } else { "Optional execution controls and limits." } }),
+                    json!({ "$ref": "#/$defs/ExecutionSpec", "description": if self.stochastic { "Set execution.seed when sampling stars, generating fields or simulating detector noise." } else { "Optional execution controls and limits." } }),
                 );
             }
             let req = m.entry("required").or_insert_with(|| json!([]));
@@ -111,7 +112,7 @@ macro_rules! op {
             schema: || serde_json::to_value(schemars::schema_for!($req)).unwrap(),
             handler: |ctx, v| {
                 let req: $req = crate::parse_request(v, "")?;
-                let resolved = serde_json::to_value(&req).unwrap_or(Value::Null);
+                let resolved = if ctx.exec.compact { Value::Null } else { serde_json::to_value(&req).unwrap_or(Value::Null) };
                 let mut out = $handler(ctx, req)?;
                 out.resolved = resolved;
                 Ok(out)
@@ -188,7 +189,7 @@ fn build() -> Vec<OperationDef> {
         op!("image.embed", image::EmbedRequest, image::embed, PRODUCE, false, "light", "Add or place an image into another at a pixel center with clipping (FITS headers preserved)."),
         op!("image.combine", image::CombineRequest, image::combine, PRODUCE, false, "light", "Linear combination of same-geometry images with unit and band checks."),
         op!("image.preview", image::PreviewRequest, image::preview, PRODUCE, false, "light", "Percentile-clipped PNG preview of an image or observation plane."),
-        op!("image.rgb", image::RgbRequest, image::rgb, PRODUCE, false, "light", "Asinh/HDR RGB composite PNG from three RGB planes or N wavelength-ordered bands (OKLab saturation, Malin diffuse HDR, PSF-matched chroma, white balancing)."),
+        op!("image.rgb", image::RgbRequest, image::rgb, Effects {writes_files:true, destructive:true,idempotent:false,..PRODUCE}, false, "light", "Asinh/HDR RGB composite PNG from three RGB planes or N wavelength-ordered bands (OKLab saturation, Malin diffuse HDR, PSF-matched chroma, white balancing)."),
         op!("plot.render", image::PlotRequest, image::plot, PRODUCE, false, "light", "SVG color-magnitude, HR, spatial, or IMF plot."),
         op!("observe.ideal", observe::IdealRequest, observe::ideal, REFERENCE, false, "moderate", "Noise-free observation: stars and smooth light in flux units, optionally PSF-convolved."),
         op!("observe.artificial", observe::ArtificialRequest, observe::artificial, REFERENCE, true, "heavy", "Detector observation: expected counts, sky, Poisson and read noise, calibrated image, variances."),
@@ -199,7 +200,7 @@ fn build() -> Vec<OperationDef> {
         op!("artifact.import", artifact::ImportRequest, artifact::import, PRODUCE, false, "moderate", "Import a FITS image, CSV catalog/positions, or portable bundle directory as a validated artifact."),
         op!("artifact.export", artifact::ExportRequest, artifact::export, EXPORT, false, "moderate", "Export an artifact member to FITS, CSV, JSON, PNG/SVG, or a portable bundle directory."),
         op!("artifact.clone", artifact::CloneRequest, artifact::clone, PRODUCE, false, "light", "Return an alias for an immutable artifact, optionally exporting a physical copy."),
-        op!("simulate.scene", simulate::SceneRequest, simulate::scene, REFERENCE, true, "heavy", "Render a source artifact or inline observed catalog in multiple bands with optional field stars, background galaxies, dust, PSFs, noise and RGB/FITS output. Seed artificial observations and generated fields."),
+        op!("simulate.scene", simulate::SceneRequest, simulate::scene, SIMULATION, true, "heavy", "Render a source artifact or inline observed catalog in multiple bands with optional field stars, background galaxies, dust, PSFs, noise and RGB/FITS output. Seed artificial observations and generated fields."),
         OperationDef {
             // Estimates consume the resolved population directly, before a render plan exists.
             validate: |v| {
@@ -207,9 +208,9 @@ fn build() -> Vec<OperationDef> {
                 req.bind_filters()?;
                 Ok(serde_json::to_value(req).unwrap_or(Value::Null))
             },
-            ..op!("simulate.run", simulate::RunRequest, simulate::run, REFERENCE, true, "heavy", "Render a stellar population, optional field layers, telescope optics and one or more observations with exports.")
+            ..op!("simulate.run", simulate::RunRequest, simulate::run, SIMULATION, true, "heavy", "Render a stellar population, optional field layers, telescope optics and one or more observations with exports.")
         },
-        op!("job.submit", jobs::SubmitRequest, jobs::submit, JOB, false, "light", "Submit a producing operation as a durable background job (idempotency keys supported)."),
+        op!("job.submit", jobs::SubmitRequest, jobs::submit, Effects {network:true, writes_files:true, destructive:true, ..JOB}, false, "light", "Submit a producing operation as a durable background job (idempotency keys supported)."),
         op!("job.status", jobs::StatusRequest, jobs::status, QUERY, false, "light", "State, stage, and timing of a job."),
         op!("job.cancel", jobs::CancelRequest, jobs::cancel, JOB, false, "light", "Request cooperative cancellation of a job."),
         op!("job.result", jobs::ResultRequest, jobs::result, QUERY, false, "light", "Completed result envelope of a job, or a typed not-ready/cancelled/failed response."),

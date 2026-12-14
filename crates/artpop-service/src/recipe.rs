@@ -860,6 +860,7 @@ impl RecipeSource {
         prebuilt_spatial: Option<&PreparedSpatial>,
         max_grid_pixels: u64,
         invalid: InvalidPolicy,
+        sampling: artpop_core::image::PointSampling,
     ) -> Result<(Image, DepositStats, usize)> {
         let owned_prep;
         let prep = match prebuilt_spatial {
@@ -869,7 +870,7 @@ impl RecipeSource {
                 &owned_prep
             }
         };
-        let mut dep = Depositor::new(conv, out_w, out_h)?;
+        let mut dep = sampling.depositor(conv,out_w,out_h)?;
         let n_gen = self.recipe.spatial.generated_count();
         if n_gen == 0 {
             let (img, st) = dep.finish();
@@ -1090,12 +1091,13 @@ impl RecipeSource {
         prebuilt_spatial: Option<&PreparedSpatial>,
         max_grid_pixels: u64,
         invalid: InvalidPolicy,
+        sampling: artpop_core::image::PointSampling,
     ) -> Result<Vec<(Image, DepositStats, usize)>> {
         let nb = band_specs.len();
         if nb <= 1 {
             return band_specs
                 .iter()
-                .map(|&(bi, scale)| self.deposit_streaming(Some(bi), Some(scale), conv, out_w, out_h, prebuilt_spatial, max_grid_pixels, invalid))
+                .map(|&(bi, scale)| self.deposit_streaming(Some(bi), Some(scale), conv, out_w, out_h, prebuilt_spatial, max_grid_pixels, invalid, sampling))
                 .collect();
         }
         let single_unfiltered = self.recipe.pop_recipes.len() == 1
@@ -1105,7 +1107,7 @@ impl RecipeSource {
             // General fallback (batched/cutoff/multi-component): reuse streaming path per band.
             return band_specs
                 .iter()
-                .map(|&(bi, scale)| self.deposit_streaming(Some(bi), Some(scale), conv, out_w, out_h, prebuilt_spatial, max_grid_pixels, invalid))
+                .map(|&(bi, scale)| self.deposit_streaming(Some(bi), Some(scale), conv, out_w, out_h, prebuilt_spatial, max_grid_pixels, invalid, sampling))
                 .collect();
         }
         let owned_prep;
@@ -1116,7 +1118,7 @@ impl RecipeSource {
                 &owned_prep
             }
         };
-        let mut deps: Vec<Depositor> = (0..nb).map(|_| Depositor::new(conv, out_w, out_h)).collect::<Result<_>>()?;
+        let mut deps: Vec<Depositor> = (0..nb).map(|_| sampling.depositor(conv,out_w,out_h)).collect::<Result<_>>()?;
         let n_gen = self.recipe.spatial.generated_count();
         if n_gen == 0 {
             return Ok(deps.into_iter().map(|d| { let (img, st) = d.finish(); (img, st, 0) }).collect());

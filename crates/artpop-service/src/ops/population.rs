@@ -62,13 +62,8 @@ fn ab() -> String {
     "AB".into()
 }
 
-/// Resolve an isochrone input; when `persist_inline` is false, inline MIST selections
-/// are resolved purely in memory without writing an isochrone artifact to disk.
-pub fn resolve_isochrone_opt(ctx: &Ctx, input: &IsochroneInput, pointer: &str, persist_inline: bool) -> Result<(Isochrone, String, Option<crate::store::ArtifactRef>)> {
-    match input {
-        IsochroneInput::Artifact(a) => Ok((load_isochrone(ctx, &a.artifact_id, &format!("{pointer}/artifact_id"))?, a.artifact_id.clone(), None)),
-        IsochroneInput::Mist(m) => {
-            let req = MistRequest {
+impl From<&MistInline> for MistRequest {
+    fn from(m:&MistInline) -> Self { MistRequest {
                 version: m.version.clone(),
                 rotation: m.rotation,
                 alpha_enhancement: m.alpha_enhancement,
@@ -79,7 +74,16 @@ pub fn resolve_isochrone_opt(ctx: &Ctx, input: &IsochroneInput, pointer: &str, p
                 magnitude_system: m.magnitude_system.clone(),
                 missing_zeropoint: m.missing_zeropoint,
                 data_dir: m.data_dir.clone(),
-            };
+            } }
+}
+
+/// Resolve an isochrone input; when `persist_inline` is false, inline MIST selections
+/// are resolved purely in memory without writing an isochrone artifact to disk.
+pub fn resolve_isochrone_opt(ctx: &Ctx, input: &IsochroneInput, pointer: &str, persist_inline: bool) -> Result<(Isochrone, String, Option<crate::store::ArtifactRef>)> {
+    match input {
+        IsochroneInput::Artifact(a) => Ok((load_isochrone(ctx, &a.artifact_id, &format!("{pointer}/artifact_id"))?, a.artifact_id.clone(), None)),
+        IsochroneInput::Mist(m) => {
+            let req = MistRequest::from(m);
             let iso = mist_isochrone(ctx, &req).map_err(|e| if e.path.as_deref().is_some_and(|p| p.starts_with(pointer)) { e } else { e.under(pointer) })?;
             if persist_inline {
                 let r = put_isochrone(ctx, &iso)?;

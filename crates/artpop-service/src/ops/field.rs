@@ -7,7 +7,7 @@ use crate::{Ctx, codec::SourceData, store::Store, types::Geometry};
 use artpop_core::{
     error::{Error, ErrorCode, Result},
     filters::find_band,
-    image::{Image, InvalidPolicy, deposit},
+    image::{Image, InvalidPolicy},
     rng::{Seed, Stream},
     spatial::OutsidePolicy,
 };
@@ -175,8 +175,8 @@ impl FieldSpec {
         let mut catalogs = vec![];
         let mut storage = dust_bytes.saturating_add(galaxy_bytes);
         if let Some(csv) = self.csv.take() {
-            let c = catalog_request(g, None, Some(csv))
-                .prepare(ctx, ctx.exec.max_stars - total)
+            let (c,cost) = catalog_request(g, None, Some(csv))
+                .scan(ctx, ctx.exec.max_stars - total,available_bytes.saturating_sub(storage),validate_only,false)
                 .map_err(|e| e.under("/field"))?;
             for o in obs {
                 if find_band(&c.bands, &o.bandpass).is_none() {
@@ -187,14 +187,8 @@ impl FieldSpec {
                     ));
                 }
             }
-            let extra = if c.x.is_empty() {
-                0
-            } else {
-                8 * (pixels + c.x.len() as u64) * obs.len() as u64
-            };
-            storage = storage.saturating_add(extra).saturating_add(
-                (c.smooth.len() as u64).saturating_mul(1024 + 2048 * obs.len() as u64),
-            );
+            let extra = if cost.points == 0 { 0 } else { 8 * pixels * obs.len() as u64 };
+            storage = storage.saturating_add(extra).saturating_add(cost.bytes);
             if storage > available_bytes {
                 return Err(limit("Field CSV working planes exceed max_memory_bytes."));
             }
@@ -202,7 +196,7 @@ impl FieldSpec {
         }
         let seed = match self.seed {
             Some(s) => Seed(s),
-            None if !synthetic || validate_only => Seed(0),
+            None if !synthetic => Seed(0),
             None => ctx.seed()?,
         };
         let info = json!({
@@ -309,6 +303,7 @@ impl Field {
         i: usize,
         band: &str,
         scale: f64,
+        sampling: artpop_core::image::PointSampling,
         image: &mut Image,
     ) -> Result<f64> {
         let mut flux = 0.;
@@ -334,7 +329,7 @@ impl Field {
                 .iter()
                 .map(|m| scale * 10f64.powf(-0.4 * m))
                 .collect();
-            let (extra, stats) = deposit(
+            let (extra, stats) = sampling.deposit(
                 c.geometry.coordinates,
                 image.width,
                 image.height,

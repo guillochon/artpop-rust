@@ -300,8 +300,13 @@ fn find_grid_exact(grid: &[f64], val: f64) -> Option<f64> {
     grid.iter().copied().find(|&g| (g - val).abs() < 1e-9)
 }
 
-/// Select (and if needed 1D/2D interpolate/join) a MIST v2.5 or v1.2 isochrone from registered data.
-pub fn mist_isochrone(ctx: &Ctx, req: &MistRequest) -> Result<Isochrone> {
+struct GridSelection {
+    ver: mist::MistVersion, feh_exact: Option<f64>, afe_exact: Option<f64>,
+    feh_bracket: (f64,f64), afe_bracket: (f64,f64),
+    age_index: usize, nominal_age:f64, target:Option<MagSystem>,
+}
+
+fn select_grid(req:&MistRequest) -> Result<GridSelection> {
     let ver = mist::MistVersion::parse(&req.version, "/version")?;
     if !mist::ROTATIONS.contains(&req.rotation) {
         return Err(Error::invalid("/rotation", "Rotation must be 0.0 or 0.4."));
@@ -361,6 +366,50 @@ pub fn mist_isochrone(ctx: &Ctx, req: &MistRequest) -> Result<Isochrone> {
         }
     }
 
+    Ok(GridSelection {ver,feh_exact,afe_exact,feh_bracket,afe_bracket,age_index,nominal_age,target})
+}
+
+pub(super) fn requirements(ctx:&Ctx, req:&MistRequest) -> Result<Value> {
+    let GridSelection {ver,feh_bracket:(lo,hi),afe_bracket:(a,b),..}=select_grid(req)?;
+    let mut systems=vec![];
+    for (i,raw) in req.photometric_systems.iter().enumerate() {
+        let path=format!("/photometric_systems/{i}");
+        let system=match ver {
+            mist::MistVersion::V2_5 => mist::canonical_v2_5_system(raw),
+            mist::MistVersion::V1_2 => catalog().canonical_system(raw),
+        }.ok_or_else(||Error::invalid(&path,format!("Unknown MIST system '{raw}'.")))?;
+        let cached=match data::load_manifest_for(ctx,&req.data_dir,ver,req.rotation,system,&path) {
+            Ok(m)=>Some(m),
+            Err(e) if e.code == ErrorCode::DataMissing => None,
+            Err(e)=>return Err(e),
+        };
+        let mut present=vec![];
+        let mut missing=vec![];
+        for corner in [(lo,a),(lo,b),(hi,a),(hi,b)] {
+            if let Some(entry) = cached.as_ref().and_then(|m|m.files.iter().find(|f|
+                (f.rotation-req.rotation).abs()<1e-6 && (f.feh-corner.0).abs()<1e-6 && (f.afe-corner.1).abs()<1e-6)) {
+                if !present.iter().any(|v:&Value|v["file"]==entry.name) {
+                    present.push(json!({"file":entry.name, "recorded_sha256":entry.sha256}));
+                }
+            } else if !missing.contains(&corner) {
+                missing.push(corner);
+            }
+        }
+        let sizes=if missing.is_empty(){Some((0,0))} else if ver==mist::MistVersion::V2_5 {
+            data::mirror_sizes(system,req.rotation,&missing)
+        } else {None};
+        systems.push(json!({"photometric_system":system,"version":ver.as_str(),"rotation":req.rotation,
+            "feh_bounds":[lo,hi],"alpha_bounds":[a,b],"missing_feh_alpha":missing,"registered":missing.is_empty(),
+            "default_mirror_bytes":sizes.map(|v|v.0),"expanded_bytes":sizes.map(|v|v.1),
+            "manifest_id":cached.as_ref().map(|m|&m.manifest_id),"registered_files":present,
+            "default_index_pin":(ver==mist::MistVersion::V2_5 && sizes.is_some_and(|v|v.0>0)).then_some(data::PINNED_MIST_V2_5_MIRROR_INDEX_SHA256)}));
+    }
+    Ok(json!(systems))
+}
+
+/// Select (and if needed 1D/2D interpolate/join) a MIST v2.5 or v1.2 isochrone from registered data.
+pub fn mist_isochrone(ctx: &Ctx, req: &MistRequest) -> Result<Isochrone> {
+    let GridSelection {ver,feh_exact,afe_exact,feh_bracket,afe_bracket,age_index,nominal_age,target}=select_grid(req)?;
     let cat = catalog();
     let mut combined: Option<Isochrone> = None;
     let mut provenance = Vec::new();

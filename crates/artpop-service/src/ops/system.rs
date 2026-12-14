@@ -38,6 +38,7 @@ pub fn capabilities(ctx: &Ctx, req: CapabilitiesRequest) -> Result<OpOutput> {
     Ok(OpOutput::new(json!({
         "engine": "artpop-rust",
         "engine_version": artpop_core::ENGINE_VERSION,
+        "source_revision": option_env!("ARTPOP_BUILD_REVISION"),
         "schema_version": crate::SCHEMA_VERSION,
         "algorithm_profiles": [artpop_core::ALGORITHM_PROFILE],
         "upstream_reference": { "package": "ArtPop", "version": "0.1.2", "commit": "38a886906ed175d0205bf48b6dc03f54aeb4a81a" },
@@ -93,10 +94,19 @@ pub fn schema(_ctx: &Ctx, req: SchemaRequest) -> Result<OpOutput> {
         SchemaSide::Input => d.input_schema(),
         SchemaSide::Output => envelope_schema(),
     };
-    Ok(OpOutput::new(json!({ "operation": d.id, "mcp_tool": d.mcp_name(), "side": req.side, "schema": schema, "example": example(d.id) })))
+    Ok(OpOutput::new(json!({ "operation": d.id, "mcp_tool": d.mcp_name(), "side": req.side, "schema": schema, "example": example(d.id), "example_kind":example_kind(d.id) })))
 }
 
-/// Executable request examples for discovery (used by `system.schema`, CLI
+/// Only promise no-setup execution for examples exercised in offline CI.
+pub fn example_kind(id:&str)->&'static str {
+    match id {
+        "simulate.scene" | "source.catalog" | "imf.evaluate" | "imf.integrate" | "imf.sample"
+        | "psf.build" | "filters.list" | "filters.inspect" | "system.capabilities" | "system.schema" => "offline",
+        _ => "template",
+    }
+}
+
+/// Request templates for discovery (used by `system.schema`, CLI
 /// `--help`, `artpop-rust example`, and MCP schema resources).
 pub fn example(id: &str) -> Value {
     let seed = json!({ "seed": "000000000000002a" });
@@ -266,6 +276,13 @@ pub fn example(id: &str) -> Value {
         "artifact.export" => json!({ "schema_version": "1", "artifact_id": "sha256:...", "destination": "output/LSST_i_image.fits", "format": "fits", "plane": "image", "overwrite": true }),
         "job.submit" => json!({ "schema_version": "1", "operation": "imf.sample", "request": { "schema_version": "1", "count": 100000, "execution": seed } }),
         "job.status" | "job.cancel" | "job.result" => json!({ "schema_version": "1", "job_id": "job-..." }),
+        "isochrone.interpolate" => json!({"schema_version":"1","artifact_id":"sha256:...","y_column":"LSST_i","x_values":[0.6,0.8]}),
+        "isochrone.invert" => json!({"schema_version":"1","artifact_id":"sha256:...","band":"LSST_i","magnitudes":[4.,5.]}),
+        "isochrone.magnitude-limit" => json!({"schema_version":"1","artifact_id":"sha256:...","band":"LSST_i","frac_num_sampled":0.1}),
+        "isochrone.nearest" => json!({"schema_version":"1","artifact_id":"sha256:...","masses":[0.6,0.8]}),
+        "isochrone.weights" | "artifact.clone" => json!({"schema_version":"1","artifact_id":"sha256:..."}),
+        "population.surface-density" => json!({"schema_version":"1","surface_brightness":23., "mean_mag":5.,"distance":{"value":5.,"unit":"Mpc"},"pixel_scale_arcsec":0.2}),
+        "spatial.evaluate" => json!({"schema_version":"1","model":{"kind":"plummer","x0":0.,"y0":0.,"amplitude":1.,"scale_radius":2.},"x":[0.,1.],"y":[0.,0.]}),
         _ => json!({ "schema_version": "1" }),
     }
 }
@@ -298,6 +315,7 @@ pub fn validate(ctx: &Ctx, mut req: ValidateRequest) -> Result<OpOutput> {
         svc: ctx.svc, exec: exec.clone(), operation: d.id,
         warnings: Default::default(), seed_used: Default::default(), data_ids: Default::default(),
     };
+    let mut plan = Value::Null;
     match d.id {
         "telescope.fetch" => crate::parse_request::<super::telescope::FetchRequest>(resolved.clone(), "/request")?
             .preflight(&nested).map_err(|e| e.under("/request"))?,
@@ -311,21 +329,19 @@ pub fn validate(ctx: &Ctx, mut req: ValidateRequest) -> Result<OpOutput> {
         }
         "source.catalog" => {
             let catalog: super::catalog::CatalogRequest = crate::parse_request(resolved.clone(), "/request")?;
-            catalog.prepare(&nested, exec.max_stars).map_err(|e| e.under("/request"))?;
+            catalog.scan(&nested, exec.max_stars,exec.max_memory_bytes,true,true).map_err(|e| e.under("/request"))?;
         }
-        "source.build" => super::source::preflight(&nested, crate::parse_request(resolved.clone(), "/request")?, exec.max_grid_pixels)
+        "source.build" => super::source::preflight(&nested, crate::parse_request(resolved.clone(), "/request")?)
             .map_err(|e| e.under("/request"))?,
         "simulate.run" | "simulate.scene" => {
-            super::simulate::preflight(&nested, d.id, resolved.clone(), super::simulate::Action::Validate).map_err(|e| e.under("/request"))?;
+            plan = super::simulate::preflight(&nested, d.id, resolved.clone(), super::simulate::Action::Validate).map_err(|e| e.under("/request"))?;
         }
         _ => {}
     }
     let mut warnings = Vec::new();
-    let field_seed = resolved.get("field").is_some_and(|f| f.is_object() && f["seed"].is_null() &&
-        (!f["preset"].is_null() || ["dust_av","stars_per_arcmin2","galaxies_per_arcmin2"].iter().any(|k| f[k].as_f64().is_some_and(|v| v>0.0))));
-    let needs_seed = field_seed || match d.id {
-        "simulate.scene" => resolved.pointer("/render/kind").and_then(Value::as_str).unwrap_or("artificial") == "artificial",
-        "simulate.run" => resolved["population"]["resolved"] != false || resolved["render"]["kind"] != "ideal",
+    let needs_seed = match d.id {
+        // Simulation preflight has already resolved the actual stochastic stages.
+        "simulate.run" | "simulate.scene" => false,
         "population.build" => resolved["resolved"] != false,
         "source.build" => resolved.get("uniform_surface_brightness").is_some() ||
             resolved.get("population").is_some_and(|p| p["resolved"] != false),
@@ -348,7 +364,11 @@ pub fn validate(ctx: &Ctx, mut req: ValidateRequest) -> Result<OpOutput> {
         m.insert("schema_version".into(), json!("1"));
         m.insert("execution".into(), serde_json::to_value(&exec).unwrap());
     }
-    Ok(OpOutput::new(json!({ "operation": d.id, "valid": true, "resolved_request": full, "notes": warnings })))
+    let mut report=json!({"operation":d.id,"valid":true,"notes":warnings});
+    if !ctx.exec.compact { report["resolved_request"]=full; }
+    if !plan.is_null() { report["plan"]=plan; }
+    ctx.warnings.borrow_mut().extend(nested.warnings.into_inner());
+    Ok(OpOutput::new(report))
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -494,9 +514,10 @@ pub fn estimate(ctx: &Ctx, mut req: EstimateRequest) -> Result<OpOutput> {
         }
         "source.catalog" => {
             let catalog: super::catalog::CatalogRequest = crate::parse_request(resolved, "/request")?;
-            let s = catalog.prepare(ctx, exec.max_stars).map_err(|e| e.under("/request"))?;
+            let (s,cost) = catalog.scan(ctx, exec.max_stars,exec.max_memory_bytes,true,true).map_err(|e| e.under("/request"))?;
             est["image_pixels"] = json!(s.geometry.width as u64 * s.geometry.height as u64);
-            est["catalog_rows_retained"] = json!(s.components.len());
+            est["catalog_rows_retained"] = json!(cost.rows);
+            est["working_catalog_bytes"]=json!(cost.bytes);
         }
         "spatial.grid-build" | "spatial.sample" | "source.build" => {
             let w = resolved.get("width").or_else(|| resolved.pointer("/geometry/width")).and_then(Value::as_u64).unwrap_or(0);

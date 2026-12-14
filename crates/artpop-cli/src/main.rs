@@ -22,22 +22,11 @@ use std::path::PathBuf;
     about = "High-performance artificial stellar populations and mock astronomical images (Rust port of ArtPop 0.1.2)",
     long_about = None,
     after_help = "\
-Quick start:
-  uvx artpop-rust generate 'an ancient globular cluster observed with the Roman Space Telescope'
-  artpop-rust skill simulate-astro-object               Print the end-to-end simulation skill directly in this session
-  artpop-rust init ./artpop-rust-simulation             Create a project workspace with bundled Agent Skills (zero restart needed)
-  artpop-rust setup                                     Auto-detect AI harnesses, install skills, and register MCP
-  artpop-rust rgb out.png F062=a.fits F106=b.fits F184=c.fits --preset cluster
-  artpop-rust telescope list --format text              Browse telescope presets and available PSFs offline
-  artpop-rust operations [DOMAIN]                       List all 73 operations (or filter by domain)
-  artpop-rust <domain> --help                           List operations in a domain (e.g. `population --help`)
-  artpop-rust <domain> <action> --help                  Show fields, defaults, and example for any operation
-  artpop-rust example <operation>                       Print a ready-to-run JSON request for any operation
-  artpop-rust population build --input pop.json --seed 42 --format text
-  artpop-rust batch --input -                           Stream JSONL requests over one warm cached process
-  artpop-rust clean                                     Prune cached artifacts from the artifact store
-  artpop-rust mcp serve                                 Start the MCP stdio server for AI agents
-  artpop-rust mcp config                                Print a ready-to-paste MCP client configuration"
+Discover operations:
+  artpop-rust operations --help
+  artpop-rust simulate --help
+  artpop-rust <domain> <action> --help
+  artpop-rust <domain> <action> --help <field.path>"
 )]
 struct Cli {
     #[command(flatten)]
@@ -105,12 +94,12 @@ enum Command {
         /// Optional domain filter (e.g. `population`, `source`, `image`, `observe`).
         domain: Option<String>,
     },
-    /// Print a ready-to-run JSON request example for an operation (pipeable into `invoke --input -`).
+    /// Print a JSON request template example for an operation (pipeable into `invoke --input -`).
     Example {
         /// Operation ID (e.g. `simulate.run`) or MCP tool name.
         operation: String,
     },
-    /// Print a self-contained one-shot simulation brief for a coding agent (`uvx artpop-rust generate '<object>'`).
+    /// Print a compact simulation brief for a coding agent (`uvx artpop-rust generate '<object>'`).
     Generate(GenerateArgs),
     /// Create/initialize a project simulation workspace with bundled Agent Skills (default: project scope, zero restart).
     Init(InitArgs),
@@ -207,7 +196,7 @@ enum McpAction {
     Serve {
         #[arg(long, default_value = "stdio")]
         transport: String,
-        /// Tool surface advertised by `tools/list`: `core` (curated 27-tool subset, default) or `full` (all 73).
+        /// Tool surface advertised by `tools/list`: `core` (curated subset, default) or `full` (all operations).
         #[arg(long, value_enum, default_value_t = McpProfileArg::Core)]
         profile: McpProfileArg,
         /// Extra directories requests may read or write (defaults to cwd if safe; artifact & data dirs are always allowed).
@@ -315,7 +304,7 @@ struct SetupArgs {
     /// MCP launcher command: `auto` (uses `uvx` when invoked from uvx cache), `binary`, or `uvx`.
     #[arg(long, value_enum, default_value_t = McpCmdArg::Auto)]
     mcp_command: McpCmdArg,
-    /// Tool surface advertised by MCP `tools/list`: `core` (curated 27-tool subset, default) or `full` (all 73).
+    /// Tool surface advertised by MCP `tools/list`: `core` (curated subset, default) or `full` (all operations).
     #[arg(long, value_enum, default_value_t = McpProfileArg::Core)]
     profile: McpProfileArg,
     /// Copy skill files into harness directories instead of symlinking.
@@ -841,15 +830,55 @@ fn print_wrapped_fields(items: &[String], indent: &str, max_width: usize) {
     println!("{line}");
 }
 
+/// Traverse schema references, nullable alternatives, tagged unions and arrays
+/// without baking generated definition names into the CLI or the skills.
+fn print_field_help(d: &registry::OperationDef, path: &str) -> i32 {
+    fn visit<'a>(root: &'a Value, node: &'a Value, parts: &[&str], hits: &mut Vec<&'a Value>, depth: usize) {
+        if depth > 64 { return; }
+        if let Some(target) = node.get("$ref").and_then(Value::as_str).and_then(|r| r.strip_prefix('#')).and_then(|r|root.pointer(r)) {
+            visit(root,target,parts,hits,depth+1);
+        } else if parts.is_empty() {
+            if !hits.contains(&node) { hits.push(node); }
+        } else if let Some(child) = node.get("properties").and_then(|p|p.get(parts[0])) {
+            visit(root,child,&parts[1..],hits,depth+1);
+        } else if let Some(item) = node.get("items") {
+            visit(root,item,parts,hits,depth+1);
+        } else {
+            for key in ["anyOf","oneOf","allOf"] {
+                for child in node.get(key).and_then(Value::as_array).into_iter().flatten() {
+                    visit(root,child,parts,hits,depth+1);
+                }
+            }
+        }
+    }
+    let root = d.input_schema();
+    let mut hits = vec![];
+    visit(&root, &root, &path.split('.').collect::<Vec<_>>(),&mut hits,0);
+    if hits.is_empty() { eprintln!("Unknown field '{path}' in {}.",d.id); return 2; }
+    let mut answer = Vec::new();
+    for item in hits {
+        let mut field = resolve_schema_ref(&root,item).unwrap_or(item).clone();
+        if let Some(obj)=field.as_object_mut() {
+            for key in ["default","description"] {
+                if let Some(v)=item.get(key) { obj.insert(key.into(), v.clone()); }
+            }
+        }
+        answer.push(field);
+    }
+    println!("{}",serde_json::to_string_pretty(&answer).unwrap());
+    0
+}
+
 /// Format schema-driven human help for a single operation.
 fn print_operation_help(d: &registry::OperationDef) {
     let (domain, action) = d.id.split_once('.').unwrap_or((d.id, ""));
     println!("{}  (MCP tool: {})", d.id, d.mcp_name());
     println!("  {}\n", d.summary);
     println!("Usage:");
+    println!("  artpop-rust {domain} {action} --help FIELD[.SUBFIELD]");
     println!(
         "  artpop-rust {domain} {action} [--input FILE|-] [--set KEY=JSON]... [--override KEY=JSON]...{}",
-        if d.stochastic { " --seed HEX|INT|--random-seed" } else { "" }
+        if d.stochastic { " [--seed HEX|INT|--random-seed]" } else { "" }
     );
     if matches!(d.id, "system.estimate" | "system.validate") {
         println!("  artpop-rust {domain} {action} --operation simulate.run --input simulation.json");
@@ -914,7 +943,7 @@ fn print_operation_help(d: &registry::OperationDef) {
     if !lim_parts.is_empty() {
         println!("Limits: {} (default service limits; inspect via `system.capabilities`, tighten via `execution.*`)\n", lim_parts.join(", "));
     }
-    println!("Example JSON (`artpop-rust example {}`):", d.id);
+    println!("Example JSON (`artpop-rust example {}`, {}):", d.id, artpop_service::ops::system::example_kind(d.id));
     let ex = artpop_service::ops::system::example(d.id);
     println!("{}", serde_json::to_string_pretty(&ex).unwrap());
 }
@@ -966,7 +995,7 @@ fn run_operation(g: &Global, svc: &Service, operation: &str, args: &RequestArgs)
 enum DomainParsed {
     Run(String, RequestArgs),
     DomainHelp(String),
-    OpHelp(String),
+    OpHelp(String, Option<String>),
 }
 
 fn parse_domain(args: &[String], g: &mut Global) -> Result<DomainParsed, String> {
@@ -976,8 +1005,8 @@ fn parse_domain(args: &[String], g: &mut Global) -> Result<DomainParsed, String>
     }
     let (action, flags) = rest.split_first().unwrap();
     let op = format!("{domain}.{action}");
-    if flags.iter().any(|f| f == "--help" || f == "-h") {
-        return Ok(DomainParsed::OpHelp(op));
+    if let Some(i) = flags.iter().position(|f| f == "--help" || f == "-h") {
+        return Ok(DomainParsed::OpHelp(op, flags.get(i+1).filter(|s| !s.starts_with('-')).cloned()));
     }
     let mut ra = RequestArgs::default();
     let mut it = flags.iter().peekable();
@@ -1220,10 +1249,14 @@ fn main() {
         }
         Command::Domain(args) => match parse_domain(&args, &mut g) {
             Ok(DomainParsed::DomainHelp(domain)) => print_domain_help(&domain),
-            Ok(DomainParsed::OpHelp(op)) => match registry::find(&op) {
+            Ok(DomainParsed::OpHelp(op, path)) => match registry::find(&op) {
                 Some(d) => {
-                    print_operation_help(d);
-                    0
+                    if let Some(path) = path {
+                        print_field_help(d, &path)
+                    } else {
+                        print_operation_help(d);
+                        0
+                    }
                 }
                 None => {
                     eprintln!("Unknown operation '{op}'. Run `artpop-rust operations` for the list.");
@@ -1414,8 +1447,12 @@ fn main() {
             }
         },
         Command::Worker { action: WorkerAction::RunJob { job_dir } } => {
-            let svc = Service::new(config(&g));
-            artpop_service::ops::jobs::run_job(&svc, &job_dir)
+            let Some(policy) = std::env::var("ARTPOP_WORKER_CONFIG").ok()
+                .and_then(|s| serde_json::from_str::<ServiceConfig>(&s).ok()) else {
+                eprintln!("Missing or invalid parent worker configuration.");
+                std::process::exit(3);
+            };
+            artpop_service::ops::jobs::run_job(&Service::new(policy), &job_dir)
         }
     };
     std::process::exit(code);
@@ -1732,7 +1769,7 @@ fn run_skills_cli(g: &Global, action: SkillsAction) -> i32 {
             let want_text = matches!(g.format, Some(Format::Text)) || (g.format.is_none() && std::io::stdout().is_terminal() && !g.pretty);
             if want_text {
                 for s in setup::BUNDLED_SKILLS {
-                    println!("{:24} {}", s.name, s.description);
+                    println!("{:24} {}", s.name, s.description());
                 }
             } else {
                 let items: Vec<Value> = setup::BUNDLED_SKILLS
@@ -1740,7 +1777,7 @@ fn run_skills_cli(g: &Global, action: SkillsAction) -> i32 {
                     .map(|s| {
                         json!({
                             "name": s.name,
-                            "description": s.description,
+                            "description": s.description(),
                             "files": s.files.iter().map(|f| f.rel_path).collect::<Vec<_>>(),
                         })
                     })

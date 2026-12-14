@@ -141,6 +141,10 @@ pub struct SubmitRequest {
 }
 
 pub fn submit(ctx: &Ctx, req: SubmitRequest) -> Result<OpOutput> {
+    if ctx.config().ephemeral {
+        return Err(Error::invalid("/operation", "Durable jobs require a persistent artifact store."));
+    }
+    let policy = serde_json::to_string(ctx.config()).map_err(|e| Error::internal(format!("Cannot encode worker configuration: {e}")))?;
     let def = crate::registry::find(&req.operation).ok_or_else(|| Error::invalid("/operation", format!("Unknown operation '{}'.", req.operation)))?;
     if def.domain() == "job" {
         return Err(Error::invalid("/operation", "Jobs cannot submit job operations."));
@@ -196,10 +200,10 @@ pub fn submit(ctx: &Ctx, req: SubmitRequest) -> Result<OpOutput> {
     }
     let exe = std::env::current_exe().map_err(|e| Error::internal(format!("Cannot locate the worker executable: {e}")))?;
     let mut cmd = std::process::Command::new(exe);
-    cmd.arg("worker").arg("run-job").arg("--job-dir").arg(&dir).arg("--artifact-dir").arg(root);
-    if let Some(d) = &ctx.config().data_dir {
-        cmd.arg("--data-dir").arg(d);
-    }
+    // The trusted parent provides the policy directly. Never reconstruct
+    // it from the writable job directory or permissive CLI defaults.
+    cmd.arg("worker").arg("run-job").arg("--job-dir").arg(&dir)
+        .env("ARTPOP_WORKER_CONFIG", policy);
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::fs::File::create(dir.join("worker.log")).map(std::process::Stdio::from).unwrap_or(std::process::Stdio::null()));
     #[cfg(unix)]
     {

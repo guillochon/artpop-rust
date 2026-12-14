@@ -196,7 +196,7 @@ pub fn sample(ctx: &Ctx, req: SampleRequest) -> Result<OpOutput> {
         }
         (None, Some(d)) => {
             let dist = req.distance.as_ref().map(|q| crate::units::length_pc(q, "/distance")).transpose()?;
-            let (rec, grid_w, _, _, m) = crate::ops::source::build_spatial_recipe(ctx, d, n, &req.geometry, offset, req.outside, dist, seed, "spatial.sample", &["distribution"])?;
+            let (rec, grid_w, _, _, m) = crate::ops::source::build_spatial_recipe(ctx, d, n, &req.geometry, offset, req.outside, dist, seed, Some("spatial.sample"), &["distribution"])?;
             (rec, grid_w, m, vec![])
         }
         _ => return Err(Error::invalid("/grid", "Give exactly one of grid or distribution.")),

@@ -167,7 +167,7 @@ async fn mcp_session_matches_cli_artifacts() {
     use rmcp::model::{CallToolRequestParams, ReadResourceRequestParams};
     use rmcp::transport::{ConfigureCommandExt, TokioChildProcess};
     let d = Dir::new("mcp");
-    let art = d.0.join("mcp-art");
+    let art = d.0.join("art");
     let transport = TokioChildProcess::new(tokio::process::Command::new(BIN).configure(|c| {
         c.args(["--artifact-dir", art.to_str().unwrap(), "mcp", "serve", "--profile", "full"]);
     }))
@@ -176,7 +176,7 @@ async fn mcp_session_matches_cli_artifacts() {
     let info = client.peer_info().unwrap();
     assert_eq!(info.server_info.as_ref().unwrap().name, "artpop-rust");
     let tools = client.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 73);
+    assert_eq!(tools.len(), artpop_service::registry::all().len());
     let t = tools.iter().find(|t| t.name == "artpop_population_build").unwrap();
     assert!(t.output_schema.is_some());
     assert_eq!(t.input_schema["additionalProperties"], json!(false));
@@ -198,6 +198,17 @@ async fn mcp_session_matches_cli_artifacts() {
         .await
         .unwrap();
     assert_eq!(outside.is_error, Some(true));
+
+    // A detached worker must enforce exactly the same roots as this MCP process.
+    let dest = d.0.join("outside.csv");
+    let request = json!({"schema_version":"1","artifact_id":env["result"]["masses_artifact_id"],"destination":dest,"format":"csv"});
+    let submitted = client.call_tool(CallToolRequestParams::new("artpop_job_submit").with_arguments(
+        json!({"operation":"artifact.export","request":request}).as_object().unwrap().clone())).await.unwrap().structured_content.unwrap();
+    let job = submitted["result"]["job_id"].as_str().expect("job accepted");
+    let status = wait_for(&d.0,job,&["failed","succeeded"],Duration::from_secs(30));
+    let error = &status["result"]["job"]["error"];
+    assert!(error.to_string().contains("outside the configured file roots"),"{status}");
+    assert!(!dest.exists());
 
     let caps = client.read_resource(ReadResourceRequestParams::new("artpop://capabilities")).await.unwrap();
     assert!(!caps.contents.is_empty());
@@ -236,7 +247,7 @@ fn mcp_protocol_revisions_negotiate() {
         ]);
         let init = msgs.iter().find(|m| m["id"] == 1).unwrap();
         assert_eq!(init["result"]["protocolVersion"], v);
-        assert_eq!(msgs.iter().find(|m| m["id"] == 2).unwrap()["result"]["tools"].as_array().unwrap().len(), 73);
+        assert_eq!(msgs.iter().find(|m| m["id"] == 2).unwrap()["result"]["tools"].as_array().unwrap().len(), artpop_service::registry::all().len());
     }
     let meta = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": { "name": "raw", "version": "0" }, "io.modelcontextprotocol/clientCapabilities": {} });
     let msgs = run(&[
@@ -458,7 +469,7 @@ async fn mcp_core_profile_and_config_defaults() {
     let cmd_txt = String::from_utf8(cmd_out.stdout).unwrap();
     assert!(cmd_txt.trim().ends_with("mcp serve"), "{cmd_txt}");
 
-    // Default `mcp serve` uses `--profile core` (27 tools), defaults data/artifacts to $ARTPOP_HOME,
+    // Default `mcp serve` uses `--profile core`, defaults data/artifacts to $ARTPOP_HOME,
     // and still executes non-core operations if called directly by name.
     let transport = TokioChildProcess::new(tokio::process::Command::new(BIN).configure(|c| {
         c.env("ARTPOP_HOME", &fake_home);
@@ -1041,11 +1052,11 @@ fn generate_cli_emits_self_contained_brief_and_json() {
         .unwrap();
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let md = String::from_utf8(out.stdout).unwrap();
-    assert!(md.contains("# artpop-rust One-Shot Simulation Brief"), "{md}");
+    assert!(md.contains("simulate --help"), "{md}");
     assert!(md.contains("an ancient globular cluster observed with the Roman Space Telescope"), "{md}");
-    assert!(md.contains("mist-v1.2-vvcrit0.4-WFIRST"), "{md}");
+    assert!(md.contains("system --help"), "{md}");
     assert!(md.contains("observatory-roman-wfi"), "{md}");
-    assert!(md.contains("Simulating Stellar Populations & Astronomical Scenes"), "{md}");
+    assert!(md.contains("telescope --help"), "{md}");
     assert!(!md.contains("name: simulate-astro-object"), "frontmatter should be stripped");
     assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0, "generate must be read-only by default");
 
@@ -1092,9 +1103,8 @@ fn generate_cli_emits_self_contained_brief_and_json() {
     assert!(oos.status.success());
     let oos_val: Value = serde_json::from_slice(&oos.stdout).unwrap();
     assert!(oos_val["out_of_scope_hint"].as_str().is_some());
-    let oos_md = oos_val["instructions"].as_str().unwrap();
-    assert!(oos_md.contains("Scope check:"), "{oos_md}");
-    assert!(!oos_md.contains("photometric_system=<SYS>"), "{oos_md}");
+    assert!(oos_val.get("instructions").is_none());
+    assert!(oos_val["discovery_command"].is_null());
 
     // 2c. Non-PNG file extensions on `-o` fail with exit code 2, while versioned dir names work.
     let bad_ext = Command::new(BIN)
@@ -1168,7 +1178,7 @@ fn generate_cli_emits_self_contained_brief_and_json() {
         .unwrap();
     assert!(in_ws_out.status.success());
     let in_ws_out_md = String::from_utf8(in_ws_out.stdout).unwrap();
-    assert!(in_ws_out_md.contains("do not re-run `init`"), "{in_ws_out_md}");
+    assert!(!in_ws_out_md.contains(" init --help"), "{in_ws_out_md}");
     assert!(!in_ws_out_md.contains("only run"), "{in_ws_out_md}");
 
     // 7. Running `generate` from a subdirectory (`output/`) detects the enclosing workspace.

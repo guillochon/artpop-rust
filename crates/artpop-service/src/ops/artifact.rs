@@ -278,52 +278,7 @@ pub fn export(ctx: &Ctx, req: ExportRequest) -> Result<OpOutput> {
             }
             let (height, width) = (info.shape[0], info.shape[1]);
             let unit = info.unit.clone().unwrap_or_default();
-            use artpop_io::fits::Key;
-            let mut keys: Vec<(&str, Key, &str)> = vec![
-                ("BUNIT", Key::Str(fits_key_str(&unit)), "pixel unit"),
-                ("PLANE", Key::Str(fits_key_str(&member)), "artpop-rust plane"),
-                ("ARTPOPID", Key::Str(req.artifact_id.trim_start_matches("sha256:").to_string()), "artifact SHA-256"),
-                ("ARTPOPV", Key::Str(format!("artpop-rust {}", artpop_core::ENGINE_VERSION)), "engine"),
-                ("ALGPROF", Key::Str(artpop_core::ALGORITHM_PROFILE.into()), "algorithm profile"),
-            ];
-            if let Some(b) = meta.get("bandpass").and_then(Value::as_str) {
-                keys.push(("BANDPASS", Key::Str(fits_key_str(b)), "filter"));
-                keys.push(("FILTER", Key::Str(fits_key_str(b)), "filter bandpass"));
-            }
-            if let Some(ms) = meta.get("magnitude_system").and_then(Value::as_str) {
-                keys.push(("MAGSYS", Key::Str(fits_key_str(ms)), "magnitude system"));
-            }
-            for (k, field, c) in [("ZPT", "zpt", "magnitude zero point"), ("EXPTIME", "exposure_s", "exposure [s]"), ("SKYCNTS", "sky_counts", "sky counts per pixel"), ("CALIB", "calibration", "flux per count"), ("RDNOISE", "read_noise", "read noise [e-]")] {
-                if let Some(v) = meta.get(field).and_then(Value::as_f64) {
-                    keys.push((k, Key::F64(v), c));
-                }
-            }
-            if let Some(c) = meta.pointer("/geometry/coordinates").and_then(Value::as_str) {
-                keys.push(("PIXCONV", Key::Str(c.into()), "pixel coordinate convention"));
-            }
-            let cards: Vec<String> = meta.get("fits_cards").and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
-            if let Some(ps) = meta.pointer("/geometry/pixel_scale_arcsec").and_then(Value::as_f64)
-                && ps > 0.0
-                && ps.is_finite()
-            {
-                keys.push(("PIXSCALE", Key::F64(ps), "pixel scale [arcsec/pixel]"));
-                let has_wcs = cards.iter().any(|c| c.starts_with("CTYPE1") || c.starts_with("CD1_1") || c.starts_with("CDELT1"));
-                if !has_wcs {
-                    let deg = ps / 3600.0;
-                    keys.push(("WCSAXES", Key::I64(2), "synthetic tangent-plane WCS"));
-                    keys.push(("RADESYS", Key::Str("ICRS".into()), "synthetic coordinate reference frame"));
-                    keys.push(("CTYPE1", Key::Str("RA---TAN".into()), "tangent-plane RA"));
-                    keys.push(("CTYPE2", Key::Str("DEC--TAN".into()), "tangent-plane Dec"));
-                    keys.push(("CUNIT1", Key::Str("deg".into()), "axis 1 unit"));
-                    keys.push(("CUNIT2", Key::Str("deg".into()), "axis 2 unit"));
-                    keys.push(("CRPIX1", Key::F64((width as f64 + 1.0) * 0.5), "reference pixel X (1-based)"));
-                    keys.push(("CRPIX2", Key::F64((height as f64 + 1.0) * 0.5), "reference pixel Y (1-based)"));
-                    keys.push(("CRVAL1", Key::F64(0.0), "synthetic reference RA [deg]"));
-                    keys.push(("CRVAL2", Key::F64(0.0), "synthetic reference Dec [deg]"));
-                    keys.push(("CDELT1", Key::F64(-deg), "pixel scale along axis 1 [deg/pixel]"));
-                    keys.push(("CDELT2", Key::F64(deg), "pixel scale along axis 2 [deg/pixel]"));
-                }
-            }
+            let (keys,cards) = fits_header(width,height,&unit,&member,Some(&req.artifact_id),meta);
             if dest.exists() && !req.overwrite {
                 return Err(Error::invalid("/destination", format!("{} exists; set overwrite to replace it.", dest.display())));
             }
@@ -555,31 +510,9 @@ fn file_or_dir_bytes(p: &Path) -> u64 {
     std::fs::read_dir(p).map(|rd| rd.flatten().filter_map(|e| e.metadata().ok()).map(|m| m.len()).sum()).unwrap_or(0)
 }
 
-/// Export an in-memory f64 image (optionally applying an exact affine transform
-/// on the fly in 2 MiB chunks) directly to FITS atomically, without reading
-/// from the artifact store.
-/// Export an in-memory f64 image slice (optionally applying an exact affine
-/// transform on the fly in 2 MiB chunks) directly to FITS atomically.
-#[allow(clippy::too_many_arguments)]
-pub fn export_fits_slice_in_memory(
-    dest: &Path,
-    overwrite: bool,
-    width: usize,
-    height: usize,
-    data: &[f64],
-    affine: Option<crate::store::AffineTransform>,
-    artifact_id: Option<&str>,
-    member: &str,
-    unit: &str,
-    meta: &Value,
-    compute_digest: bool,
-) -> Result<String> {
-    if dest.exists() && !overwrite {
-        return Err(Error::invalid("/destination", format!("{} exists; set overwrite to replace it.", dest.display())));
-    }
-    if let Some(p) = dest.parent() {
-        std::fs::create_dir_all(p).map_err(|e| Error::io(e.to_string()))?;
-    }
+type FitsKeys = Vec<(&'static str, artpop_io::fits::Key, &'static str)>;
+
+fn fits_header(width:usize,height:usize,unit:&str,member:&str,artifact_id:Option<&str>,meta:&Value) -> (FitsKeys,Vec<String>) {
     use artpop_io::fits::Key;
     let mut keys: Vec<(&str, Key, &str)> = vec![
         ("BUNIT", Key::Str(fits_key_str(unit)), "pixel unit"),
@@ -634,6 +567,32 @@ pub fn export_fits_slice_in_memory(
             keys.push(("CDELT2", Key::F64(deg), "pixel scale along axis 2 [deg/pixel]"));
         }
     }
+    (keys,cards)
+}
+
+/// Export an in-memory f64 image slice (optionally applying an exact affine
+/// transform on the fly in 2 MiB chunks) directly to FITS atomically.
+#[allow(clippy::too_many_arguments)]
+pub fn export_fits_slice_in_memory(
+    dest: &Path,
+    overwrite: bool,
+    width: usize,
+    height: usize,
+    data: &[f64],
+    affine: Option<crate::store::AffineTransform>,
+    artifact_id: Option<&str>,
+    member: &str,
+    unit: &str,
+    meta: &Value,
+    compute_digest: bool,
+) -> Result<String> {
+    if dest.exists() && !overwrite {
+        return Err(Error::invalid("/destination", format!("{} exists; set overwrite to replace it.", dest.display())));
+    }
+    if let Some(p) = dest.parent() {
+        std::fs::create_dir_all(p).map_err(|e| Error::io(e.to_string()))?;
+    }
+    let (keys,cards) = fits_header(width,height,unit,member,artifact_id,meta);
     let tmp = tmp_path(dest);
     let streamed = (|| -> Result<String> {
         let mut writer = artpop_io::fits::ImageWriter::create_with_digest(&tmp, width, height, &keys, &cards, compute_digest)?;

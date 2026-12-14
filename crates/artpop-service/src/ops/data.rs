@@ -775,6 +775,31 @@ fn clean_stale_staging(dir: &Path, id: &str) {
     }
 }
 
+const PINNED_INDEX: &[u8] = include_bytes!("../../../../data/mist-v2.5-index.json");
+
+/// Read the same pinned manifest as the downloader. Never contact the
+/// mirror for an estimate, or count an upstream fallback as a small slice.
+pub(super) fn mirror_sizes(system: &str, rotation: f64, missing: &[(f64,f64)]) -> Option<(u64,u64)> {
+    static INDEX: std::sync::OnceLock<MirrorIndex> = std::sync::OnceLock::new();
+    let index = INDEX.get_or_init(|| serde_json::from_slice(PINNED_INDEX).expect("bundled MIST index"));
+    let entries = &index.systems.get(system)?.files;
+    let mut wire = 0;
+    let mut expanded = 0;
+    for &(feh,afe) in missing {
+        let f = entries.iter().find(|f|f.rotation==rotation && f.feh==feh && f.afe==afe)?;
+        wire += f.compressed_bytes;
+        expanded += f.bytes;
+    }
+    Some((wire, expanded))
+}
+
+#[test]
+fn mirror_costs_match_pinned_release() {
+    assert_eq!(sha256_hex(PINNED_INDEX), PINNED_MIST_V2_5_MIRROR_INDEX_SHA256);
+    assert_eq!(mirror_sizes("LSST",0.4,&[(-0.25,0.),(0.,0.)]).unwrap().1,86177572);
+    assert!(mirror_sizes("LSST",0.,&[(0.,0.)]).is_none());
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct MirrorIndex {
     schema_version: String,
@@ -1125,6 +1150,9 @@ fn try_fetch_v2_5_mirror(
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
     let index_url = resolve_mirror_index_url(mirror_override);
+    let index_bytes = if index_url == DEFAULT_MIST_V2_5_MIRROR_INDEX_URL {
+        PINNED_INDEX.to_vec()
+    } else {
     let idx_agent = http_agent(Some(30));
     let index_resp = match idx_agent.get(&index_url).call() {
         Ok(r) if r.status() == 200 => r,
@@ -1150,6 +1178,8 @@ fn try_fetch_v2_5_mirror(
         let msg = format!("Failed reading fast mirror index {index_url}: {e}");
         return if strict { Err(Error::new(ErrorCode::NetworkError, msg)) } else { Ok(MirrorOutcome::Unavailable(msg)) };
     }
+    index_bytes
+    };
     let index_sha256 = sha256_hex(&index_bytes);
     let pinned_index = if index_url == DEFAULT_MIST_V2_5_MIRROR_INDEX_URL {
         Some(PINNED_MIST_V2_5_MIRROR_INDEX_SHA256)

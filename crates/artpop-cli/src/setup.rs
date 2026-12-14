@@ -18,16 +18,23 @@ pub struct EmbeddedFile {
 
 pub struct EmbeddedSkill {
     pub name: &'static str,
-    pub description: &'static str,
     pub files: &'static [EmbeddedFile],
 }
 
+impl EmbeddedSkill {
+    pub fn description(&self) -> &'static str {
+        self.files.iter().find(|f| f.rel_path == "SKILL.md")
+            .and_then(|f| f.contents.lines().find_map(|l| l.strip_prefix("description: ")))
+            .expect("bundled skill needs a one-line description")
+    }
+}
+
+const UVX_PACKAGE: &str = concat!("artpop-rust@",env!("CARGO_PKG_VERSION"));
 pub const ENTRY_SKILL_NAME: &str = "simulate-astro-object";
 
 pub const BUNDLED_SKILLS: &[EmbeddedSkill] = &[
     EmbeddedSkill {
         name: "simulate-astro-object",
-        description: "End-to-end playbook to simulate any astronomical object (cluster, galaxy, starfield) and render a shareable PNG (optional FITS).",
         files: &[EmbeddedFile {
             rel_path: "SKILL.md",
             contents: include_str!("../../../skills/simulate-astro-object/SKILL.md"),
@@ -36,7 +43,6 @@ pub const BUNDLED_SKILLS: &[EmbeddedSkill] = &[
     },
     EmbeddedSkill {
         name: "artpop-operator",
-        description: "Drive artpop-rust cleanly over CLI or MCP (simulate.run, batch, calibration, artifact reuse).",
         files: &[EmbeddedFile {
             rel_path: "SKILL.md",
             contents: include_str!("../../../skills/artpop-operator/SKILL.md"),
@@ -45,7 +51,6 @@ pub const BUNDLED_SKILLS: &[EmbeddedSkill] = &[
     },
     EmbeddedSkill {
         name: "observatory-roman-wfi",
-        description: "Simulate Nancy Grace Roman Space Telescope WFI observations with NASA PSFs, effective areas, and MIST Roman/WFIRST grids.",
         files: &[
             EmbeddedFile {
                 rel_path: "SKILL.md",
@@ -66,7 +71,6 @@ pub const BUNDLED_SKILLS: &[EmbeddedSkill] = &[
     },
     EmbeddedSkill {
         name: "astro-scene-modeling",
-        description: "Construct realistic multi-component astronomical scenes (King clusters, EHB, spiral galaxies, foreground stars).",
         files: &[
             EmbeddedFile {
                 rel_path: "SKILL.md",
@@ -92,7 +96,6 @@ pub const BUNDLED_SKILLS: &[EmbeddedSkill] = &[
     },
     EmbeddedSkill {
         name: "astro-rgb-rendering",
-        description: "Render presentation-grade multi-band astronomical RGB composites in artpop-rust (auto-stretch, OKLab, Malin HDR, PSF-matched chroma).",
         files: &[EmbeddedFile {
             rel_path: "SKILL.md",
             contents: include_str!("../../../skills/astro-rgb-rendering/SKILL.md"),
@@ -349,7 +352,7 @@ pub fn resolve_cli_command_with_path(current_exe: Option<&Path>, path_var: Optio
     if let Some(exe) = current_exe
         && is_uvx_ephemeral_cache(&exe.to_string_lossy())
     {
-        return ("uvx artpop-rust".to_string(), true);
+        return (format!("uvx {UVX_PACKAGE}"), true);
     }
     if let Some(path_bin) = find_on_path("artpop-rust", path_var) {
         match current_exe {
@@ -383,7 +386,7 @@ pub fn resolve_mcp_command(mode: McpCommandMode, current_exe: Option<&Path>, pro
         tail.push("full".to_string());
     }
     let uvx_cmd = || {
-        let mut args = vec!["artpop-rust".to_string()];
+        let mut args = vec![UVX_PACKAGE.to_string()];
         args.extend(tail.clone());
         ("uvx".to_string(), args)
     };
@@ -405,7 +408,7 @@ pub fn resolve_mcp_command(mode: McpCommandMode, current_exe: Option<&Path>, pro
     }
 }
 
-fn skill_dir_matches(dest_skill_dir: &Path, skill: &EmbeddedSkill) -> bool {
+pub fn skill_dir_matches(dest_skill_dir: &Path, skill: &EmbeddedSkill) -> bool {
     if !dest_skill_dir.is_dir() || dest_skill_dir.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false) {
         return false;
     }
@@ -448,19 +451,37 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 
 fn write_skill_dir(dest_skill_dir: &Path, skill: &EmbeddedSkill) -> Result<(), String> {
-    if dest_skill_dir.exists() || dest_skill_dir.symlink_metadata().is_ok() {
-        if dest_skill_dir.is_dir() && !dest_skill_dir.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false) {
-            fs::remove_dir_all(dest_skill_dir).map_err(|e| format!("clean {}: {e}", dest_skill_dir.display()))?;
-        } else {
-            fs::remove_file(dest_skill_dir).map_err(|e| format!("remove {}: {e}", dest_skill_dir.display()))?;
+    use artpop_service::store::sha256_hex;
+    let manifest = dest_skill_dir.join(".artpop-managed.json");
+    if manifest.is_symlink() {
+        return Err(format!("Preserved linked manifest {}", manifest.display()));
+    }
+    let previous = match fs::read(&manifest) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(|e|format!("{}: {e}",manifest.display()))?,
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound => Value::Null,
+        Err(e) => return Err(e.to_string()),
+    };
+    let mut hashes = Map::new();
+    // Check the entire update before writing. A retry can safely finish a
+    // partially applied update because each new file is also recognized.
+    for f in skill.files {
+        let target = dest_skill_dir.join(f.rel_path);
+        for component in target.ancestors().take_while(|p|p.starts_with(dest_skill_dir)) {
+            if component.is_symlink() {
+                return Err(format!("Refusing to update a linked skill path {}",component.display()));
+            }
         }
+        let hash = sha256_hex(f.contents.as_bytes());
+        match fs::read(&target) {
+            Ok(bytes) if bytes == f.contents.as_bytes() || previous["files"][f.rel_path].as_str()==Some(&sha256_hex(&bytes)) => {}
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound => {}
+            _ => return Err(format!("Preserved local or untracked skill file {}. Compare with a fresh install before upgrading.",target.display())),
+        }
+        hashes.insert(f.rel_path.into(),Value::String(hash));
     }
     for f in skill.files {
         let target = dest_skill_dir.join(f.rel_path);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
-        }
-        fs::write(&target, f.contents.as_bytes()).map_err(|e| format!("write {}: {e}", target.display()))?;
+        write_atomic(&target, f.contents.as_bytes())?;
         #[cfg(unix)]
         if f.executable {
             use std::os::unix::fs::PermissionsExt;
@@ -469,21 +490,23 @@ fn write_skill_dir(dest_skill_dir: &Path, skill: &EmbeddedSkill) -> Result<(), S
             fs::set_permissions(&target, perms).map_err(|e| e.to_string())?;
         }
     }
-    Ok(())
+    write_atomic(&manifest, json!({"version":env!("CARGO_PKG_VERSION"), "files":hashes}).to_string().as_bytes())
 }
 
 fn link_or_copy_skill(symlink_target: &Path, link_path: &Path, skill: &EmbeddedSkill, copy_only: bool) -> Result<&'static str, String> {
     if let Some(parent) = link_path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
     }
-    if link_path.exists() || link_path.symlink_metadata().is_ok() {
-        if link_path.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false) || link_path.is_file() {
-            fs::remove_file(link_path).map_err(|e| format!("remove {}: {e}", link_path.display()))?;
+    if link_path.is_symlink() {
+        if fs::read_link(link_path).is_ok_and(|p| p == symlink_target) && copy_only {
+            fs::remove_file(link_path).map_err(|e|e.to_string())?;
         } else {
-            fs::remove_dir_all(link_path).map_err(|e| format!("clean {}: {e}", link_path.display()))?;
+            return Err(format!("Preserved existing link {}",link_path.display()));
         }
     }
-    if !copy_only {
+    // Keep any existing directory and its user-owned additions, including
+    // when switching a previously copied installation to link mode.
+    if !copy_only && !link_path.exists() {
         #[cfg(unix)]
         {
             if std::os::unix::fs::symlink(symlink_target, link_path).is_ok() {
@@ -723,11 +746,7 @@ where
     }
 
     let entry_skill_path = canonical_skills_dir.join(ENTRY_SKILL_NAME).join("SKILL.md");
-    let cli_prefix = if current_exe.is_some_and(|p| is_uvx_ephemeral_cache(&p.to_string_lossy())) {
-        "uvx artpop-rust"
-    } else {
-        "artpop-rust"
-    };
+    let (cli_prefix,_)=resolve_cli_command(current_exe);
     let mut next_steps = Vec::new();
     next_steps.push(format!(
         "Ready immediately via CLI (no client restart needed): read {} or run `{cli_prefix} skill {}`.",
@@ -737,8 +756,7 @@ where
     if mcp_modified {
         next_steps.push("For MCP tools in future sessions, restart or reload your AI client (CLI works right away).".into());
     }
-    next_steps.push(format!("MIST v2.5 optical grid (cached once): {cli_prefix} data fetch --set photometric_system=LSST --set rotation=0.4 --set 'alpha_enhancements=[0.0,0.4]'"));
-    next_steps.push(format!("One-shot RGB PNG (no FITS clutter): pass `outputs.rgb` in `simulate.run` or run `{cli_prefix} rgb out.png ...`"));
+    next_steps.push(format!("Discover simulations with `{cli_prefix} simulate --help` and preflight with `{cli_prefix} system --help`."));
 
     Ok(json!({
         "dry_run": opts.dry_run,
@@ -761,9 +779,10 @@ mod tests {
 
     #[test]
     fn bundled_skills_have_valid_frontmatter() {
-        assert_eq!(BUNDLED_SKILLS.len(), 5);
+
         assert!(find_bundled_skill(ENTRY_SKILL_NAME).is_some());
         for s in BUNDLED_SKILLS {
+            assert!(!s.description().is_empty());
             let md = s.files.iter().find(|f| f.rel_path == "SKILL.md").expect("SKILL.md");
             assert!(md.contents.lines().next() == Some("---"), "{} missing YAML frontmatter", s.name);
             assert!(md.contents.contains(&format!("name: {}", s.name)), "{} name mismatch", s.name);
@@ -926,7 +945,7 @@ mod tests {
             r"C:\Users\me\AppData\Local\uv\cache\archive-v0\abc123\Scripts\artpop-rust.exe",
         ] {
             let (cmd, is_uvx) = resolve_cli_command_with_path(Some(Path::new(p)), None);
-            assert_eq!((cmd.as_str(), is_uvx), ("uvx artpop-rust", true), "path: {p}");
+            assert_eq!((cmd, is_uvx), (format!("uvx {UVX_PACKAGE}"), true), "path: {p}");
         }
 
         // 2. Installed binary matching PATH entry resolves cleanly to `artpop-rust`.

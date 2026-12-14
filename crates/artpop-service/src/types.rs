@@ -335,6 +335,9 @@ pub enum SeedInput {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionSpec {
+    /// Suppress the normalized input echo for large catalogs.
+    #[serde(default)]
+    pub compact: bool,
     #[serde(default = "profile")]
     pub algorithm_profile: String,
     /// Required by stochastic operations: 16 hex digits, `0x`-hex, non-negative integer (e.g. `42`), or `"random"`.
@@ -356,7 +359,7 @@ fn profile() -> String {
 
 impl Default for ExecutionSpec {
     fn default() -> Self {
-        ExecutionSpec { algorithm_profile: profile(), seed: None, max_stars: None, max_grid_pixels: None, max_memory_bytes: None, idempotency_key: None }
+        ExecutionSpec { compact: false, algorithm_profile: profile(), seed: None, max_stars: None, max_grid_pixels: None, max_memory_bytes: None, idempotency_key: None }
     }
 }
 

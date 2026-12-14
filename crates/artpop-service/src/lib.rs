@@ -45,6 +45,8 @@ pub struct Service {
 /// Effective execution settings after merging request and service limits.
 #[derive(Debug, Clone, Serialize)]
 pub struct Execution {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub compact: bool,
     pub algorithm_profile: String,
     pub seed: Option<String>,
     pub max_stars: u64,
@@ -300,6 +302,7 @@ impl Service {
             }
         };
         Ok(Execution {
+            compact: spec.compact,
             algorithm_profile: spec.algorithm_profile.clone(),
             seed,
             max_stars: tighten(spec.max_stars, l.max_stars, "max_stars")?,
@@ -386,7 +389,7 @@ impl Service {
                         "rng": if meta.seed_used { Some(json!({ "generator": artpop_core::rng::RNG_ALGORITHM, "blocks": artpop_core::rng::BLOCK_ALGORITHM, "normal": artpop_core::rng::NORMAL_ALGORITHM, "poisson": artpop_core::rng::POISSON_ALGORITHM })) } else { None },
                         "data_manifest_ids": meta.data_ids,
                     }),
-                    resolved_request: Some(resolved),
+                    resolved_request: (!exec.compact).then_some(resolved),
                     metrics,
                 }
             }

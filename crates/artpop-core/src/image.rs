@@ -92,6 +92,34 @@ pub enum InvalidPolicy {
     Drop,
 }
 
+/// Linear sampling preserves the centroid of interior points by mixing the
+/// four adjacent pixel phases. It can slightly broaden a sampled PSF.
+#[derive(Debug,Clone,Copy,Default,PartialEq,Eq,Serialize,Deserialize,schemars::JsonSchema)]
+#[serde(rename_all="snake_case")]
+pub enum PointSampling {
+    #[default]
+    Nearest,
+    Linear,
+}
+
+impl PointSampling {
+    pub fn depositor(self, convention: Coordinates, w:usize,h:usize) -> Result<Depositor> {
+        if self==Self::Linear && convention!=Coordinates::PixelCentersV1 {
+            return Err(Error::invalid("/render/point_sampling","Linear deposition requires pixel-centers-v1."));
+        }
+        let mut d=Depositor::new(convention,w,h)?;
+        d.sampling=self;
+        Ok(d)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn deposit(self, convention:Coordinates,w:usize,h:usize,xs:&[f64],ys:&[f64],weights:Option<&[f64]>,selection:Option<&[bool]>,invalid:InvalidPolicy) -> Result<(Image,DepositStats)> {
+        let mut d=self.depositor(convention,w,h)?;
+        d.push_chunk(xs,ys,weights,selection,invalid)?;
+        Ok(d.finish())
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct DepositStats {
     pub generated: u64,
@@ -312,6 +340,7 @@ struct Partial {
 /// of chunks into a row-major `f64` image with O(1) scratch memory (~7 MiB per
 /// wave) and output bitwise identical to a serial loop over all stars in order.
 pub struct Depositor {
+    sampling: PointSampling,
     convention: Coordinates,
     binner: Binner,
     img: Image,
@@ -369,6 +398,7 @@ impl Depositor {
         let tiles = height.div_ceil(tile_rows);
         let stats = DepositStats { convention: convention.name(), reduction: "tiled-stable-input-order-v1", ..Default::default() };
         Ok(Depositor {
+            sampling: PointSampling::Nearest,
             convention,
             binner: Binner::new(convention, width, height),
             img,
@@ -393,6 +423,41 @@ impl Depositor {
             return Err(Error::new(ErrorCode::ShapeMismatch, "x, y, weights, and selection must have equal lengths."));
         }
         if n == 0 {
+            return Ok(());
+        }
+        if self.sampling==PointSampling::Linear {
+            self.stats.reduction="bilinear-input-order-v1";
+            for (i,(&x,&y)) in xs.iter().zip(ys).enumerate() {
+                self.stats.generated+=1;
+                if selection.is_some_and(|v|!v[i]) { continue; }
+                self.stats.selected+=1;
+                let weight=weights.map_or(1.,|v|v[i]);
+                if !x.is_finite() || !y.is_finite() || !weight.is_finite() {
+                    self.stats.invalid+=1;
+                    if invalid==InvalidPolicy::Error {return Err(Error::nonfinite("/positions","Non-finite position or weight."));}
+                    continue;
+                }
+                self.stats.selected_signal+=weight;
+                if self.binner.xy_centers(x,y).is_none() {
+                    self.stats.outside+=1;
+                    self.stats.outside_signal+=weight;
+                    continue;
+                }
+                self.stats.deposited+=1;
+                let (u,v)=(x.floor(),y.floor());
+                let (dx,dy)=(x-u,y-v);
+                for (ix,wx) in [(u,1.-dx),(u+1.,dx)] {
+                    for (iy,wy) in [(v,1.-dy),(v+1.,dy)] {
+                        let amount=weight*wx*wy;
+                        if let Some(cell)=self.binner.cell_centers(ix,iy) {
+                            self.img.data[cell]+=amount;
+                            self.stats.deposited_signal+=amount;
+                        } else {
+                            self.stats.outside_signal+=amount;
+                        }
+                    }
+                }
+            }
             return Ok(());
         }
         let mut offset = 0usize;
@@ -866,6 +931,18 @@ mod tests {
         assert_eq!(img.get(2, 3), 1.0);
         assert_eq!(st.outside, 2);
         assert_eq!(st.deposited, 4);
+    }
+
+    #[test]
+    fn linear_deposition_tracks_phase_and_clips_at_edges() {
+        for x in [0., 1.51, 2.49, 2.51] {
+            let (img,stats)=PointSampling::Linear.deposit(Coordinates::PixelCentersV1,5,5,&[x],&[1.3],None,None,InvalidPolicy::Error).unwrap();
+            let moment=|f:fn(usize)->usize|img.data.iter().enumerate().map(|(i,v)|*v*f(i) as f64).sum::<f64>();
+            assert!((moment(|i|i%5)-x).abs()<1e-12 && (moment(|i|i/5)-1.3).abs()<1e-12);
+            assert!((stats.deposited_signal-1.).abs()<1e-12);
+        }
+        let (_,s)=PointSampling::Linear.deposit(Coordinates::PixelCentersV1,3,3,&[-0.2],&[2.],None,None,InvalidPolicy::Error).unwrap();
+        assert!((s.deposited_signal-0.8).abs()<1e-12);
     }
 
     #[test]

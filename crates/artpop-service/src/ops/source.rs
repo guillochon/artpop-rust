@@ -366,9 +366,9 @@ fn check_input(ctx: &Ctx, req: &BuildRequest) -> Result<Option<SourceData>> {
 
 /// Check known geometry and sampling bounds without resolving MIST or drawing stars.
 pub(super) fn preflight_spatial(
-    model: &SpatialModelSpec, geometry: &Geometry, offset: [f64; 2], outside: OutsidePolicy,
-    population: &PopBuild, max_grid_pixels: u64,
-) -> Result<()> {
+    ctx:&Ctx, model: &SpatialModelSpec, geometry: &Geometry, offset: [f64; 2], outside: OutsidePolicy,
+    population: &PopBuild,
+) -> Result<Value> {
     if !population.resolved && population.mag_limit.is_some() {
         return Err(Error::invalid("/population/mag_limit", "Omit mag_limit when resolved is false."));
     }
@@ -377,22 +377,15 @@ pub(super) fn preflight_spatial(
     // A magnitude cut can make the entire population unresolved. In that
     // case we cannot know whether a sampling grid is needed without the data.
     let sampled = population.resolved && population.mag_limit.is_none();
-    let (cx, cy) = geometry.coordinates.model_center(geometry.width, geometry.height);
-    let center = (cx + offset[0], cy + offset[1]);
-    check_model_center(model, center, geometry, sampled, outside)?;
-    if let SpatialModelSpec::Sersic { effective_radius, n, ellipticity, theta, num_effective_radii, .. } = model {
-        let r_eff = radius_arcsec(effective_radius, Some(distance), "/spatial_model/effective_radius")? / geometry.pixel_scale("/geometry")?;
-        let theta = crate::units::angle_rad(theta, "/spatial_model/theta")?;
-        Model::Sersic { x0: center.0, y0: center.1, amplitude: 1.0, r_eff, n: *n, ellip: *ellipticity, theta }.validate("/spatial_model", 0)?;
-        sersic_sampling_side(r_eff, *num_effective_radii, sampled, max_grid_pixels)?;
-    }
-    Ok(())
+    let (_,_,_,_,meta)=build_spatial_recipe(ctx,model,usize::from(sampled),geometry,(offset[0],offset[1]),outside,
+        Some(distance),artpop_core::rng::Seed(0),None,&[])?;
+    Ok(meta)
 }
 
-pub(super) fn preflight(ctx: &Ctx, req: BuildRequest, max_grid_pixels: u64) -> Result<()> {
+pub(super) fn preflight(ctx: &Ctx, req: BuildRequest) -> Result<()> {
     check_input(ctx, &req)?;
     if let (Some(PopulationInput::Build(pop)), Some(model)) = (&req.population, &req.spatial_model) {
-        preflight_spatial(model, &req.geometry, req.offset_pixels, req.outside, pop, max_grid_pixels)?;
+        preflight_spatial(ctx,model, &req.geometry, req.offset_pixels, req.outside, pop)?;
     }
     Ok(())
 }
@@ -414,7 +407,7 @@ pub fn build(ctx: &Ctx, req: BuildRequest) -> Result<OpOutput> {
     // Fast compact recipe path: keep population and source as tiny (~50 KB)
     // self-contained recipes unless we are combining with pre-existing
     // materialized positions or a legacy materialized population.
-    let maybe_recipe_pop: Option<(crate::recipe::RecipePopulation, String)> = match &req.population {
+    let maybe_recipe_pop: Option<(crate::recipe::RecipePopulation, String)> = if matches!(model, SpatialModelSpec::Positions { .. }) { None } else { match &req.population {
         Some(PopulationInput::Artifact(p)) => {
             let l = ctx.store().load(&p.artifact_id, "/population/artifact_id", &["population"])?;
             crate::recipe::RecipePopulation::try_load(&l)?.map(|rp| (rp, p.artifact_id.clone()))
@@ -439,9 +432,8 @@ pub fn build(ctx: &Ctx, req: BuildRequest) -> Result<OpOutput> {
             out.artifacts.push(r);
             Some((rp, id))
         }
-    };
+    }};
     if let Some((rp, pop_id)) = maybe_recipe_pop
-        && !matches!(model, SpatialModelSpec::Positions { .. })
     {
         timings.lap("load_population");
         let (rs, _prep) = build_recipe_source(ctx, &rp, &pop_id, &model, &req.geometry, req.offset_pixels, req.outside, req.label_type.as_deref(), req.smooth_light)?;
@@ -579,9 +571,12 @@ pub fn build_spatial_recipe(
     outside: OutsidePolicy,
     distance_pc: Option<f64>,
     seed: artpop_core::rng::Seed,
-    stage: &str,
+    stage: Option<&str>,
     keys: &[&str],
 ) -> Result<SpatialRecipeParts> {
+    // Preflight shares units, model checks and shape metadata. Avoid materializing large grids.
+    let checking=stage.is_none();
+    let stage=stage.unwrap_or_default();
     let coords = g.coordinates;
     let (dx, dy) = offset;
     let center = coords.model_center(g.width, g.height);
@@ -765,6 +760,9 @@ pub fn build_spatial_recipe(
                 flocculence: *flocculence,
             };
             grid_model.validate("/spatial_model", 0)?;
+            if checking {
+                return Ok((None,None,None,None,json!({"kind":"spiral","scale_radius_pixels":r_pix,"grid_side":side})));
+            }
             let wg = spatial::WeightGrid::from_model(&grid_model, side, side, ctx.exec.max_grid_pixels)?;
             let total_weight = wg.total;
             let shape = Model::Spiral {
@@ -823,6 +821,10 @@ pub fn build_spatial_recipe(
             (Some(rec), None, Some(SmoothProfile::Constant), Some(Model::Constant { amplitude: 1.0 }), json!({ "kind": "uniform" }))
         }
         SpatialModelSpec::Grid { grid, sampler } => {
+            if checking {
+                ctx.store().load(&grid.artifact_id,"/spatial_model/grid/artifact_id",&["spatial_grid"])?;
+                return Ok((None,None,None,None,json!({"kind":"grid","grid_artifact_id":grid.artifact_id})));
+            }
             let (wg, gmeta) = load_grid(ctx, &grid.artifact_id, "/spatial_model/grid/artifact_id")?;
             let rec = crate::recipe::PositionsRecipe::Grid {
                 seed_hex,
@@ -875,7 +877,7 @@ pub fn build_recipe_source(
         outside,
         if single { Some(d0) } else { None },
         seed,
-        "source.position",
+        Some("source.position"),
         &keys,
     )?;
     let spatial_rec = rec_opt.ok_or_else(|| Error::internal("Expected a spatial recipe."))?;

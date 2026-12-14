@@ -174,6 +174,14 @@ impl Reference {
         Ok((band, scale, Model::Space { psf, asset, input_scale, extension }, final_side))
     }
 
+    pub(crate) fn requirement(&self, ctx:&Ctx, geom: Option<f64>) -> Result<Option<Value>> {
+        let (_,_,model,_) = self.plan(ctx,geom)?;
+        let Model::Space { asset,.. } = model else { return Ok(None) };
+        let cached=asset.path(ctx,&psfs().release).is_ok_and(|p| p.is_file());
+        Ok(Some(json!({"id":asset.id(&psfs().release),"cached":cached,
+            "download_bytes": if cached {0} else {asset.wire_len()},"expanded_bytes":asset.bytes})))
+    }
+
     pub(crate) fn preflight(&self, ctx: &Ctx, geom: Option<f64>) -> Result<u64> {
         let (_, _, _, side) = self.plan(ctx, geom)?;
         Ok((side * side * size_of::<f64>()) as u64)

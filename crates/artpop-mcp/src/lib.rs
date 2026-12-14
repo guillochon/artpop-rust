@@ -33,7 +33,7 @@ const MAX_INLINE_PREVIEW_BYTES: usize = 512 * 1024;
 
 /// Tool surface advertised by `tools/list`.
 /// - `Full` exposes every registered operation (default).
-/// - `Core` exposes a curated 27-tool subset for lean agent context windows;
+/// - `Core` exposes a curated subset for lean agent context windows;
 ///   any operation can still be called directly if referenced by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum McpProfile {
@@ -45,25 +45,17 @@ pub enum McpProfile {
 pub const CORE_OPERATIONS: &[&str] = &[
     "system.capabilities",
     "system.schema",
+    "system.validate",
+    "system.estimate",
     "data.list",
     "data.fetch",
-    "data.import",
-    "filters.list",
-    "filters.import",
-    "isochrone.import",
-    "isochrone.mist",
     "population.build",
     "population.photometry",
-    "source.build",
     "source.catalog",
-    "source.compose",
     "telescope.list",
     "telescope.fetch",
-    "psf.build",
-    "psf.import",
     "psf.transform",
     "observe.ideal",
-    "observe.artificial",
     "simulate.run",
     "simulate.scene",
     "image.preview",
@@ -122,13 +114,22 @@ pub fn tool_for(d: &OperationDef) -> Tool {
         "{} (operation `{}`; {}{}cost: {}).",
         d.summary,
         d.id,
-        if d.stochastic { "stochastic, requires execution.seed (int, 0x hex, 16-hex, or 'random'); " } else { "" },
-        if e.writes_artifacts { "writes content-addressed artifacts; " } else if e.writes_files { "writes files; " } else { "" },
+        if d.stochastic { "seed stochastic stages with execution.seed (int, 0x hex, 16-hex, or 'random'); " } else { "" },
+        match (e.writes_artifacts,e.writes_files) {
+            (true,true) => "may write artifacts and files; ",
+            (true,false) => "writes artifacts; ",
+            (false,true) => "writes files; ",
+            _ => "",
+        },
         d.cost
     );
     let mut input_schema = d.input_schema();
     if let Value::Object(ref mut m) = input_schema {
         m.remove("$schema");
+        if let Some(required) = m.get_mut("required").and_then(Value::as_array_mut) {
+            required.retain(|v| v != "schema_version");
+        }
+        m.get_mut("properties").unwrap()["schema_version"]["default"] = json!(artpop_service::SCHEMA_VERSION);
     }
     Tool::new(d.mcp_name(), description, object(input_schema))
         .with_title(d.id)
@@ -209,64 +210,33 @@ fn render_prompt(name: &str, args: &serde_json::Map<String, Value>) -> Result<Ge
             let morph = arg("morphology", "sersic");
             let bands = arg("bands", "LSST_g,LSST_r,LSST_i");
             let dist = arg("distance_mpc", "5");
-            let text = format!(
-                "Simulate a mock galaxy at {dist} Mpc with {morph} morphology in bands [{bands}] using artpop-rust:\n\
-                 1. Check available MIST datasets with `artpop_data_list`. If missing, fetch with `artpop_data_fetch` (e.g. `photometric_system: \"LSST\"`) or import a custom CSV/PARSEC isochrone via `artpop_isochrone_import`.\n\
-                 2. Run the entire pipeline in one fast call via `artpop_simulate_run` (it builds the population, spatial model, optional `source.inline_stars`, PSF, and all bands in memory, and exports FITS/PNG directly):\n\
-                    - Pass `execution: {{\"seed\": 100}}` (integers, `\"0x...\"`, 16-hex strings, or `\"random\"` all work).\n\
-                    - Set `outputs.directory` (defaults `export_formats` to `[\"fits\"]`) and optionally `outputs.retain: [\"observations\"]`.\n\
-                 3. Preview any observation plane with `artpop_image_preview` or render an RGB composite with `artpop_image_rgb` (`preset: \"galaxy\"` or `\"cluster\"`; returns an inline PNG!).\n\
-                 4. Inspect the full schema & runnable example anytime with `artpop_system_schema` (`operation: \"simulate.run\"`)."
-            );
+            let text = format!("Simulate a {morph} galaxy at {dist} Mpc in {bands}. Inspect telescope coverage, choose a population or observed catalog, estimate resources and check the seed, sampling and aperture losses. Use the connected tool schemas and artpop_system_schema for request templates.");
             Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)]).with_description("Guided mock galaxy simulation workflow"))
         }
         "make_rgb_image" => {
             let r = arg("red_band", "LSST_i");
             let g = arg("green_band", "LSST_r");
             let b = arg("blue_band", "LSST_g");
-            let text = format!(
-                "Produce a presentation-grade RGB composite ({r} / {g} / {b}) with artpop-rust:\n\
-                 1. Ensure an isochrone is available (`artpop_data_list` / `artpop_data_fetch` or `artpop_isochrone_import`), then run `artpop_simulate_run` for `{b}`, `{g}`, and `{r}` so all bands share exact star positions.\n\
-                 2. Pass the returned `observation_artifact_id` values directly as bare strings to `artpop_image_rgb` (`red`, `green`, `blue` or N-band `bands`) with `preset: \"cluster\"` or `\"galaxy\"` (returns an inline PNG preview!).\n\
-                 3. Export the PNG to disk if requested via `artpop_artifact_export` (`format: \"png\"`)."
-            );
+            let text = format!("Make an RGB composite from {r}, {g} and {b}. Check alignment, units and band order. Inspect clipping, background and colors while preserving the calibrated inputs. Use the connected tool schemas and artpop_system_schema for request templates.");
             Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)]).with_description("Guided 3-band RGB composite workflow"))
         }
         "population_photometry" => {
             let imf = arg("imf", "kroupa");
             let n = arg("num_stars", "100000");
-            let text = format!(
-                "Build and analyze a {n}-star SSP with the {imf} IMF using artpop-rust:\n\
-                 1. Import an isochrone (`artpop_isochrone_import`) or select a MIST isochrone (`artpop_isochrone_mist`, fetching first with `artpop_data_fetch` if needed).\n\
-                 2. Build the population via `artpop_population_build` with `imf: {{\"kind\": \"{imf}\"}}`, `normalization: {{\"kind\": \"count\", \"value\": {n}}}`, and `execution: {{\"seed\": 42}}`.\n\
-                 3. Compute integrated magnitudes, SBF magnitudes, and colors with `artpop_population_photometry`.\n\
-                 4. Inspect evolutionary phase counts with `artpop_population_phases` and page sample stars with `artpop_population_query`."
-            );
+            let text = format!("Analyze a {n}-star population with the {imf} IMF. Check the isochrone, age, composition and magnitude system. Report the seed, integrated photometry and interpolation warnings. Use the connected tool schemas and artpop_system_schema for request templates.");
             Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)]).with_description("Guided stellar population photometry workflow"))
         }
         "setup_mist_data" => {
             let raw_sys = arg("photometric_system", "LSST");
             let sys = artpop_core::mist::canonical_v2_5_system(&raw_sys).unwrap_or(&raw_sys);
-            let text = format!(
-                "Set up verified MIST v2.5 (alpha-enhanced; Dotter et al. 2026) isochrone data for photometric system `{sys}`:\n\
-                 1. Call `artpop_data_list` to see if `mist-v2.5-{sys}` (or an existing v1.2 grid) is already registered.\n\
-                 2. If you have a local MIST v2.5 or v1.2 directory, register it offline with `artpop_data_import`.\n\
-                 3. Otherwise download explicitly via `artpop_data_fetch` (note: MIST v2.5 tarballs are 0.8–2.6 GB compressed and ~4–24 GB extracted; prefer running `artpop-rust data fetch --set photometric_system={sys}` from the CLI or via `artpop_job_submit` to avoid MCP timeouts. Optional `rotation: 0.4` / `alpha_enhancements: [0.0, 0.4]` reduce extracted disk size; re-fetching merges new slices cleanly. Or pass `version: \"1.2\"` for ~75 MB legacy ArtPop parity).\n\
-                 4. Verify integrity anytime with `artpop_data_verify`."
-            );
+            let text = format!("Check installed MIST coverage for {sys}. Estimate the required compositions before fetching missing files. Report download size where known and distinguish pinned verification from a recorded digest. Use the connected tool schemas and artpop_system_schema for request templates.");
             Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)]).with_description("MIST v2.5 dataset setup workflow"))
         }
         "simulate_roman_cluster" => {
             let dist = arg("distance_kpc", "7.2");
             let mass = arg("mass_msun", "500000");
             let bands = arg("bands", "F062,F106,F184");
-            let text = format!(
-                "Simulate a Roman Space Telescope WFI globular cluster ({mass} Msun at {dist} kpc in [{bands}]) with artpop-rust:\n\
-                 1. Fetch/load MIST v2.5 native AB Roman isochrones (`artpop_data_fetch` with `photometric_system: \"Roman\"`, supporting `[a/Fe]` up to `+0.6` and all 8 WFI imaging filters `Roman_F062..Roman_F213`; or import an EHB-adjusted Roman AB CSV via `artpop_isochrone_import`).\n\
-                 2. Check `artpop_telescope_list` for Roman_WFI. By default NASA GSFC kernels for SCA02 download on demand. Use `artpop_telescope_fetch` for offline preparation.\n\
-                 3. Run `artpop_simulate_run` with `spatial_model: {{\"kind\": \"king\", \"core_radius\": {{\"value\": 0.56, \"unit\": \"arcmin\"}}, \"concentration\": 1.53}}`. Set `telescope.instrument` to `Roman_WFI`, `telescope.filters` to the requested band list, `telescope.exposure_s` to the exposure per band and `execution.seed` to 42. The preset supplies the plate scale, PSFs, calibration, sky and read noise.\n\
-                 4. Render an HDR color image with `artpop_image_rgb` using `bands: [...]` and `preset: \"cluster\"` (warm amber hues `[240, 15]`, full-frame sky, PSF-matched chroma, Malin diffuse HDR, and OKLab saturation)."
-            );
+            let text = format!("Simulate a Roman WFI cluster of {mass} solar masses at {dist} kpc in {bands}. Check current detector and PSF availability. Validate the model, exposure and sampling before rendering. Inspect the cores, wings and clipping. Use the connected tool schemas and artpop_system_schema for request templates.");
             Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)]).with_description("Guided Roman WFI globular cluster simulation workflow"))
         }
         other => Err(McpError::invalid_params(format!("Unknown prompt '{other}'."), None)),
@@ -302,12 +272,7 @@ impl ServerHandler for ArtpopMcp {
         InitializeResult::new(ServerCapabilities::builder().enable_tools().enable_resources().enable_prompts().build())
             .with_server_info(Implementation::new("artpop-rust", artpop_core::ENGINE_VERSION).with_title("artpop-rust stellar population and image simulator"))
             .with_instructions(
-                "High-performance scientific tools for artificial stellar populations and mock astronomical images (Rust port of ArtPop 0.1.2). \
-                 Use `artpop_simulate_run` for populations and `artpop_simulate_scene` for catalogs. Inspect `artpop_telescope_list` for telescope presets that supply band-specific PSFs, scale and calibration. \
-                 `schema_version` defaults to \"1\" if omitted; stochastic tools require `execution.seed` (integer like 42, \"0x2a\", 16 hex digits, or \"random\"). \
-                 Producing tools return content-addressed artifact IDs (`sha256:...`) cached in memory for instant reuse across calls; \
-                 export files with `artpop_artifact_export`. `artpop_image_preview` and `artpop_image_rgb` return inline PNG images. \
-                 Call `artpop_system_schema` for full JSON Schemas & runnable examples, or browse the built-in MCP prompts (`prompts/list`).",
+                "Choose a simulation for stellar populations or observed catalogs. Inspect the advertised tool schemas and request templates. Validate the request and estimate its resources before rendering. Keep a fixed seed for reproducibility and inspect warnings and effective settings before exporting.",
             )
     }
 

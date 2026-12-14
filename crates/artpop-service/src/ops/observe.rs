@@ -175,7 +175,7 @@ fn render_recipe(
     let mut timings = Timings::start();
     let bi = rs.band_index(band, "/bandpass")?;
     let conv = convention.unwrap_or(rs.geometry.coordinates);
-    let (mut img, st, marked_outside) = rs.deposit_streaming(Some(bi), Some(weight_scale), conv, rs.geometry.width, rs.geometry.height, prebuilt_spatial, ctx.exec.max_grid_pixels, InvalidPolicy::Error)?;
+    let (mut img, st, marked_outside) = rs.deposit_streaming(Some(bi), Some(weight_scale), conv, rs.geometry.width, rs.geometry.height, prebuilt_spatial, ctx.exec.max_grid_pixels, InvalidPolicy::Error, Default::default())?;
     let mut stats = serde_json::to_value(&st).unwrap();
     stats["marked_outside_excluded"] = json!(marked_outside);
     timings.lap("deposit");

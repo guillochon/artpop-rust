@@ -195,7 +195,7 @@ pub fn histogram(ctx: &Ctx, req: HistogramRequest) -> Result<OpOutput> {
             let geometry = req.geometry.clone().unwrap_or_else(|| rs.geometry.clone());
             geometry.validate("/geometry", ctx.config().limits.max_image_pixels)?;
             let conv = req.convention.unwrap_or(geometry.coordinates);
-            let (img, st, excluded) = rs.deposit_streaming(band_idx, weight_scale, conv, geometry.width, geometry.height, None, ctx.exec.max_grid_pixels, req.invalid)?;
+            let (img, st, excluded) = rs.deposit_streaming(band_idx, weight_scale, conv, geometry.width, geometry.height, None, ctx.exec.max_grid_pixels, req.invalid, Default::default())?;
             let mut diagnostics = stats_json(&st);
             diagnostics["excluded_by_mask"] = json!(excluded);
             let sum = img.sum();
@@ -299,7 +299,7 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
     };
 
     enum ItemKind {
-        Analytic { model: artpop_core::spatial::Model, integrate: bool },
+        Analytic { model: artpop_core::spatial::PreparedModel, integrate: bool },
         Grid { grid_idx: usize, scale: f64, dx_int: isize, dy_int: isize },
     }
     struct ActiveItem {
@@ -405,22 +405,13 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
         }));
         if let Some((x0, x1, y0, y1)) = bbox {
             let integrate = c.integrate_pixels || geometry.coordinates == Coordinates::PixelCentersV1;
-            items.push(ActiveItem { diag_idx, x0, x1, y0, y1, kind: ItemKind::Analytic { model, integrate } });
+            items.push(ActiveItem { diag_idx, x0, x1, y0, y1, kind: ItemKind::Analytic { model: prepared, integrate } });
         }
     }
 
     if items.is_empty() || width == 0 || height == 0 {
         return Ok(diag);
     }
-
-    // Prepare analytic models once (borrowing `items`), then render in parallel 64-row strips.
-    let prepared_models: Vec<Option<artpop_core::spatial::PreparedModel<'_>>> = items
-        .iter()
-        .map(|it| match &it.kind {
-            ItemKind::Analytic { model, .. } => model.prepare().map(Some),
-            ItemKind::Grid { .. } => Ok(None),
-        })
-        .collect::<Result<_>>()?;
 
     const STRIP_ROWS: usize = 64;
     let strip_sums: Vec<Vec<(usize, f64)>> = image
@@ -449,8 +440,7 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
                         continue;
                     }
                     match it.kind {
-                        ItemKind::Analytic { integrate, .. } => {
-                            let pm = prepared_models[idx].as_ref().unwrap();
+                        ItemKind::Analytic { integrate, model: ref pm } => {
                             let dst = &mut row[it.x0..it.x1];
                             *captured += if integrate {
                                 pm.add_smooth_row_range(yf, it.x0, dst)
@@ -847,12 +837,33 @@ pub struct RgbRequest {
     /// Optional named preset (`balanced`, `cluster`, `galaxy`, `wide_mosaic`, `lupton`); any explicit field below overrides it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<RgbPreset>,
+    #[serde(default = "ones3")]
+    pub scales: [f64; 3],
+    #[serde(default = "lower")]
+    pub origin: Origin,
+    #[serde(default = "max1024")]
+    pub max_size: usize,
+    /// Optional output PNG file path written directly alongside the preview artifact (no extra `artifact.export` step needed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    /// Overwrite `destination` if it already exists.
+    #[serde(default)]
+    pub overwrite: bool,
+    #[serde(flatten)]
+    pub options: RgbOverrideFields,
+}
+
+/// Shared override resolution for `image.rgb` and `simulate.run.outputs.rgb`.
+///
+/// Guarantees identical disable semantics (`0.0` disables optional thresholds/strengths;
+/// `disable_white_balance` / `disable_tame_halos` disable preset defaults) and prevents a
+/// preset's implicit negative `black_sigma` from double-lifting an explicit negative `minimum`.
+#[derive(Debug,Clone,Serialize,Deserialize,JsonSchema,Default)]
+pub struct RgbOverrideFields {
     /// Hue endpoints `[blue_deg, red_deg]` for chromatic blending (e.g. `[240.0, 15.0]` so red giants render
     /// warm amber-orange; defaults to `[240.0, 15.0]` for `bands` and identity RGB for 3-band mode).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hue_range: Option<[f64; 2]>,
-    #[serde(default = "ones3")]
-    pub scales: [f64; 3],
     /// Lupton et al. (2004) asinh softening `Q` (Astropy default `8`). Stretch maps luminance
     /// `x = max(0, L - black_sigma * sigma_L)` where `L = sum_k w_k * (I_k * eff_scale_k - minimum)` via
     /// `lum = asinh(x * Q / stretch) / Q`, then optional soft highlight roll-off (`knee + (1 - knee) * tanh((lum - knee)/(1 - knee))` for `lum > knee`), clamped to `[0, 1]`.
@@ -880,10 +891,6 @@ pub struct RgbRequest {
     /// (e.g. `-1.8`, default in `galaxy` preset) lift luminance before clamping to preserve natural two-sided sky grain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub black_sigma: Option<f64>,
-    #[serde(default = "lower")]
-    pub origin: Origin,
-    #[serde(default = "max1024")]
-    pub max_size: usize,
     /// PSF-match narrower bands to the broadest band for chroma ONLY (luminance keeps full sharpness).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub psf_match_chroma: Option<bool>,
@@ -932,48 +939,9 @@ pub struct RgbRequest {
     /// Output PNG channel bit depth: `8` (default) or `16` (48-bit RGB for downstream processing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bit_depth: Option<u8>,
-    /// Optional output PNG file path written directly alongside the preview artifact (no extra `artifact.export` step needed).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub destination: Option<String>,
-    /// Overwrite `destination` if it already exists.
-    #[serde(default)]
-    pub overwrite: bool,
 }
 
-/// Shared override resolution for `image.rgb` and `simulate.run.outputs.rgb`.
-///
-/// Guarantees identical disable semantics (`0.0` disables optional thresholds/strengths;
-/// `disable_white_balance` / `disable_tame_halos` disable preset defaults) and prevents a
-/// preset's implicit negative `black_sigma` from double-lifting an explicit negative `minimum`.
-pub struct RgbOverrideFields<'a> {
-    pub q: Option<f64>,
-    pub stretch: Option<f64>,
-    pub minimum: f64,
-    pub hue_range: Option<[f64; 2]>,
-    pub auto_sky: Option<bool>,
-    pub auto_stretch: Option<bool>,
-    pub auto_dynamic_range: Option<bool>,
-    pub black_sigma: Option<f64>,
-    pub psf_match_chroma: Option<bool>,
-    pub white_balance: Option<&'a artpop_io::preview::WhiteBalance>,
-    pub disable_white_balance: bool,
-    pub hdr_diffuse_strength: Option<f64>,
-    pub hdr_diffuse_scale: Option<f64>,
-    pub hdr_diffuse_ref_percentile: Option<f64>,
-    pub hdr_highlight_rolloff: Option<f64>,
-    pub chroma_sigma: Option<f64>,
-    pub saturation: Option<f64>,
-    pub gamma: Option<f64>,
-    pub neutral_shadows: Option<f64>,
-    pub desaturate_cores: Option<f64>,
-    pub tame_halos: Option<&'a artpop_io::preview::HaloTaming>,
-    pub disable_tame_halos: bool,
-    pub crop: Option<artpop_io::preview::CropRegion>,
-    pub bit_depth: Option<u8>,
-}
-
-/// Merge an optional `RgbPreset` with explicit overrides consistently across `image.rgb` and `simulate.run`.
-pub fn resolve_rgb_options(preset: Option<RgbPreset>, ov: &RgbOverrideFields<'_>) -> (f64, f64, artpop_io::preview::RgbAdvancedOptions) {
+pub fn resolve_rgb_options(preset: Option<RgbPreset>, ov: &RgbOverrideFields) -> (f64, f64, artpop_io::preview::RgbAdvancedOptions) {
     let (def_q, def_stretch, base_adv) = resolve_rgb_preset(preset);
     let q = ov.q.unwrap_or(def_q);
     let stretch = ov.stretch.unwrap_or(def_stretch);
@@ -990,7 +958,7 @@ pub fn resolve_rgb_options(preset: Option<RgbPreset>, ov: &RgbOverrideFields<'_>
     let resolved_wb = if ov.disable_white_balance {
         None
     } else {
-        match ov.white_balance {
+        match &ov.white_balance {
             Some(artpop_io::preview::WhiteBalance::None) => None,
             Some(wb) => Some(wb.clone()),
             None => base_adv.white_balance,
@@ -1000,7 +968,7 @@ pub fn resolve_rgb_options(preset: Option<RgbPreset>, ov: &RgbOverrideFields<'_>
     let resolved_tame = if ov.disable_tame_halos {
         None
     } else {
-        match ov.tame_halos {
+        match &ov.tame_halos {
             Some(th) if th.strength == 0.0 => None,
             Some(th) => Some(th.clone()),
             None => base_adv.tame_halos,
@@ -1440,34 +1408,9 @@ struct RenderedRgb {
 fn render_rgb_request(ctx: &Ctx, req: &RgbRequest, max_size: usize) -> Result<RenderedRgb> {
     let (q, stretch, adv) = resolve_rgb_options(
         req.preset,
-        &RgbOverrideFields {
-            q: req.q,
-            stretch: req.stretch,
-            minimum: req.minimum,
-            hue_range: req.hue_range,
-            auto_sky: req.auto_sky,
-            auto_stretch: req.auto_stretch,
-            auto_dynamic_range: req.auto_dynamic_range,
-            black_sigma: req.black_sigma,
-            psf_match_chroma: req.psf_match_chroma,
-            white_balance: req.white_balance.as_ref(),
-            disable_white_balance: req.disable_white_balance,
-            hdr_diffuse_strength: req.hdr_diffuse_strength,
-            hdr_diffuse_scale: req.hdr_diffuse_scale,
-            hdr_diffuse_ref_percentile: req.hdr_diffuse_ref_percentile,
-            hdr_highlight_rolloff: req.hdr_highlight_rolloff,
-            chroma_sigma: req.chroma_sigma,
-            saturation: req.saturation,
-            gamma: req.gamma,
-            neutral_shadows: req.neutral_shadows,
-            desaturate_cores: req.desaturate_cores,
-            tame_halos: req.tame_halos.as_ref(),
-            disable_tame_halos: req.disable_tame_halos,
-            crop: req.crop,
-            bit_depth: req.bit_depth,
-        },
+        &req.options,
     );
-    artpop_io::preview::validate_multiband_rgb_options(q, stretch, req.minimum, None, &adv)?;
+    artpop_io::preview::validate_multiband_rgb_options(q, stretch, req.options.minimum, None, &adv)?;
     let has_rgb = req.red.is_some() || req.green.is_some() || req.blue.is_some();
     let (loaded, planes, scales, wavelengths, hues, known_sigs, band_labels, identity_3band, inputs, channels_meta) = match (&req.bands, has_rgb) {
         (Some(_), true) => {
@@ -1552,7 +1495,7 @@ fn render_rgb_request(ctx: &Ctx, req: &RgbRequest, max_size: usize) -> Result<Re
             label: band_labels[i].as_deref(),
         })
         .collect();
-    let (png, diag) = artpop_io::preview::render_multiband_rgb(&band_inputs, identity_3band, q, stretch, req.minimum, req.origin, max_size, &adv)?;
+    let (png, diag) = artpop_io::preview::render_multiband_rgb(&band_inputs, identity_3band, q, stretch, req.options.minimum, req.origin, max_size, &adv)?;
     let warnings = collect_rgb_warnings(&calibrations, &scales, &adv, &diag);
     Ok(RenderedRgb { png, diag, adv, inputs, channels_meta, warnings })
 }
@@ -1582,7 +1525,7 @@ pub fn rgb(ctx: &Ctx, req: RgbRequest) -> Result<OpOutput> {
         "scales": req.scales,
         "q": rendered.diag.resolved_q,
         "stretch": rendered.diag.resolved_stretch,
-        "minimum": req.minimum,
+        "minimum": req.options.minimum,
         "advanced": rendered.adv,
         "diagnostics": rendered.diag,
         "media_type": "image/png"
@@ -1613,6 +1556,7 @@ pub fn render_inline_png_ephemeral(svc: &crate::Service, op_id: &str, args: &Val
     let ctx = crate::Ctx {
         svc,
         exec: crate::Execution {
+            compact: true,
             algorithm_profile: artpop_core::ALGORITHM_PROFILE.into(),
             seed: None,
             max_stars: svc.config.limits.max_stars,

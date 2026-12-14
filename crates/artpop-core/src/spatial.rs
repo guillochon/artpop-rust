@@ -234,11 +234,9 @@ enum PreparedKind {
     Sum,
 }
 
-pub struct PreparedModel<'a> {
-    #[allow(dead_code)]
-    model: &'a Model,
+pub struct PreparedModel {
     kind: PreparedKind,
-    children: Vec<PreparedModel<'a>>,
+    children: Vec<PreparedModel>,
 }
 
 impl Model {
@@ -361,12 +359,12 @@ impl Model {
         Ok(())
     }
 
-    pub fn prepare(&self) -> Result<PreparedModel<'_>> {
+    pub fn prepare(&self) -> Result<PreparedModel> {
         self.validate("/model", 0)?;
         self.prepare_inner()
     }
 
-    fn prepare_inner(&self) -> Result<PreparedModel<'_>> {
+    fn prepare_inner(&self) -> Result<PreparedModel> {
         let (kind, children) = match *self {
             Model::Sersic { x0, y0, amplitude, r_eff, n, ellip, theta } => {
                 let bn = crate::special::sersic_bn(n)?;
@@ -510,7 +508,7 @@ impl Model {
                 (PreparedKind::Sum, children)
             }
         };
-        Ok(PreparedModel { model: self, kind, children })
+        Ok(PreparedModel { kind, children })
     }
 
     /// Return a copy with every amplitude multiplied by `factor`.
@@ -775,7 +773,7 @@ fn clip_bbox(x0: f64, y0: f64, half_x: f64, half_y: f64, width: usize, height: u
     if xa < xb && ya < yb { Some((xa, xb, ya, yb)) } else { None }
 }
 
-impl PreparedModel<'_> {
+impl PreparedModel {
     /// Tight pixel bounding box `(x0, x1, y0, y1)` clipped to `[0, width) × [0, height)`
     /// outside which this model is zero or negligible (exact for King, Ring, and Spiral with
     /// `outer_radius > 0`; `< 1e-8` total flux tail for Sérsic, Gaussian, Disk, and untapered
@@ -948,12 +946,101 @@ impl PreparedModel<'_> {
         }
     }
 
+    // Integrate in detector coordinates. A metric in minor-axis pixels keeps
+    // refinement aligned with a rotated core. Unlike normalization after
+    // sampling this preserves the flux lost at the image boundary.
+    // The edge-on model is separable in its rotated frame. Integrate its
+    // vertical profile analytically over the chord inside this detector
+    // pixel, then integrate along the major axis. A thin ridge can otherwise
+    // fall between quadrature nodes far from the center.
+    fn edge_on_pixel(&self, dx: f64, dy: f64) -> f64 {
+        let PreparedKind::Disk {cos_t:c, sin_t:s, vertical_profile, amplitude, scale_radius:r, inv_hz, ..} = self.kind else {unreachable!()};
+        let mid = dx*c+dy*s;
+        let half = 0.5*(s.abs()+c.abs());
+        let lo=(mid-half).max(-32.*r);
+        let hi=(mid+half).min(32.*r);
+        if lo>=hi || ((dy*c-dx*s).abs()-half)*inv_hz>32. { return 0.; }
+        let integral=|z:f64| match vertical_profile {
+            VerticalProfile::Exponential => -z.signum()*(-z.abs()).exp_m1(),
+            VerticalProfile::Sech2 => z.tanh(),
+        };
+        // Intersect x and y bounds at fixed major coordinate. If a bound
+        // is parallel to the chord it was already handled by lo/hi.
+        let bounds=|offset:f64, slope:f64| {
+            if slope.abs()<1e-15 { return (f64::NEG_INFINITY,f64::INFINITY); }
+            let a=(offset-0.5)/slope;
+            let b=(offset+0.5)/slope;
+            (a.min(b),a.max(b))
+        };
+        let chord=|u:f64| {
+            let (a,b)=bounds(dx-u*c,-s);
+            let (d,e)=bounds(dy-u*s,c);
+            let width=integral(b.min(e)*inv_hz)-integral(a.max(d)*inv_hz);
+            amplitude*r*crate::special::x_bessel_k1(u.abs()/r)*width.max(0.)
+        };
+        // Break at projected corners, the mid-plane crossings and the cusp.
+        let diff=0.5*(c.abs()-s.abs());
+        let cuts=[mid-diff, mid+diff,(dx-0.5)/c,(dx+0.5)/c,(dy-0.5)/s,(dy+0.5)/s,0.];
+        gl16_panels(lo,hi,&cuts,&chord)
+    }
+
+    fn add_compact_row(&self, y: f64, start: usize, out: &mut [f64]) -> f64 {
+        if let PreparedKind::Disk {x0,y0,scale_radius,inv_hz,proj:DiskProjection::EdgeOn,..}=self.kind
+            && scale_radius.min(1./inv_hz)<=6. {
+            let mut sum=0.;
+            for (i,dst) in out.iter_mut().enumerate() {
+                let value=self.edge_on_pixel((start+i) as f64-x0,y-y0);
+                *dst+=value;
+                sum+=value;
+            }
+            return sum;
+        }
+        let (x0, y0, minor, metric, radius) = match self.kind {
+            PreparedKind::Plummer { x0, y0, scale_radius, .. } =>
+                (x0, y0, scale_radius, [0.5, 0., 0., 0.5], 12.),
+            PreparedKind::King { x0, y0, c_r, s_r, neg_s_b, c_b, .. } => {
+                let minor = 1. / neg_s_b.hypot(c_b);
+                let q = minor * c_r.hypot(s_r);
+                (x0, y0, minor, [c_r, s_r, neg_s_b, c_b].map(|x| x * minor * 0.5), (12. / q).min(128.))
+            }
+            PreparedKind::Disk { x0, y0, scale_radius, inv_hz, cos_t, sin_t, proj, .. } => {
+                let height = match proj {
+                    DiskProjection::FaceOn => scale_radius,
+                    DiskProjection::EdgeOn => 1. / inv_hz,
+                    DiskProjection::InclinedLow { inv_cos, .. } => scale_radius / inv_cos,
+                    DiskProjection::InclinedHigh { inv_sin, .. } => 1. / (inv_sin * inv_hz),
+                };
+                let minor = height.min(scale_radius);
+                let a = 0.5 * minor / scale_radius;
+                let b = 0.5 * minor / height;
+                (x0, y0, minor, [a*cos_t, a*sin_t, -b*sin_t, b*cos_t], (12. * height.max(scale_radius) / minor).min(256.))
+            }
+            _ => return self.add_row_range(y, start, out),
+        };
+        if minor > 6.0 || (y-y0).abs() > radius {
+            return self.add_row_range(y, start, out);
+        }
+        let left = ((x0-radius).ceil() as usize).saturating_sub(start).min(out.len());
+        let right = ((x0+radius+1.).floor() as usize).saturating_sub(start).min(out.len());
+        let mut total = self.add_row_range(y, start, &mut out[..left])
+            + self.add_row_range(y, start+right, &mut out[right..]);
+        let eval = |dx, dy| self.eval(x0+dx,y0+dy);
+        for (j, dst) in out[left..right].iter_mut().enumerate() {
+            let dx = (start + left + j) as f64 - x0;
+            let dy = y - y0;
+            let value = Self::integrate_core(dx, dy, 1., (minor * 0.1).max(1e-14), metric, &eval);
+            *dst += value;
+            total += value;
+        }
+        total
+    }
+
     /// Pixel-integrate sharp Sérsic cores when rendering smooth light.
     /// The point-evaluated model and discrete sampling grids stay unchanged.
     /// Away from the core retain the vectorizable row path.
     pub fn add_smooth_row_range(&self, y: f64, x_start: usize, out: &mut [f64]) -> f64 {
         let PreparedKind::Sersic { x0, y0, c_r, s_r, neg_s_b, c_b, amplitude, neg_bn, pow, .. } = self.kind else {
-            return self.add_row_range(y, x_start, out);
+            return self.add_compact_row(y, x_start, out);
         };
         let minor = 1.0 / neg_s_b.hypot(c_b);
         let q = minor * c_r.hypot(s_r);
@@ -1922,6 +2009,38 @@ mod tests {
             let t = st_b.uniform() * total;
             let want = cdf.partition_point(|c| *c <= t).min(last_positive);
             assert_eq!(got, want);
+        }
+    }
+
+    #[test]
+    fn smooth_pixel_integrals_preserve_compact_flux_and_aperture_loss() {
+        use std::f64::consts::PI;
+        let sum = |m: Model| {
+            let p = m.prepare().unwrap();
+            (0..65).map(|y| p.add_smooth_row_range(y as f64, 0, &mut [0.;65])).sum::<f64>()
+        };
+        for theta in [0.,0.15,0.7,PI/2.] {
+            let flux=sum(Model::Disk {x0:32.4,y0:32.49,amplitude:1./(8.*PI),scale_radius:2.,scale_height:0.0001,
+                inclination_deg:90.,theta,vertical_profile:VerticalProfile::Exponential});
+            assert!((flux-1.).abs()<0.001,"thin disk {theta} {flux}");
+        }
+        for (dx,dy) in [(0.,0.),(0.25,-0.33),(0.5,0.5)] {
+            let (x0,y0)=(32.+dx,32.+dy);
+            for a in [0.01, 0.1, 0.326, 1.] {
+                let plummer = |x0| Model::Plummer {x0,y0,amplitude:1./(PI*a*a),scale_radius:a};
+                for (m,expected) in [(plummer(x0),1.),(plummer(-0.5),0.5)] {
+                    let flux=sum(m);
+                    assert!((flux-expected).abs()<0.002, "Plummer {a} {dx} {dy} {flux}");
+                }
+                for theta in [0.,0.7] {
+                    let flux=sum(Model::King {x0,y0,amplitude:1./king_effective_area(a,25.*a,0.4),core_radius:a,tidal_radius:25.*a,ellip:0.4,theta});
+                    assert!((flux-1.).abs()<0.005, "King {a} {theta} {dx} {dy} {flux}");
+                    for vertical_profile in [VerticalProfile::Sech2, VerticalProfile::Exponential] {
+                        let flux=sum(Model::Disk {x0,y0,amplitude:1./(2.*PI*a*a),scale_radius:a,scale_height:a/5.,inclination_deg:90.,theta,vertical_profile});
+                        assert!((flux-1.).abs()<0.005, "disk {a} {theta} {dx} {dy} {vertical_profile:?} {flux}");
+                    }
+                }
+            }
         }
     }
 
