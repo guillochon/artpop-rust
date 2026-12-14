@@ -38,9 +38,7 @@ impl Seed {
             return Err(Error::invalid(path, "Seed must be exactly 16 hexadecimal digits, e.g. \"000000000000002a\".")
                 .with_details(serde_json::json!({ "received": text })));
         }
-        u64::from_str_radix(text, 16)
-            .map(Seed)
-            .map_err(|_| Error::invalid(path, "Seed is not valid hexadecimal."))
+        u64::from_str_radix(text, 16).map(Seed).map_err(|_| Error::invalid(path, "Seed is not valid hexadecimal."))
     }
 
     pub fn to_hex(self) -> String {
@@ -120,12 +118,7 @@ impl NeonChaCha8 {
 
             let c = self.counter;
             let ctr_lo = [c as u32, c.wrapping_add(1) as u32, c.wrapping_add(2) as u32, c.wrapping_add(3) as u32];
-            let ctr_hi = [
-                (c >> 32) as u32,
-                (c.wrapping_add(1) >> 32) as u32,
-                (c.wrapping_add(2) >> 32) as u32,
-                (c.wrapping_add(3) >> 32) as u32,
-            ];
+            let ctr_hi = [(c >> 32) as u32, (c.wrapping_add(1) >> 32) as u32, (c.wrapping_add(2) >> 32) as u32, (c.wrapping_add(3) >> 32) as u32];
             self.counter = c.wrapping_add(4);
 
             let s0 = vdupq_n_u32(C0);
@@ -505,10 +498,12 @@ mod tests {
     #[test]
     fn streams_are_independent_and_reproducible() {
         let s = Seed(42);
-        let a: Vec<u64> = (0..4).map({
-            let mut st = s.stream("mass", &["c0"]);
-            move |_| st.next_u64()
-        }).collect();
+        let a: Vec<u64> = (0..4)
+            .map({
+                let mut st = s.stream("mass", &["c0"]);
+                move |_| st.next_u64()
+            })
+            .collect();
         let mut again = s.stream("mass", &["c0"]);
         assert_eq!(a, (0..4).map(|_| again.next_u64()).collect::<Vec<_>>());
         let mut other = s.stream("mass", &["c1"]);

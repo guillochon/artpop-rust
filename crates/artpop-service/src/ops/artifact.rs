@@ -2,12 +2,12 @@
 
 use crate::codec::{LazyPopulation, SourceLoad, image_member, load_positions, load_source_with, positions_bundle};
 use crate::ops::population::MagFrame;
-use artpop_io::csv::Column;
 use crate::store::{Manifest, Member, Store, sha256_hex};
 use crate::types::{Geometry, Page};
 use crate::{Ctx, OpOutput};
 use artpop_core::error::{Error, ErrorCode, Result};
 use artpop_core::spatial::Positions;
+use artpop_io::csv::Column;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -36,7 +36,9 @@ pub fn list(ctx: &Ctx, req: ListRequest) -> Result<OpOutput> {
     let (start, limit) = req.page.resolve(ctx.config().limits.max_page_rows)?;
     let end = (start + limit).min(all.len());
     let items: Vec<Value> = all[start.min(end)..end].iter().map(|m| brief(ctx.store(), m)).collect();
-    Ok(OpOutput::new(json!({ "artifacts": items, "total": all.len(), "total_bytes": total_bytes, "next_cursor": if end < all.len() { json!(format!("row:{end}")) } else { Value::Null }, "retention": "kept until explicitly deleted from the artifact root" })))
+    Ok(OpOutput::new(
+        json!({ "artifacts": items, "total": all.len(), "total_bytes": total_bytes, "next_cursor": if end < all.len() { json!(format!("row:{end}")) } else { Value::Null }, "retention": "kept until explicitly deleted from the artifact root" }),
+    ))
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -85,7 +87,13 @@ pub fn import(ctx: &Ctx, req: ImportRequest) -> Result<OpOutput> {
     match req.format {
         ImportFormat::Fits => {
             let f = artpop_io::fits::read_image(&path, req.hdu, req.extname.as_deref()).map_err(|e| e.at("/path"))?;
-            let bunit = f.cards.iter().find(|c| c.starts_with("BUNIT")).and_then(|c| c.split('\'').nth(1)).map(|s| s.trim().to_string()).unwrap_or_else(|| "unknown".into());
+            let bunit = f
+                .cards
+                .iter()
+                .find(|c| c.starts_with("BUNIT"))
+                .and_then(|c| c.split('\'').nth(1))
+                .map(|s| s.trim().to_string())
+                .unwrap_or_else(|| "unknown".into());
             let finite = f.image.data.iter().filter(|v| v.is_finite()).count();
             if finite < f.image.data.len() {
                 ctx.warn("NONFINITE_PIXELS", format!("{} pixels are not finite (e.g. BLANK).", f.image.data.len() - finite));
@@ -109,7 +117,8 @@ pub fn import(ctx: &Ctx, req: ImportRequest) -> Result<OpOutput> {
             Ok(OpOutput::new(json!({ "positions_artifact_id": r.artifact_id, "rows": n, "outside": outside })).with(r))
         }
         ImportFormat::Bundle => {
-            let mtext = std::fs::read(path.join("manifest.json")).map_err(|e| Error::new(ErrorCode::DataMissing, format!("No manifest.json in {}: {e}", path.display())))?;
+            let mtext = std::fs::read(path.join("manifest.json"))
+                .map_err(|e| Error::new(ErrorCode::DataMissing, format!("No manifest.json in {}: {e}", path.display())))?;
             let m: Manifest = serde_json::from_slice(&mtext).map_err(|e| Error::new(ErrorCode::DataCorrupt, format!("Invalid manifest: {e}")))?;
             let mut members = Vec::new();
             for info in &m.members {
@@ -124,7 +133,15 @@ pub fn import(ctx: &Ctx, req: ImportRequest) -> Result<OpOutput> {
                 if b.len() as u64 != info.bytes || sha256_hex(&b) != info.sha256 {
                     return Err(Error::new(ErrorCode::DataCorrupt, format!("Member {} failed its digest check.", info.name)));
                 }
-                members.push(Member { name: info.name.clone(), dtype: info.dtype, shape: info.shape.clone(), unit: info.unit.clone(), media_type: info.media_type.clone(), bytes: b.into(), derived: None });
+                members.push(Member {
+                    name: info.name.clone(),
+                    dtype: info.dtype,
+                    shape: info.shape.clone(),
+                    unit: info.unit.clone(),
+                    media_type: info.media_type.clone(),
+                    bytes: b.into(),
+                    derived: None,
+                });
             }
             let kind: &'static str = match m.kind.as_str() {
                 "isochrone" => "isochrone",
@@ -142,10 +159,19 @@ pub fn import(ctx: &Ctx, req: ImportRequest) -> Result<OpOutput> {
                 "plot" => "plot",
                 other => return Err(Error::new(ErrorCode::UnsupportedFormat, format!("Unknown artifact kind '{other}'."))),
             };
-            let (r, stored) = ctx.store().put(crate::store::Bundle { kind, created_by: m.created_by.clone(), inputs: m.inputs.clone(), metadata: m.metadata.clone(), members })?;
+            let (r, stored) = ctx.store().put(crate::store::Bundle {
+                kind,
+                created_by: m.created_by.clone(),
+                inputs: m.inputs.clone(),
+                metadata: m.metadata.clone(),
+                members,
+            })?;
             let same = stored.artifact_id == m.artifact_id;
             if !same {
-                ctx.warn("ID_RECOMPUTED", format!("Bundle declared {} but its content hashes to {} under this engine version.", m.artifact_id, stored.artifact_id));
+                ctx.warn(
+                    "ID_RECOMPUTED",
+                    format!("Bundle declared {} but its content hashes to {} under this engine version.", m.artifact_id, stored.artifact_id),
+                );
             }
             Ok(OpOutput::new(json!({ "artifact_id": r.artifact_id, "kind": kind, "declared_id_matches": same })).with(r))
         }
@@ -270,7 +296,8 @@ pub fn export(ctx: &Ctx, req: ExportRequest) -> Result<OpOutput> {
                 _ => return Err(Error::new(ErrorCode::UnsupportedFormat, format!("{kind} artifacts cannot be exported as FITS images.")).at("/format")),
             };
             if !l.has(&member) {
-                return Err(Error::invalid("/plane", format!("No plane '{member}'.")).with_details(json!({ "available": l.manifest.members.iter().map(|m| &m.name).collect::<Vec<_>>() })));
+                return Err(Error::invalid("/plane", format!("No plane '{member}'."))
+                    .with_details(json!({ "available": l.manifest.members.iter().map(|m| &m.name).collect::<Vec<_>>() })));
             }
             let info = l.info(&member)?;
             if info.shape.len() != 2 {
@@ -278,7 +305,7 @@ pub fn export(ctx: &Ctx, req: ExportRequest) -> Result<OpOutput> {
             }
             let (height, width) = (info.shape[0], info.shape[1]);
             let unit = info.unit.clone().unwrap_or_default();
-            let (keys,cards) = fits_header(width,height,&unit,&member,Some(&req.artifact_id),meta);
+            let (keys, cards) = fits_header(width, height, &unit, &member, Some(&req.artifact_id), meta);
             if dest.exists() && !req.overwrite {
                 return Err(Error::invalid("/destination", format!("{} exists; set overwrite to replace it.", dest.display())));
             }
@@ -325,7 +352,9 @@ pub fn export(ctx: &Ctx, req: ExportRequest) -> Result<OpOutput> {
                         let digest = stream_recipe_population_csv(&dest, req.overwrite, &rp, &n, req.magnitude_frame)?;
                         written_digest = Some(digest);
                         let bytes = file_or_dir_bytes(&dest);
-                        return Ok(OpOutput::new(json!({ "artifact_id": req.artifact_id, "destination": dest, "format": req.format, "bytes": bytes, "sha256": written_digest, "details": { "rows": rp.num_stars, "columns": n } })));
+                        return Ok(OpOutput::new(
+                            json!({ "artifact_id": req.artifact_id, "destination": dest, "format": req.format, "bytes": bytes, "sha256": written_digest, "details": { "rows": rp.num_stars, "columns": n } }),
+                        ));
                     }
                     lazy_pop = LazyPopulation::load(ctx, &req.artifact_id, "/artifact_id")?;
                     let mut n = req.columns.clone();
@@ -333,7 +362,11 @@ pub fn export(ctx: &Ctx, req: ExportRequest) -> Result<OpOutput> {
                         n = vec!["star_id".into(), "component".into(), "initial_mass".into(), "current_mass".into()];
                         n.extend(lazy_pop.header.filters.iter().cloned());
                     }
-                    cols = n.iter().enumerate().map(|(i, c)| population_export_column(&lazy_pop, c, req.magnitude_frame, &format!("/columns/{i}"))).collect::<Result<_>>()?;
+                    cols = n
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| population_export_column(&lazy_pop, c, req.magnitude_frame, &format!("/columns/{i}")))
+                        .collect::<Result<_>>()?;
                     names = n;
                     let _ = &mut pop_storage;
                 }
@@ -362,10 +395,15 @@ pub fn export(ctx: &Ctx, req: ExportRequest) -> Result<OpOutput> {
                                 "component" => Column::u32s(&s.component[..]),
                                 "star_index" => Column::u64s(&s.star_index[..]),
                                 "label" => {
-                                    let (lab, v) = s.labels.as_ref().ok_or_else(|| Error::new(ErrorCode::DataMissing, "This source has no labels.").at(&format!("/columns/{i}")))?;
+                                    let (lab, v) = s
+                                        .labels
+                                        .as_ref()
+                                        .ok_or_else(|| Error::new(ErrorCode::DataMissing, "This source has no labels.").at(&format!("/columns/{i}")))?;
                                     match lab {
                                         crate::codec::Labels::Numeric { .. } => Column::f64s(&v[..]),
-                                        crate::codec::Labels::Categorical { categories, .. } => Column::Str(v.iter().map(|x| categories.get(*x as usize).cloned().unwrap_or_else(|| "nan".into())).collect()),
+                                        crate::codec::Labels::Categorical { categories, .. } => {
+                                            Column::Str(v.iter().map(|x| categories.get(*x as usize).cloned().unwrap_or_else(|| "nan".into())).collect())
+                                        }
                                     }
                                 }
                                 band => Column::f64s(s.band_column(band, &format!("/columns/{i}"))?),
@@ -387,7 +425,10 @@ pub fn export(ctx: &Ctx, req: ExportRequest) -> Result<OpOutput> {
                                 "y" => Column::f64s(&p.y[..]),
                                 "inside" => Column::bools(&p.inside[..]),
                                 "index" => Column::u64s(p.index_column()),
-                                other => return Err(Error::invalid(&format!("/columns/{i}"), format!("Unknown positions column '{other}'.")).with_details(json!({ "available": ["x", "y", "inside", "index"] }))),
+                                other => {
+                                    return Err(Error::invalid(&format!("/columns/{i}"), format!("Unknown positions column '{other}'."))
+                                        .with_details(json!({ "available": ["x", "y", "inside", "index"] })));
+                                }
                             })
                         })
                         .collect::<Result<_>>()?;
@@ -401,7 +442,11 @@ pub fn export(ctx: &Ctx, req: ExportRequest) -> Result<OpOutput> {
                 "isochrone" => {
                     iso = crate::codec::load_isochrone(ctx, &req.artifact_id, "/artifact_id")?;
                     let n = if req.columns.is_empty() { iso.column_names() } else { req.columns.clone() };
-                    cols = n.iter().enumerate().map(|(i, c)| iso.column(c).map(Column::f64s).ok_or_else(|| Error::invalid(&format!("/columns/{i}"), format!("Unknown column '{c}'.")))).collect::<Result<_>>()?;
+                    cols = n
+                        .iter()
+                        .enumerate()
+                        .map(|(i, c)| iso.column(c).map(Column::f64s).ok_or_else(|| Error::invalid(&format!("/columns/{i}"), format!("Unknown column '{c}'."))))
+                        .collect::<Result<_>>()?;
                     names = n;
                 }
                 _ => return Err(Error::new(ErrorCode::UnsupportedFormat, format!("{kind} artifacts have no CSV form.")).at("/format")),
@@ -422,7 +467,11 @@ pub fn export(ctx: &Ctx, req: ExportRequest) -> Result<OpOutput> {
         ExportFormat::Png | ExportFormat::Svg => {
             let (member, want) = if req.format == ExportFormat::Png { ("png", "preview") } else { ("svg", "plot") };
             if !l.has(member) {
-                return Err(Error::new(ErrorCode::UnsupportedFormat, format!("Only {want} artifacts export as {member}; create one with image.preview / plot.render.")).at("/format"));
+                return Err(Error::new(
+                    ErrorCode::UnsupportedFormat,
+                    format!("Only {want} artifacts export as {member}; create one with image.preview / plot.render."),
+                )
+                .at("/format"));
             }
             let bytes = l.bytes(member)?;
             write_atomic(&dest, &bytes, req.overwrite)?;
@@ -512,12 +561,10 @@ fn file_or_dir_bytes(p: &Path) -> u64 {
 
 type FitsKeys = Vec<(&'static str, artpop_io::fits::Key, &'static str)>;
 
-fn fits_header(width:usize,height:usize,unit:&str,member:&str,artifact_id:Option<&str>,meta:&Value) -> (FitsKeys,Vec<String>) {
+fn fits_header(width: usize, height: usize, unit: &str, member: &str, artifact_id: Option<&str>, meta: &Value) -> (FitsKeys, Vec<String>) {
     use artpop_io::fits::Key;
-    let mut keys: Vec<(&str, Key, &str)> = vec![
-        ("BUNIT", Key::Str(fits_key_str(unit)), "pixel unit"),
-        ("PLANE", Key::Str(fits_key_str(member)), "artpop-rust plane"),
-    ];
+    let mut keys: Vec<(&str, Key, &str)> =
+        vec![("BUNIT", Key::Str(fits_key_str(unit)), "pixel unit"), ("PLANE", Key::Str(fits_key_str(member)), "artpop-rust plane")];
     if let Some(aid) = artifact_id {
         keys.push(("ARTPOPID", Key::Str(aid.trim_start_matches("sha256:").to_string()), "artifact SHA-256"));
     }
@@ -567,7 +614,7 @@ fn fits_header(width:usize,height:usize,unit:&str,member:&str,artifact_id:Option
             keys.push(("CDELT2", Key::F64(deg), "pixel scale along axis 2 [deg/pixel]"));
         }
     }
-    (keys,cards)
+    (keys, cards)
 }
 
 /// Export an in-memory f64 image slice (optionally applying an exact affine
@@ -592,7 +639,7 @@ pub fn export_fits_slice_in_memory(
     if let Some(p) = dest.parent() {
         std::fs::create_dir_all(p).map_err(|e| Error::io(e.to_string()))?;
     }
-    let (keys,cards) = fits_header(width,height,unit,member,artifact_id,meta);
+    let (keys, cards) = fits_header(width, height, unit, member, artifact_id, meta);
     let tmp = tmp_path(dest);
     let streamed = (|| -> Result<String> {
         let mut writer = artpop_io::fits::ImageWriter::create_with_digest(&tmp, width, height, &keys, &cards, compute_digest)?;
@@ -642,13 +689,7 @@ pub fn export_fits_in_memory(
 
 /// Stream a recipe-backed population directly to CSV in O(1) RAM (no full
 /// catalog materialization).
-pub fn stream_recipe_population_csv(
-    dest: &Path,
-    overwrite: bool,
-    rp: &crate::recipe::RecipePopulation,
-    names: &[String],
-    frame: MagFrame,
-) -> Result<String> {
+pub fn stream_recipe_population_csv(dest: &Path, overwrite: bool, rp: &crate::recipe::RecipePopulation, names: &[String], frame: MagFrame) -> Result<String> {
     enum ColKind {
         StarId,
         Component,
@@ -803,7 +844,18 @@ pub fn clone(ctx: &Ctx, req: CloneRequest) -> Result<OpOutput> {
     let r = ctx.store().reference(&l.manifest);
     let mut res = json!({ "artifact_id": req.artifact_id, "alias": true, "note": "Artifacts are immutable and content-addressed; the alias is the same ID." });
     if let Some(d) = &req.export_destination {
-        let out = export(ctx, ExportRequest { artifact_id: req.artifact_id.clone(), destination: d.clone(), format: ExportFormat::Bundle, plane: None, columns: vec![], magnitude_frame: MagFrame::Apparent, overwrite: false })?;
+        let out = export(
+            ctx,
+            ExportRequest {
+                artifact_id: req.artifact_id.clone(),
+                destination: d.clone(),
+                format: ExportFormat::Bundle,
+                plane: None,
+                columns: vec![],
+                magnitude_frame: MagFrame::Apparent,
+                overwrite: false,
+            },
+        )?;
         res["export"] = out.result;
     }
     Ok(OpOutput::new(res).with(r))

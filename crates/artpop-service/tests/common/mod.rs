@@ -63,7 +63,8 @@ impl Env {
     /// Import the bundled LSST test isochrone (ArtPop 0.1.2 fixture).
     pub fn fixture_isochrone(&self) -> String {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/lsst_feh_m1.00_10gyr_iso.csv");
-        let bands: serde_json::Map<String, Value> = ["LSST_u", "LSST_g", "LSST_r", "LSST_i", "LSST_z", "LSST_y"].iter().map(|b| (b.to_string(), json!(b))).collect();
+        let bands: serde_json::Map<String, Value> =
+            ["LSST_u", "LSST_g", "LSST_r", "LSST_i", "LSST_z", "LSST_y"].iter().map(|b| (b.to_string(), json!(b))).collect();
         let e = self.ok(
             "isochrone.import",
             json!({ "format": "csv", "path": path, "magnitude_columns": bands, "magnitude_system": "AB", "eep_column": "EEP", "log_l_column": "log_L", "log_teff_column": "log_Teff" }),
@@ -111,7 +112,19 @@ pub fn synthetic_mist(feh: f64, rotation: f64, ages: &[f64], shift: f64) -> Stri
         for (k, m) in [0.1, 0.4, 0.8, 0.85].iter().enumerate() {
             let eep = 200 + 100 * k;
             let mag = 10.0 - 8.0 * (m - 0.1) + shift + (age - 9.0);
-            s.push_str(&format!("{eep} {age:.16E} {m:.16E} {:.16E} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.1}\n", m * 0.99, 3.6 + shift * 0.01, -1.0 + m + shift * 0.01, mag + 2.0, mag + 1.0, mag + 0.5, mag, mag - 0.3, mag - 0.5, k as f64));
+            s.push_str(&format!(
+                "{eep} {age:.16E} {m:.16E} {:.16E} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.6} {:.1}\n",
+                m * 0.99,
+                3.6 + shift * 0.01,
+                -1.0 + m + shift * 0.01,
+                mag + 2.0,
+                mag + 1.0,
+                mag + 0.5,
+                mag,
+                mag - 0.3,
+                mag - 0.5,
+                k as f64
+            ));
         }
         s.push_str("\n\n");
     }

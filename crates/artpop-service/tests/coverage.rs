@@ -49,7 +49,8 @@ fn dataset_listing_and_filter_inspection() {
 #[test]
 fn imf_build_policies_and_nearest_masses() {
     let e = Env::new("imfbuild");
-    let whole = e.ok("imf.build", json!({ "target_initial_mass": { "value": 5000, "unit": "Msun" }, "batch_size": 1000, "execution": seed("0000000000000701") }));
+    let whole =
+        e.ok("imf.build", json!({ "target_initial_mass": { "value": 5000, "unit": "Msun" }, "batch_size": 1000, "execution": seed("0000000000000701") }));
     let r = &whole["result"];
     assert!(r["realized_initial_mass_msun"].as_f64().unwrap() >= 5000.0);
     assert_eq!(r["draws"].as_u64().unwrap() % 1000, 0, "whole batches are retained");
@@ -108,14 +109,26 @@ fn smooth_light_and_combine_reproduce_ideal_observation() {
         artpop_io::fits::read_image(std::path::Path::new(&p), None, None).unwrap().image.data
     };
     assert_eq!(read(&id(&combined, "image_artifact_id"), None), read(&id(&ideal, "observation_artifact_id"), Some("image")));
-    assert_eq!(e.err("image.combine", json!({ "images": [{ "artifact_id": id(&stars, "image_artifact_id") }, { "artifact_id": id(&ideal, "observation_artifact_id") }] }))["code"], "UNIT_MISMATCH");
+    assert_eq!(
+        e.err(
+            "image.combine",
+            json!({ "images": [{ "artifact_id": id(&stars, "image_artifact_id") }, { "artifact_id": id(&ideal, "observation_artifact_id") }] })
+        )["code"],
+        "UNIT_MISMATCH"
+    );
 }
 
 #[test]
 fn plots_render_as_svg() {
     let e = Env::new("plots");
     let iso = e.fixture_isochrone();
-    let pop = id(&e.ok("population.build", json!({ "isochrone": { "artifact_id": iso }, "normalization": { "kind": "count", "value": 3000 }, "execution": seed("0000000000000901") })), "population_artifact_id");
+    let pop = id(
+        &e.ok(
+            "population.build",
+            json!({ "isochrone": { "artifact_id": iso }, "normalization": { "kind": "count", "value": 3000 }, "execution": seed("0000000000000901") }),
+        ),
+        "population_artifact_id",
+    );
     let src = id(&e.ok("source.build", json!({ "population": { "artifact_id": pop }, "spatial_model": { "kind": "uniform" }, "geometry": { "width": 31, "height": 31 }, "execution": seed("0000000000000902") })), "source_artifact_id");
     for req in [
         json!({ "kind": "cmd", "artifact_id": pop, "blue": "LSST_g", "red": "LSST_i" }),
@@ -187,11 +200,15 @@ fn king_psf_transform_effective_area_inline_stars_per_band_simulate_and_hdr_rgb(
     assert_eq!(insp["result"]["calibration_mode"], "instrumental_zero_point");
 
     // 2. Build sharp oversampled PSF and broaden/bin it via psf.transform to hit target FWHM.
-    let p_sharp = id(&e.ok("psf.build", json!({ "kind": "gaussian", "fwhm": { "value": 1.6, "unit": "pixel" }, "width": 65, "height": 65 })), "psf_artifact_id");
+    let p_sharp =
+        id(&e.ok("psf.build", json!({ "kind": "gaussian", "fwhm": { "value": 1.6, "unit": "pixel" }, "width": 65, "height": 65 })), "psf_artifact_id");
     let p_blue = e.ok("psf.transform", json!({ "psf": { "artifact_id": p_sharp }, "target_fwhm_pixels": 2.4, "bin_factor": 4, "crop_size": [15, 15] }));
     assert!((p_blue["result"]["measured_fwhm_pixels"].as_f64().unwrap() - 2.4).abs() < 0.05);
     let p_blue_id = id(&p_blue, "psf_artifact_id");
-    let p_red_id = id(&e.ok("psf.transform", json!({ "psf": { "artifact_id": p_sharp }, "target_fwhm_pixels": 1.8, "bin_factor": 4, "crop_size": [15, 15] })), "psf_artifact_id");
+    let p_red_id = id(
+        &e.ok("psf.transform", json!({ "psf": { "artifact_id": p_sharp }, "target_fwhm_pixels": 1.8, "bin_factor": 4, "crop_size": [15, 15] })),
+        "psf_artifact_id",
+    );
 
     // 3. Inline stars source (no CSV required) + ergonomic integer and "random" seeds.
     let fg = e.ok(
@@ -280,7 +297,8 @@ fn king_psf_transform_effective_area_inline_stars_per_band_simulate_and_hdr_rgb(
 
     // 6. Guardrails from code review:
     // - Effective-area FilterCurves reject Vega magnitude_system (H2) and mixed catalogs.
-    let vega_err = e.err("imager.inspect", json!({ "instrument": { "kind": "filter_curves", "catalog": { "artifact_id": fcat_id }, "magnitude_system": "Vega" } }));
+    let vega_err =
+        e.err("imager.inspect", json!({ "instrument": { "kind": "filter_curves", "catalog": { "artifact_id": fcat_id }, "magnitude_system": "Vega" } }));
     assert_eq!(vega_err["code"], "INVALID_PARAMETER");
     let mixed = e.ok(
         "filters.import",
@@ -292,7 +310,10 @@ fn king_psf_transform_effective_area_inline_stars_per_band_simulate_and_hdr_rgb(
             ]
         }),
     );
-    assert_eq!(e.err("imager.inspect", json!({ "instrument": { "kind": "filter_curves", "catalog": { "artifact_id": id(&mixed, "catalog_artifact_id") } } }))["code"], "INVALID_PARAMETER");
+    assert_eq!(
+        e.err("imager.inspect", json!({ "instrument": { "kind": "filter_curves", "catalog": { "artifact_id": id(&mixed, "catalog_artifact_id") } } }))["code"],
+        "INVALID_PARAMETER"
+    );
 
     // - Roman/WFIRST band aliases work across sources & instruments (M1): source has R062, instrument & observation use F062!
     let rsrc = e.ok(
@@ -333,11 +354,15 @@ fn king_psf_transform_effective_area_inline_stars_per_band_simulate_and_hdr_rgb(
     assert!(unreach["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "TARGET_UNREACHABLE"));
 
     // - PSF pixel-scale mismatch emits PSF_PIXEL_SCALE_MISMATCH warning (M5).
-    let psf_os = id(&e.ok("psf.build", json!({ "kind": "gaussian", "fwhm": { "value": 0.055, "unit": "arcsec" }, "pixel_scale_arcsec": 0.01375, "width": 15, "height": 15 })), "psf_artifact_id");
-    let mm = e.ok(
-        "observe.ideal",
-        json!({ "source": { "artifact_id": id(&rsrc, "source_artifact_id") }, "bandpass": "F062", "psf": { "artifact_id": psf_os } }),
+    let psf_os = id(
+        &e.ok(
+            "psf.build",
+            json!({ "kind": "gaussian", "fwhm": { "value": 0.055, "unit": "arcsec" }, "pixel_scale_arcsec": 0.01375, "width": 15, "height": 15 }),
+        ),
+        "psf_artifact_id",
     );
+    let mm =
+        e.ok("observe.ideal", json!({ "source": { "artifact_id": id(&rsrc, "source_artifact_id") }, "bandpass": "F062", "psf": { "artifact_id": psf_os } }));
     assert!(mm["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "PSF_PIXEL_SCALE_MISMATCH"));
 
     // - inline_stars rejects extra bands on later stars & image.rgb rejects negative chroma_sigma.
@@ -516,10 +541,7 @@ fn king_psf_transform_effective_area_inline_stars_per_band_simulate_and_hdr_rgb(
     );
     assert!((spider_psf["result"]["sum"].as_f64().unwrap() - 1.0).abs() < 1e-9);
     assert_eq!(spider_psf["result"]["spider"]["vanes"], 4);
-    let bad_spider = e.err(
-        "psf.build",
-        json!({ "kind": "moffat", "fwhm": { "value": 2.0, "unit": "pixel" }, "spider_vanes": 1 }),
-    );
+    let bad_spider = e.err("psf.build", json!({ "kind": "moffat", "fwhm": { "value": 2.0, "unit": "pixel" }, "spider_vanes": 1 }));
     assert_eq!(bad_spider["code"], "INVALID_PARAMETER");
     assert_eq!(bad_spider["path"], "/spider_vanes");
 }

@@ -183,8 +183,26 @@ impl Envelope {
 fn code_from_str(s: &str) -> ErrorCode {
     use ErrorCode::*;
     [
-        InvalidParameter, UnknownFilter, MissingZeropoint, UnitMismatch, ShapeMismatch, DataMissing, DataCorrupt, ModelAlignment, OutOfDomain, ZeroWeightGrid,
-        NonfiniteValue, ResourceLimit, NumericalConvergence, UnsupportedFormat, ArtifactNotFound, IoError, NetworkError, Cancelled, JobNotReady, IdempotencyConflict,
+        InvalidParameter,
+        UnknownFilter,
+        MissingZeropoint,
+        UnitMismatch,
+        ShapeMismatch,
+        DataMissing,
+        DataCorrupt,
+        ModelAlignment,
+        OutOfDomain,
+        ZeroWeightGrid,
+        NonfiniteValue,
+        ResourceLimit,
+        NumericalConvergence,
+        UnsupportedFormat,
+        ArtifactNotFound,
+        IoError,
+        NetworkError,
+        Cancelled,
+        JobNotReady,
+        IdempotencyConflict,
         InternalError,
     ]
     .into_iter()
@@ -220,7 +238,8 @@ fn process_peak_rss() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {
         if let Ok(s) = std::fs::read_to_string("/proc/self/status")
-            && let Some(bytes) = s.lines().find(|l| l.starts_with("VmHWM:")).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse::<u64>().ok()).map(|kb| kb * 1024)
+            && let Some(bytes) =
+                s.lines().find(|l| l.starts_with("VmHWM:")).and_then(|l| l.split_whitespace().nth(1)).and_then(|v| v.parse::<u64>().ok()).map(|kb| kb * 1024)
         {
             return Some(bytes);
         }
@@ -258,13 +277,11 @@ fn normalize_seed_input(input: &types::SeedInput) -> Result<String> {
                 return Ok(raw.to_ascii_lowercase());
             }
             if let Some(hex) = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")) {
-                let v = u64::from_str_radix(hex, 16)
-                    .map_err(|_| Error::invalid("/execution/seed", format!("Invalid hex seed '{raw}'.")))?;
+                let v = u64::from_str_radix(hex, 16).map_err(|_| Error::invalid("/execution/seed", format!("Invalid hex seed '{raw}'.")))?;
                 return Ok(format!("{v:016x}"));
             }
             if !raw.is_empty() && raw.chars().all(|c| c.is_ascii_digit()) {
-                let v = raw.parse::<u64>()
-                    .map_err(|_| Error::invalid("/execution/seed", format!("Seed integer '{raw}' overflows u64.")))?;
+                let v = raw.parse::<u64>().map_err(|_| Error::invalid("/execution/seed", format!("Seed integer '{raw}' overflows u64.")))?;
                 return Ok(format!("{v:016x}"));
             }
             Err(Error::invalid(
@@ -320,7 +337,9 @@ impl Service {
         match obj.remove("schema_version") {
             Some(Value::String(s)) if s == SCHEMA_VERSION => {}
             Some(other) => {
-                return Err(Error::invalid("/schema_version", "Unsupported schema_version.").with_details(json!({ "received": other, "supported": [SCHEMA_VERSION] })));
+                return Err(
+                    Error::invalid("/schema_version", "Unsupported schema_version.").with_details(json!({ "received": other, "supported": [SCHEMA_VERSION] }))
+                );
             }
             None => return Err(Error::invalid("/schema_version", "Every request must include \"schema_version\": \"1\".")),
         }
@@ -393,21 +412,19 @@ impl Service {
                     metrics,
                 }
             }
-            Err(e) => {
-                Envelope {
-                    schema_version: SCHEMA_VERSION,
-                    status: "error",
-                    operation: operation.into(),
-                    request_id,
-                    result: None,
-                    artifacts: Vec::new(),
-                    warnings: meta.warnings,
-                    error: Some(ErrorBody::from(&e)),
-                    provenance: json!({ "engine_version": artpop_core::ENGINE_VERSION, "algorithm_profile": artpop_core::ALGORITHM_PROFILE }),
-                    resolved_request: None,
-                    metrics,
-                }
-            }
+            Err(e) => Envelope {
+                schema_version: SCHEMA_VERSION,
+                status: "error",
+                operation: operation.into(),
+                request_id,
+                result: None,
+                artifacts: Vec::new(),
+                warnings: meta.warnings,
+                error: Some(ErrorBody::from(&e)),
+                provenance: json!({ "engine_version": artpop_core::ENGINE_VERSION, "algorithm_profile": artpop_core::ALGORITHM_PROFILE }),
+                resolved_request: None,
+                metrics,
+            },
         }
     }
 }

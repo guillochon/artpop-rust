@@ -29,8 +29,7 @@ impl Table {
 
     pub fn require(&self, name: &str, path: &str) -> Result<&[f64]> {
         self.column(name).ok_or_else(|| {
-            Error::invalid(path, format!("Column '{name}' is not present in the table."))
-                .with_details(serde_json::json!({ "available": self.columns }))
+            Error::invalid(path, format!("Column '{name}' is not present in the table.")).with_details(serde_json::json!({ "available": self.columns }))
         })
     }
 }
@@ -182,7 +181,8 @@ pub fn parse(text: &str, delimiter: Option<Delimiter>) -> Result<Table> {
                     }
                     BodyError::WrongCount { rel_line, count } => {
                         let n = first_line + rel_line;
-                        Error::new(ErrorCode::DataCorrupt, format!("Line {n} has {count} values; expected {ncol}.")).with_details(serde_json::json!({ "line": n }))
+                        Error::new(ErrorCode::DataCorrupt, format!("Line {n} has {count} values; expected {ncol}."))
+                            .with_details(serde_json::json!({ "line": n }))
                     }
                 });
             }
@@ -204,7 +204,15 @@ pub fn parse(text: &str, delimiter: Option<Delimiter>) -> Result<Table> {
 
 /// Shortest round-trip decimal representation (finite values only).
 pub fn fmt_f64(v: f64, buf: &mut ryu::Buffer) -> &str {
-    if v.is_finite() { buf.format_finite(v) } else if v.is_nan() { "nan" } else if v > 0.0 { "inf" } else { "-inf" }
+    if v.is_finite() {
+        buf.format_finite(v)
+    } else if v.is_nan() {
+        "nan"
+    } else if v > 0.0 {
+        "inf"
+    } else {
+        "-inf"
+    }
 }
 
 pub fn write(columns: &[&str], data: &[&[f64]]) -> String {

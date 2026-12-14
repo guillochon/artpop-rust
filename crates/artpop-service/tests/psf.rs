@@ -51,10 +51,7 @@ fn diffraction_inline_inherits_detector_scale_and_matches_build() {
     let input = obs["result"]["histogram"]["deposited_signal"].as_f64().unwrap();
     assert!((obs["result"]["image_sum"].as_f64().unwrap() / input - 1.0).abs() < 1e-10);
     spec["obscuration"] = json!(1.0);
-    assert_eq!(
-        e.err("observe.ideal", json!({"source":source, "bandpass":"LSST_i", "psf":spec}))["path"],
-        "/psf/obscuration"
-    );
+    assert_eq!(e.err("observe.ideal", json!({"source":source, "bandpass":"LSST_i", "psf":spec}))["path"], "/psf/obscuration");
 }
 
 #[test]
@@ -223,9 +220,12 @@ fn analytic_work_and_spider_options_are_checked_before_rendering() {
 fn unresolved_transform_width_is_unavailable_and_subnormal_blur_is_a_noop() {
     let e = Env::new("unresolved-kernel");
     let point = e.ok("psf.build", json!({"kind":"gaussian","fwhm":{"value":0.1,"unit":"pixel"}}));
-    let result = e.ok("psf.transform", json!({
-        "psf":id(&point,"psf_artifact_id"),"gaussian_blur_sigma_pixels":1e-200
-    }));
+    let result = e.ok(
+        "psf.transform",
+        json!({
+            "psf":id(&point,"psf_artifact_id"),"gaussian_blur_sigma_pixels":1e-200
+        }),
+    );
     assert_eq!(result["result"]["prenormalization_sum"], 1.);
     assert!(result["result"]["measured_fwhm_pixels"].is_null());
     assert!(warned(&result, "PSF_UNDERSAMPLED"));

@@ -14,7 +14,9 @@ use artpop_core::isochrone::{Isochrone, PreparedIsochrone};
 use artpop_core::population::{self as pop, BuildSpec, Normalization};
 use artpop_core::psf::{KernelOptions, Profile, kernel};
 use artpop_core::rng::{BLOCK, Seed, par_blocks};
-use artpop_core::spatial::{Categorical, CategoricalMethod, Coordinates, Draws, Model, OutsidePolicy, WeightGrid, sample_categorical, sample_plummer, sample_uniform};
+use artpop_core::spatial::{
+    Categorical, CategoricalMethod, Coordinates, Draws, Model, OutsidePolicy, WeightGrid, sample_categorical, sample_plummer, sample_uniform,
+};
 use rayon::prelude::*;
 use serde_json::{Value, json};
 use std::hint::black_box;
@@ -262,11 +264,30 @@ fn main() {
         c.draw(&mut st) as f64
     });
     run_bench(&opts, &mut records, "sample_sersic_2m", "sample_categorical Sersic 2M", n2, || {
-        let p = sample_categorical(&cat, (1031, 1031), n2, (1025, 1025), (0.0, 0.0), Coordinates::PixelCentersV1, OutsidePolicy::RetainMarked, Draws { seed: Seed(3), stage: "s", keys: &[] }).unwrap();
+        let p = sample_categorical(
+            &cat,
+            (1031, 1031),
+            n2,
+            (1025, 1025),
+            (0.0, 0.0),
+            Coordinates::PixelCentersV1,
+            OutsidePolicy::RetainMarked,
+            Draws { seed: Seed(3), stage: "s", keys: &[] },
+        )
+        .unwrap();
         p.x[0] + p.y[p.len() - 1]
     });
     run_bench(&opts, &mut records, "sample_plummer_1m", "sample_plummer 1M", n1, || {
-        let p = sample_plummer(n1, 10.3, (2047, 2047), (0.0, 0.0), Coordinates::PixelCentersV1, OutsidePolicy::RetainMarked, Draws { seed: Seed(4), stage: "p", keys: &[] }).unwrap();
+        let p = sample_plummer(
+            n1,
+            10.3,
+            (2047, 2047),
+            (0.0, 0.0),
+            Coordinates::PixelCentersV1,
+            OutsidePolicy::RetainMarked,
+            Draws { seed: Seed(4), stage: "p", keys: &[] },
+        )
+        .unwrap();
         p.x[0] + p.y[p.len() - 1]
     });
     let upos = sample_uniform(n10, (2047, 2047), Coordinates::ArtPop012, Draws { seed: Seed(5), stage: "u", keys: &[] });
@@ -304,7 +325,11 @@ fn main() {
         imager::realize_counts(&sparse_img, 40627.4, 0.0, Seed(6), "LSST_i").unwrap().sum()
     });
 
-    let _ = (BandProperties { name: "i".into(), dlam_angstrom: 1.0, lam_eff_angstrom: 1.0 }, Calibration::Instrumental { zero_points: vec![] }, Instrument { calibration: Calibration::Instrumental { zero_points: vec![] }, read_noise: 0.0, magnitude_system: "AB".into() });
+    let _ = (
+        BandProperties { name: "i".into(), dlam_angstrom: 1.0, lam_eff_angstrom: 1.0 },
+        Calibration::Instrumental { zero_points: vec![] },
+        Instrument { calibration: Calibration::Instrumental { zero_points: vec![] }, read_noise: 0.0, magnitude_system: "AB".into() },
+    );
 
     if opts.json {
         let out = json!({

@@ -59,7 +59,9 @@ pub fn pick(all: Value, fields: &[String], pointer: &str) -> Result<Value> {
                 out.insert(f.clone(), v.clone());
             }
             None => {
-                return Err(Error::invalid(pointer, format!("Unknown field '{f}'.")).with_details(serde_json::json!({ "available": m.keys().collect::<Vec<_>>() })));
+                return Err(
+                    Error::invalid(pointer, format!("Unknown field '{f}'.")).with_details(serde_json::json!({ "available": m.keys().collect::<Vec<_>>() }))
+                );
             }
         }
     }

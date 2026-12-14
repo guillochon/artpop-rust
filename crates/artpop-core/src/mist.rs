@@ -251,28 +251,12 @@ impl Block {
 }
 
 /// Non-photometric stellar structure / evolutionary columns present in MIST v1.2 and v2.5 tables.
-const NON_FILTER_COLUMNS: &[&str] = &[
-    "EEP",
-    "log10_isochrone_age_yr",
-    "initial_mass",
-    "star_mass",
-    "log_Teff",
-    "log_R",
-    "log_g",
-    "log_L",
-    "[Fe/H]_init",
-    "[Fe/H]",
-    "phase",
-];
+const NON_FILTER_COLUMNS: &[&str] =
+    &["EEP", "log10_isochrone_age_yr", "initial_mass", "star_mass", "log_Teff", "log_R", "log_g", "log_L", "[Fe/H]_init", "[Fe/H]", "phase"];
 
 /// Return all photometric filter columns present in a MIST block (works across all v1.2 and v2.5 systems).
 pub fn filter_columns(block: &Block) -> Vec<String> {
-    block
-        .columns
-        .iter()
-        .filter(|c| !NON_FILTER_COLUMNS.contains(&c.as_str()))
-        .cloned()
-        .collect()
+    block.columns.iter().filter(|c| !NON_FILTER_COLUMNS.contains(&c.as_str())).cloned().collect()
 }
 
 fn corrupt(line: usize, msg: impl Into<String>) -> Error {
@@ -285,7 +269,8 @@ fn last_value(line: &str, n: usize) -> Result<f64> {
 
 fn values_after_eq(line: &str, n: usize) -> Result<Vec<f64>> {
     let rhs = line.split_once('=').map(|(_, v)| v).ok_or_else(|| corrupt(n, format!("Expected '=' in header line: {line}")))?;
-    let vals: Vec<f64> = rhs.split_whitespace().map(|tok| tok.parse::<f64>().map_err(|_| corrupt(n, format!("Invalid number '{tok}' in: {line}")))).collect::<Result<_>>()?;
+    let vals: Vec<f64> =
+        rhs.split_whitespace().map(|tok| tok.parse::<f64>().map_err(|_| corrupt(n, format!("Invalid number '{tok}' in: {line}")))).collect::<Result<_>>()?;
     if vals.is_empty() {
         return Err(corrupt(n, format!("Expected numeric value after '=' in: {line}")));
     }
@@ -298,7 +283,8 @@ pub fn parse_header(text: &str) -> Result<Header> {
         return Err(corrupt(0, "Not a MIST isochrone file (missing '# MIST version number' header)."));
     }
     let after_eq = |l: &str| l.split_once('=').map(|(_, v)| v.trim().to_string()).unwrap_or_default();
-    let abun: Vec<f64> = lines[5].trim_start_matches('#').split_whitespace().map(|v| v.parse().map_err(|_| corrupt(5, "Bad abundance line"))).collect::<Result<_>>()?;
+    let abun: Vec<f64> =
+        lines[5].trim_start_matches('#').split_whitespace().map(|v| v.parse().map_err(|_| corrupt(5, "Bad abundance line"))).collect::<Result<_>>()?;
     if abun.len() != 5 {
         return Err(corrupt(5, "Abundance line must contain Yinit, Zinit, [Fe/H], [a/Fe], v/vcrit."));
     }
@@ -529,18 +515,9 @@ mod tests {
         assert_eq!(afe_grid_for(MistVersion::V2_5), vec![-0.2, 0.0, 0.2, 0.4, 0.6]);
         assert!(!has_grid_point(MistVersion::V2_5, 0.5, 0.6));
         assert!(has_grid_point(MistVersion::V2_5, 0.5, 0.4));
-        assert_eq!(
-            file_name_for(MistVersion::V2_5, -1.5, 0.4, 0.4, "Roman"),
-            "feh_m150_afe_p4_vvcrit0.4_full.iso.Roman"
-        );
-        assert_eq!(
-            file_name_for(MistVersion::V2_5, 0.0, -0.2, 0.0, "HST_ACS_WFC"),
-            "feh_p000_afe_m2_vvcrit0.0_full.iso.HST_ACS_WFC"
-        );
-        assert_eq!(
-            parse_v2_5_filename("feh_m025_afe_m2_vvcrit0.0_full.iso.Roman"),
-            Some((-0.25, -0.2, 0.0, "Roman".into()))
-        );
+        assert_eq!(file_name_for(MistVersion::V2_5, -1.5, 0.4, 0.4, "Roman"), "feh_m150_afe_p4_vvcrit0.4_full.iso.Roman");
+        assert_eq!(file_name_for(MistVersion::V2_5, 0.0, -0.2, 0.0, "HST_ACS_WFC"), "feh_p000_afe_m2_vvcrit0.0_full.iso.HST_ACS_WFC");
+        assert_eq!(parse_v2_5_filename("feh_m025_afe_m2_vvcrit0.0_full.iso.Roman"), Some((-0.25, -0.2, 0.0, "Roman".into())));
         assert_eq!(canonical_v2_5_system("WFIRST"), Some("Roman"));
         assert_eq!(canonical_v2_5_system("HST_ACSWF"), Some("HST_ACS_WFC"));
         assert_eq!(canonical_v2_5_system("Rubin"), Some("LSST"));

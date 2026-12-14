@@ -165,7 +165,6 @@ pub enum ImfSpec {
     BrokenPowerLaw { slopes: Vec<f64>, breaks: Vec<f64> },
 }
 
-
 impl ImfSpec {
     pub fn build(&self) -> Result<Imf> {
         match self {
@@ -204,12 +203,7 @@ impl Extinction {
                 }
                 filters
                     .iter()
-                    .map(|f| {
-                        m.get(f)
-                            .or_else(|| m.iter().find(|(k, _)| artpop_core::filters::bands_match(k, f)).map(|(_, v)| v))
-                            .copied()
-                            .unwrap_or(0.0)
-                    })
+                    .map(|f| m.get(f).or_else(|| m.iter().find(|(k, _)| artpop_core::filters::bands_match(k, f)).map(|(_, v)| v)).copied().unwrap_or(0.0))
                     .collect()
             }
         };
@@ -268,11 +262,17 @@ pub struct MagLimitSpec {
 pub enum Selection {
     #[default]
     All,
-    Components { ids: Vec<u32> },
+    Components {
+        ids: Vec<u32>,
+    },
     /// Match source labels (numbers or strings).
-    Labels { values: Vec<Value> },
+    Labels {
+        values: Vec<Value>,
+    },
     /// MIST phases selected from interpolated EEPs.
-    Phases { phases: Vec<String> },
+    Phases {
+        phases: Vec<String>,
+    },
     Rows {
         start: usize,
         #[serde(default)]
@@ -281,7 +281,9 @@ pub enum Selection {
         step: usize,
     },
     /// A stored boolean mask artifact.
-    Mask { artifact_id: String },
+    Mask {
+        artifact_id: String,
+    },
 }
 
 fn one() -> usize {
@@ -359,7 +361,15 @@ fn profile() -> String {
 
 impl Default for ExecutionSpec {
     fn default() -> Self {
-        ExecutionSpec { compact: false, algorithm_profile: profile(), seed: None, max_stars: None, max_grid_pixels: None, max_memory_bytes: None, idempotency_key: None }
+        ExecutionSpec {
+            compact: false,
+            algorithm_profile: profile(),
+            seed: None,
+            max_stars: None,
+            max_grid_pixels: None,
+            max_memory_bytes: None,
+            idempotency_key: None,
+        }
     }
 }
 

@@ -20,34 +20,19 @@ impl Cross<'_> {
     pub fn check(&self, seeing_side: usize, budget: u64) -> Result<()> {
         require_positive(self.hwhm, "/hwhm", "Radial HWHM")?;
         if !(1..=128).contains(&self.angles_deg.len()) {
-            return Err(Error::invalid(
-                "/spike_rotations_deg",
-                "Use 1 to 128 orientations.",
-            ));
+            return Err(Error::invalid("/spike_rotations_deg", "Use 1 to 128 orientations."));
         }
         require_finite(self.angles_deg, "/spike_rotations_deg", "Spike angles")?;
-        if self.side < 5
-            || self.side > 2047
-            || self.side.is_multiple_of(2)
-            || seeing_side == 0
-            || seeing_side.is_multiple_of(2)
-            || seeing_side > self.side
-        {
-            return Err(Error::invalid(
-                "/size",
-                "Use an odd side from 5 to 2047 covering the odd seeing kernel.",
-            ));
+        if self.side < 5 || self.side > 2047 || self.side.is_multiple_of(2) || seeing_side == 0 || seeing_side.is_multiple_of(2) || seeing_side > self.side {
+            return Err(Error::invalid("/size", "Use an odd side from 5 to 2047 covering the odd seeing kernel."));
         }
         // Linear FFT convolution holds two complex grids and a transpose
         // buffer. Allow a fourth grid for FFT scratch and plan storage.
         let n = next_fast_len(self.side + seeing_side) as u64;
         let bytes = 64 * n * n + 24 * (self.side as u64).pow(2);
         if bytes > budget {
-            return Err(Error::new(
-                ErrorCode::ResourceLimit,
-                "Spike convolution exceeds max_memory_bytes.",
-            )
-            .with_details(serde_json::json!({"required_bytes":bytes,"max_memory_bytes":budget})));
+            return Err(Error::new(ErrorCode::ResourceLimit, "Spike convolution exceeds max_memory_bytes.")
+                .with_details(serde_json::json!({"required_bytes":bytes,"max_memory_bytes":budget})));
         }
         Ok(())
     }
@@ -56,14 +41,8 @@ impl Cross<'_> {
     /// Input is a centered, nonnegative, unit-sum, pixel-integrated PSF.
     pub fn apply(&self, seeing: &Image, budget: u64) -> Result<(Image, f64)> {
         self.check(seeing.width, budget)?;
-        if seeing.width != seeing.height
-            || seeing.data.iter().any(|x| !x.is_finite() || *x < 0.)
-            || (seeing.sum() - 1.).abs() > 1e-8
-        {
-            return Err(Error::invalid(
-                "/psf",
-                "Use a square, nonnegative, normalized seeing PSF.",
-            ));
+        if seeing.width != seeing.height || seeing.data.iter().any(|x| !x.is_finite() || *x < 0.) || (seeing.sum() - 1.).abs() > 1e-8 {
+            return Err(Error::invalid("/psf", "Use a square, nonnegative, normalized seeing PSF."));
         }
         let n = self.side;
         let c = n / 2;
@@ -80,8 +59,7 @@ impl Cross<'_> {
             let lo = hi - 0.25;
             let mass = outer - inner;
             if mass > 0. {
-                let r =
-                    self.hwhm * FRAC_2_PI * (hi.hypot(self.hwhm) / lo.hypot(self.hwhm)).ln() / mass;
+                let r = self.hwhm * FRAC_2_PI * (hi.hypot(self.hwhm) / lo.hypot(self.hwhm)).ln() / mass;
                 bins.push((r.clamp(lo, hi), mass / (4 * self.angles_deg.len()) as f64));
             }
             inner = outer;
@@ -99,12 +77,7 @@ impl Cross<'_> {
                             continue;
                         }
                         let v = wx * wy * mass;
-                        for (u, w) in [
-                            (c + i, c + j),
-                            (c - j, c + i),
-                            (c - i, c - j),
-                            (c + j, c - i),
-                        ] {
+                        for (u, w) in [(c + i, c + j), (c - j, c + i), (c - i, c - j), (c + j, c - i)] {
                             rays.data[w * n + u] += v;
                         }
                     }
@@ -134,19 +107,13 @@ mod tests {
     use crate::psf::{KernelOptions, Profile, kernel};
 
     fn cross(angles_deg: &[f64]) -> Cross<'_> {
-        Cross {
-            hwhm: 0.12,
-            angles_deg,
-            side: 201,
-        }
+        Cross { hwhm: 0.12, angles_deg, side: 201 }
     }
 
     #[test]
     fn analytic_radial_integral_and_fourfold_symmetry() {
         let p = cross(&[0.]);
-        let (k, retained) = p
-            .apply(&Image::new(1, 1, vec![1.]).unwrap(), u64::MAX)
-            .unwrap();
+        let (k, retained) = p.apply(&Image::new(1, 1, vec![1.]).unwrap(), u64::MAX).unwrap();
         assert!((k.sum() - 1.).abs() < 1e-13 && (0.999..1.).contains(&retained));
         assert!(k.data.iter().all(|v| v.is_finite() && *v >= 0.));
         assert!(k.data[..201].iter().all(|v| *v == 0.));
@@ -164,13 +131,7 @@ mod tests {
 
     #[test]
     fn seeing_and_roll_stack_preserve_flux_and_orientation() {
-        let (seeing, _) = kernel(
-            &Profile::moffat_from_fwhm(3.5, 3.5),
-            81,
-            81,
-            &KernelOptions::default(),
-        )
-        .unwrap();
+        let (seeing, _) = kernel(&Profile::moffat_from_fwhm(3.5, 3.5), 81, 81, &KernelOptions::default()).unwrap();
         let render = |angles: &[f64]| cross(angles).apply(&seeing, u64::MAX).unwrap();
         let (a, fa) = render(&[0.]);
         let (b, fb) = render(&[45.]);

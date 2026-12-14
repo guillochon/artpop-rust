@@ -190,7 +190,13 @@ pub struct LazyPopulation {
 impl LazyPopulation {
     pub fn load(ctx: &Ctx, id: &str, pointer: &str) -> Result<LazyPopulation> {
         let l = ctx.store().load(id, pointer, &["population"])?;
-        let header = PopulationHeader { filters: l.meta("filters")?, magnitude_system: l.meta("magnitude_system")?, components: l.meta("components")?, num_stars: l.meta("num_stars")?, has_eep: l.meta("has_eep")? };
+        let header = PopulationHeader {
+            filters: l.meta("filters")?,
+            magnitude_system: l.meta("magnitude_system")?,
+            components: l.meta("components")?,
+            num_stars: l.meta("num_stars")?,
+            has_eep: l.meta("has_eep")?,
+        };
         Ok(LazyPopulation { loaded: l, header })
     }
 
@@ -274,7 +280,11 @@ pub fn load_population(ctx: &Ctx, id: &str, pointer: &str) -> Result<Population>
         log_teff: opt("log_Teff")?,
     };
     let n = catalog.initial_mass.len();
-    if catalog.star_id.as_ref().is_some_and(|v| v.len() != n) || catalog.component.len() != n || catalog.current_mass.len() != n || catalog.abs_mags.iter().any(|c| c.len() != n) {
+    if catalog.star_id.as_ref().is_some_and(|v| v.len() != n)
+        || catalog.component.len() != n
+        || catalog.current_mass.len() != n
+        || catalog.abs_mags.iter().any(|c| c.len() != n)
+    {
         return Err(Error::new(ErrorCode::DataCorrupt, "Population catalog columns have inconsistent lengths."));
     }
     if catalog.component.iter().any(|c| *c as usize >= components.len()) {
@@ -333,9 +343,21 @@ pub fn load_positions(ctx: &Ctx, id: &str, pointer: &str) -> Result<(Positions, 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SmoothProfile {
-    Sersic { r_eff_arcsec: f64, n: f64, ellip: f64, theta_rad: f64 },
-    Plummer { scale_radius_arcsec: f64 },
-    King { core_radius_arcsec: f64, tidal_radius_arcsec: f64, ellip: f64, theta_rad: f64 },
+    Sersic {
+        r_eff_arcsec: f64,
+        n: f64,
+        ellip: f64,
+        theta_rad: f64,
+    },
+    Plummer {
+        scale_radius_arcsec: f64,
+    },
+    King {
+        core_radius_arcsec: f64,
+        tidal_radius_arcsec: f64,
+        ellip: f64,
+        theta_rad: f64,
+    },
     Disk {
         scale_radius_arcsec: f64,
         scale_height_arcsec: f64,
@@ -345,7 +367,10 @@ pub enum SmoothProfile {
         vertical_profile: artpop_core::spatial::VerticalProfile,
     },
     Constant,
-    Spiral { scale_radius_arcsec: f64, total_weight: f64 },
+    Spiral {
+        scale_radius_arcsec: f64,
+        total_weight: f64,
+    },
     Grid {
         grid_artifact_id: String,
         #[serde(default)]
@@ -530,7 +555,13 @@ pub(crate) fn read_source_columns(l: &Loaded, load: &SourceLoad) -> Result<Sourc
         components: l.meta("components")?,
         provenance: l.manifest.metadata.get("provenance").cloned().unwrap_or(Value::Null),
     };
-    if s.x.len() != n || s.y.len() != n || s.inside.len() != n || (load.component && s.component.len() != n) || (load.star_index && s.star_index.len() != n) || s.mags.iter().zip(&wanted).any(|(m, w)| *w && m.len() != n) {
+    if s.x.len() != n
+        || s.y.len() != n
+        || s.inside.len() != n
+        || (load.component && s.component.len() != n)
+        || (load.star_index && s.star_index.len() != n)
+        || s.mags.iter().zip(&wanted).any(|(m, w)| *w && m.len() != n)
+    {
         return Err(Error::new(ErrorCode::DataCorrupt, "Source columns have inconsistent lengths."));
     }
     Ok(s)

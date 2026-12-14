@@ -74,7 +74,9 @@ pub fn evaluate(ctx: &Ctx, req: EvaluateRequest) -> Result<OpOutput> {
             *x *= m;
         }
     }
-    Ok(OpOutput::new(json!({ "imf": imf, "values": v, "normalization_value": norm, "normalization_bounds": if matches!(req.normalization, NormKind::Number | NormKind::Mass) { json!([lo, hi]) } else { json!(null) } })))
+    Ok(OpOutput::new(
+        json!({ "imf": imf, "values": v, "normalization_value": norm, "normalization_bounds": if matches!(req.normalization, NormKind::Number | NormKind::Mass) { json!([lo, hi]) } else { json!(null) } }),
+    ))
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -157,12 +159,18 @@ fn masses_artifact(ctx: &Ctx, masses: &[f64], meta: serde_json::Value) -> Result
 pub fn sample(ctx: &Ctx, req: SampleRequest) -> Result<OpOutput> {
     let imf = req.imf.build()?;
     if req.count == 0 || req.count > ctx.exec.max_stars {
-        return Err(Error::new(artpop_core::ErrorCode::ResourceLimit, "count must be between 1 and execution.max_stars.").at("/count").with_details(json!({ "max_stars": ctx.exec.max_stars })));
+        return Err(Error::new(artpop_core::ErrorCode::ResourceLimit, "count must be between 1 and execution.max_stars.")
+            .at("/count")
+            .with_details(json!({ "max_stars": ctx.exec.max_stars })));
     }
     let seed = ctx.seed()?;
     let sampler = imf::Sampler::new(&imf, req.m_min, req.m_max, req.algorithm, req.num_mass_edges)?;
     let masses = sampler.sample(req.count as usize, seed, "imf.sample", &["mass"]);
-    let (r, stats) = masses_artifact(ctx, &masses, json!({ "imf": imf, "algorithm": req.algorithm, "num_mass_edges": req.num_mass_edges, "mass_range_msun": [req.m_min, req.m_max] }))?;
+    let (r, stats) = masses_artifact(
+        ctx,
+        &masses,
+        json!({ "imf": imf, "algorithm": req.algorithm, "num_mass_edges": req.num_mass_edges, "mass_range_msun": [req.m_min, req.m_max] }),
+    )?;
     Ok(OpOutput::new(json!({ "masses_artifact_id": r.artifact_id, "statistics": stats })).with(r))
 }
 
@@ -200,7 +208,11 @@ pub fn build(ctx: &Ctx, req: BuildRequest) -> Result<OpOutput> {
     let seed = ctx.seed()?;
     let sampler = imf::Sampler::new(&imf, req.m_min, req.m_max, req.algorithm, req.num_mass_edges)?;
     let out = imf::build_to_mass(&sampler, target, req.batch_size, req.stopping, ctx.exec.max_stars, seed, "imf.build", &["mass"])?;
-    let (r, stats) = masses_artifact(ctx, &out.masses, json!({ "imf": imf, "algorithm": req.algorithm, "stopping": req.stopping, "target_initial_mass_msun": target, "batch_size": out.batch_size }))?;
+    let (r, stats) = masses_artifact(
+        ctx,
+        &out.masses,
+        json!({ "imf": imf, "algorithm": req.algorithm, "stopping": req.stopping, "target_initial_mass_msun": target, "batch_size": out.batch_size }),
+    )?;
     Ok(OpOutput::new(json!({
         "masses_artifact_id": r.artifact_id,
         "target_initial_mass_msun": target,

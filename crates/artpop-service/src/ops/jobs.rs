@@ -52,7 +52,8 @@ fn job_dir(root: &Path, id: &str) -> Result<PathBuf> {
 }
 
 fn read_state(dir: &Path) -> Result<JobState> {
-    let b = std::fs::read(dir.join("state.json")).map_err(|_| Error::new(ErrorCode::ArtifactNotFound, format!("No job at {}.", dir.display())).at("/job_id"))?;
+    let b =
+        std::fs::read(dir.join("state.json")).map_err(|_| Error::new(ErrorCode::ArtifactNotFound, format!("No job at {}.", dir.display())).at("/job_id"))?;
     serde_json::from_slice(&b).map_err(|e| Error::new(ErrorCode::DataCorrupt, format!("Job state is malformed: {e}")))
 }
 
@@ -162,7 +163,9 @@ pub fn submit(ctx: &Ctx, req: SubmitRequest) -> Result<OpOutput> {
             let dir = job_dir(root, existing.trim())?;
             let s = refresh(&dir)?;
             if s.request_sha256 != digest {
-                return Err(Error::new(ErrorCode::IdempotencyConflict, "This idempotency key was used with a different request.").at("/idempotency_key").with_details(json!({ "job_id": s.job_id })));
+                return Err(Error::new(ErrorCode::IdempotencyConflict, "This idempotency key was used with a different request.")
+                    .at("/idempotency_key")
+                    .with_details(json!({ "job_id": s.job_id })));
             }
             return Ok(OpOutput::new(json!({ "job_id": s.job_id, "state": s.state, "reused": true })));
         }
@@ -170,7 +173,8 @@ pub fn submit(ctx: &Ctx, req: SubmitRequest) -> Result<OpOutput> {
     let id = format!("job-{}", uuid::Uuid::new_v4().simple());
     let dir = job_dir(root, &id)?;
     std::fs::create_dir_all(&dir).map_err(|e| Error::io(e.to_string()))?;
-    std::fs::write(dir.join("request.json"), serde_json::to_vec_pretty(&json!({ "operation": def.id, "request": req.request })).unwrap()).map_err(|e| Error::io(e.to_string()))?;
+    std::fs::write(dir.join("request.json"), serde_json::to_vec_pretty(&json!({ "operation": def.id, "request": req.request })).unwrap())
+        .map_err(|e| Error::io(e.to_string()))?;
     let state = JobState {
         job_id: id.clone(),
         operation: def.id.into(),
@@ -194,7 +198,8 @@ pub fn submit(ctx: &Ctx, req: SubmitRequest) -> Result<OpOutput> {
             }
             Err(_) => {
                 let _ = std::fs::remove_dir_all(&dir);
-                return Err(Error::new(ErrorCode::IdempotencyConflict, "A concurrent submission claimed this idempotency key; retry to receive its job.").at("/idempotency_key"));
+                return Err(Error::new(ErrorCode::IdempotencyConflict, "A concurrent submission claimed this idempotency key; retry to receive its job.")
+                    .at("/idempotency_key"));
             }
         }
     }
@@ -202,9 +207,10 @@ pub fn submit(ctx: &Ctx, req: SubmitRequest) -> Result<OpOutput> {
     let mut cmd = std::process::Command::new(exe);
     // The trusted parent provides the policy directly. Never reconstruct
     // it from the writable job directory or permissive CLI defaults.
-    cmd.arg("worker").arg("run-job").arg("--job-dir").arg(&dir)
-        .env("ARTPOP_WORKER_CONFIG", policy);
-    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::fs::File::create(dir.join("worker.log")).map(std::process::Stdio::from).unwrap_or(std::process::Stdio::null()));
+    cmd.arg("worker").arg("run-job").arg("--job-dir").arg(&dir).env("ARTPOP_WORKER_CONFIG", policy);
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::fs::File::create(dir.join("worker.log")).map(std::process::Stdio::from).unwrap_or(std::process::Stdio::null()));
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -238,7 +244,9 @@ pub fn submit(ctx: &Ctx, req: SubmitRequest) -> Result<OpOutput> {
     // starts, possibly before this line; recording the PID in a separate file
     // avoids a read-modify-write race that would revert its state to queued.
     std::fs::write(dir.join("worker.pid"), child.id().to_string()).map_err(|e| Error::io(e.to_string()))?;
-    Ok(OpOutput::new(json!({ "job_id": id, "state": "queued", "worker_pid": child.id(), "status_request": { "operation": "job.status", "request": { "schema_version": "1", "job_id": id } } })))
+    Ok(OpOutput::new(
+        json!({ "job_id": id, "state": "queued", "worker_pid": child.id(), "status_request": { "operation": "job.status", "request": { "schema_version": "1", "job_id": id } } }),
+    ))
 }
 
 /// Worker entry point: execute the stored request and publish the envelope.
@@ -261,11 +269,12 @@ pub fn run_job(svc: &Service, dir: &Path) -> i32 {
             std::thread::sleep(std::time::Duration::from_millis(100));
             if watch.join("cancel").exists() {
                 if let Ok(mut s) = read_state(&watch)
-                    && s.state == "running" {
-                        s.state = "cancelled".into();
-                        s.finished_unix_ms = Some(now_ms());
-                        let _ = write_state(&watch, &s);
-                    }
+                    && s.state == "running"
+                {
+                    s.state = "cancelled".into();
+                    s.finished_unix_ms = Some(now_ms());
+                    let _ = write_state(&watch, &s);
+                }
                 std::process::exit(130);
             }
         }
@@ -313,10 +322,14 @@ pub fn cancel(ctx: &Ctx, req: CancelRequest) -> Result<OpOutput> {
     let dir = job_dir(&ctx.config().artifact_root, &req.job_id)?;
     let s = refresh(&dir)?;
     if matches!(s.state.as_str(), "succeeded" | "failed" | "cancelled" | "interrupted") {
-        return Ok(OpOutput::new(json!({ "job_id": s.job_id, "state": s.state, "cancelled": false, "note": "The job had already finished; completion won the race." })));
+        return Ok(OpOutput::new(
+            json!({ "job_id": s.job_id, "state": s.state, "cancelled": false, "note": "The job had already finished; completion won the race." }),
+        ));
     }
     std::fs::write(dir.join("cancel"), b"cancel").map_err(|e| Error::io(e.to_string()))?;
-    Ok(OpOutput::new(json!({ "job_id": s.job_id, "state": s.state, "cancel_requested": true, "note": "Poll job.status; the final state reports whether cancellation or completion won." })))
+    Ok(OpOutput::new(
+        json!({ "job_id": s.job_id, "state": s.state, "cancel_requested": true, "note": "Poll job.status; the final state reports whether cancellation or completion won." }),
+    ))
 }
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
@@ -330,12 +343,13 @@ pub fn result(ctx: &Ctx, req: ResultRequest) -> Result<OpOutput> {
     let s = refresh(&dir)?;
     match s.state.as_str() {
         "succeeded" | "failed" => {
-            let env: Value = serde_json::from_slice(&std::fs::read(dir.join("result.json")).map_err(|e| Error::io(e.to_string()))?).map_err(|e| Error::new(ErrorCode::DataCorrupt, e.to_string()))?;
+            let env: Value = serde_json::from_slice(&std::fs::read(dir.join("result.json")).map_err(|e| Error::io(e.to_string()))?)
+                .map_err(|e| Error::new(ErrorCode::DataCorrupt, e.to_string()))?;
             Ok(OpOutput::new(json!({ "job_id": s.job_id, "state": s.state, "envelope": env })))
         }
         "cancelled" => Err(Error::new(ErrorCode::Cancelled, "The job was cancelled; no result was published.").with_details(json!({ "job_id": s.job_id }))),
-        "interrupted" => Err(Error::new(ErrorCode::JobNotReady, "The job's worker stopped before finishing (interrupted); resubmit it.").with_details(json!({ "job_id": s.job_id, "state": "interrupted" }))),
+        "interrupted" => Err(Error::new(ErrorCode::JobNotReady, "The job's worker stopped before finishing (interrupted); resubmit it.")
+            .with_details(json!({ "job_id": s.job_id, "state": "interrupted" }))),
         other => Err(Error::new(ErrorCode::JobNotReady, format!("The job is {other}.")).with_details(json!({ "job_id": s.job_id, "state": other }))),
     }
 }
-

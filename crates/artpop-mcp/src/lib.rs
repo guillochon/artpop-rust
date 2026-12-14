@@ -19,9 +19,10 @@ use artpop_service::registry::{self, OperationDef};
 use artpop_service::{Service, store::parse_artifact_id};
 use base64::Engine as _;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, GetPromptRequestParams, GetPromptResponse, GetPromptResult, Implementation, InitializeResult, ListPromptsResult,
-    ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams, Prompt, PromptArgument, PromptMessage, ReadResourceRequestParams, ReadResourceResponse,
-    ReadResourceResult, Resource, ResourceContents, ResourceTemplate, Role, ServerCapabilities, ServerConfig, Tool, ToolAnnotations,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, GetPromptRequestParams, GetPromptResponse, GetPromptResult, Implementation,
+    InitializeResult, ListPromptsResult, ListResourceTemplatesResult, ListResourcesResult, ListToolsResult, PaginatedRequestParams, Prompt, PromptArgument,
+    PromptMessage, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult, Resource, ResourceContents, ResourceTemplate, Role, ServerCapabilities,
+    ServerConfig, Tool, ToolAnnotations,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData as McpError, ServerHandler, ServiceExt};
@@ -105,20 +106,16 @@ fn compact_mcp_output_schema() -> Value {
 
 pub fn tool_for(d: &OperationDef) -> Tool {
     let e = d.effects;
-    let ann = ToolAnnotations::with_title(d.id)
-        .read_only(e.read_only)
-        .destructive(e.destructive)
-        .idempotent(e.idempotent)
-        .open_world(e.network);
+    let ann = ToolAnnotations::with_title(d.id).read_only(e.read_only).destructive(e.destructive).idempotent(e.idempotent).open_world(e.network);
     let description = format!(
         "{} (operation `{}`; {}{}cost: {}).",
         d.summary,
         d.id,
         if d.stochastic { "seed stochastic stages with execution.seed (int, 0x hex, 16-hex, or 'random'); " } else { "" },
-        match (e.writes_artifacts,e.writes_files) {
-            (true,true) => "may write artifacts and files; ",
-            (true,false) => "writes artifacts; ",
-            (false,true) => "writes files; ",
+        match (e.writes_artifacts, e.writes_files) {
+            (true, true) => "may write artifacts and files; ",
+            (true, false) => "writes artifacts; ",
+            (false, true) => "writes files; ",
             _ => "",
         },
         d.cost
@@ -144,13 +141,7 @@ fn cached_tools() -> &'static [Tool] {
 
 fn cached_core_tools() -> &'static [Tool] {
     static CORE: OnceLock<Vec<Tool>> = OnceLock::new();
-    CORE.get_or_init(|| {
-        registry::all()
-            .iter()
-            .filter(|d| CORE_OPERATIONS.contains(&d.id))
-            .map(tool_for)
-            .collect()
-    })
+    CORE.get_or_init(|| registry::all().iter().filter(|d| CORE_OPERATIONS.contains(&d.id)).map(tool_for).collect())
 }
 
 fn cached_prompts() -> Vec<Prompt> {
@@ -187,7 +178,9 @@ fn cached_prompts() -> Vec<Prompt> {
         Prompt::new(
             "setup_mist_data",
             Some("Check registered MIST v2.5 (or v1.2) isochrone grids and register a local grid or fetch a verified archive."),
-            Some(vec![PromptArgument::new("photometric_system").with_description("Photometric system, e.g. Roman, LSST, HSC, HST_WFC3, JWST (default: LSST).")]),
+            Some(vec![
+                PromptArgument::new("photometric_system").with_description("Photometric system, e.g. Roman, LSST, HSC, HST_WFC3, JWST (default: LSST)."),
+            ]),
         )
         .with_title("Set up MIST isochrone data"),
         Prompt::new(
@@ -210,33 +203,43 @@ fn render_prompt(name: &str, args: &serde_json::Map<String, Value>) -> Result<Ge
             let morph = arg("morphology", "sersic");
             let bands = arg("bands", "LSST_g,LSST_r,LSST_i");
             let dist = arg("distance_mpc", "5");
-            let text = format!("Simulate a {morph} galaxy at {dist} Mpc in {bands}. Inspect telescope coverage, choose a population or observed catalog, estimate resources and check the seed, sampling and aperture losses. Use the connected tool schemas and artpop_system_schema for request templates.");
+            let text = format!(
+                "Simulate a {morph} galaxy at {dist} Mpc in {bands}. Inspect telescope coverage, choose a population or observed catalog, estimate resources and check the seed, sampling and aperture losses. Use the connected tool schemas and artpop_system_schema for request templates."
+            );
             Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)]).with_description("Guided mock galaxy simulation workflow"))
         }
         "make_rgb_image" => {
             let r = arg("red_band", "LSST_i");
             let g = arg("green_band", "LSST_r");
             let b = arg("blue_band", "LSST_g");
-            let text = format!("Make an RGB composite from {r}, {g} and {b}. Check alignment, units and band order. Inspect clipping, background and colors while preserving the calibrated inputs. Use the connected tool schemas and artpop_system_schema for request templates.");
+            let text = format!(
+                "Make an RGB composite from {r}, {g} and {b}. Check alignment, units and band order. Inspect clipping, background and colors while preserving the calibrated inputs. Use the connected tool schemas and artpop_system_schema for request templates."
+            );
             Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)]).with_description("Guided 3-band RGB composite workflow"))
         }
         "population_photometry" => {
             let imf = arg("imf", "kroupa");
             let n = arg("num_stars", "100000");
-            let text = format!("Analyze a {n}-star population with the {imf} IMF. Check the isochrone, age, composition and magnitude system. Report the seed, integrated photometry and interpolation warnings. Use the connected tool schemas and artpop_system_schema for request templates.");
+            let text = format!(
+                "Analyze a {n}-star population with the {imf} IMF. Check the isochrone, age, composition and magnitude system. Report the seed, integrated photometry and interpolation warnings. Use the connected tool schemas and artpop_system_schema for request templates."
+            );
             Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)]).with_description("Guided stellar population photometry workflow"))
         }
         "setup_mist_data" => {
             let raw_sys = arg("photometric_system", "LSST");
             let sys = artpop_core::mist::canonical_v2_5_system(&raw_sys).unwrap_or(&raw_sys);
-            let text = format!("Check installed MIST coverage for {sys}. Estimate the required compositions before fetching missing files. Report download size where known and distinguish pinned verification from a recorded digest. Use the connected tool schemas and artpop_system_schema for request templates.");
+            let text = format!(
+                "Check installed MIST coverage for {sys}. Estimate the required compositions before fetching missing files. Report download size where known and distinguish pinned verification from a recorded digest. Use the connected tool schemas and artpop_system_schema for request templates."
+            );
             Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)]).with_description("MIST v2.5 dataset setup workflow"))
         }
         "simulate_roman_cluster" => {
             let dist = arg("distance_kpc", "7.2");
             let mass = arg("mass_msun", "500000");
             let bands = arg("bands", "F062,F106,F184");
-            let text = format!("Simulate a Roman WFI cluster of {mass} solar masses at {dist} kpc in {bands}. Check current detector and PSF availability. Validate the model, exposure and sampling before rendering. Inspect the cores, wings and clipping. Use the connected tool schemas and artpop_system_schema for request templates.");
+            let text = format!(
+                "Simulate a Roman WFI cluster of {mass} solar masses at {dist} kpc in {bands}. Check current detector and PSF availability. Validate the model, exposure and sampling before rendering. Inspect the cores, wings and clipping. Use the connected tool schemas and artpop_system_schema for request templates."
+            );
             Ok(GetPromptResult::new(vec![PromptMessage::new_text(Role::User, text)]).with_description("Guided Roman WFI globular cluster simulation workflow"))
         }
         other => Err(McpError::invalid_params(format!("Unknown prompt '{other}'."), None)),
@@ -294,7 +297,8 @@ impl ServerHandler for ArtpopMcp {
     }
 
     async fn call_tool(&self, request: CallToolRequestParams, _context: RequestContext<RoleServer>) -> Result<CallToolResponse, McpError> {
-        let def = registry::find(&request.name).ok_or_else(|| McpError::invalid_params(format!("Unknown tool '{}'.", request.name), Some(json!({ "tools": "see tools/list" }))))?;
+        let def = registry::find(&request.name)
+            .ok_or_else(|| McpError::invalid_params(format!("Unknown tool '{}'.", request.name), Some(json!({ "tools": "see tools/list" }))))?;
         let mut map = request.arguments.unwrap_or_default();
         // Ergonomic default: if an MCP client omits `schema_version`, fill in `"1"`
         // while preserving strict rejection of unsupported values like `"2"`.
@@ -348,21 +352,37 @@ impl ServerHandler for ArtpopMcp {
     }
 
     async fn list_resources(&self, _request: Option<PaginatedRequestParams>, _context: RequestContext<RoleServer>) -> Result<ListResourcesResult, McpError> {
-        let mut resources = vec![Resource::new("artpop://capabilities", "capabilities").with_description("Engine versions, operations, algorithms, limits, and datasets.").with_mime_type("application/json")];
+        let mut resources = vec![
+            Resource::new("artpop://capabilities", "capabilities")
+                .with_description("Engine versions, operations, algorithms, limits, and datasets.")
+                .with_mime_type("application/json"),
+        ];
         if let Ok(list) = self.svc.store.list() {
             for m in list.iter().take(200) {
-                resources.push(Resource::new(format!("artpop://artifacts/{}/manifest", m.artifact_id), format!("{} {}", m.kind, &m.artifact_id[7..19])).with_mime_type("application/json"));
+                resources.push(
+                    Resource::new(format!("artpop://artifacts/{}/manifest", m.artifact_id), format!("{} {}", m.kind, &m.artifact_id[7..19]))
+                        .with_mime_type("application/json"),
+                );
             }
         }
         Ok(ListResourcesResult::with_all_items(resources))
     }
 
-    async fn list_resource_templates(&self, _request: Option<PaginatedRequestParams>, _context: RequestContext<RoleServer>) -> Result<ListResourceTemplatesResult, McpError> {
+    async fn list_resource_templates(
+        &self,
+        _request: Option<PaginatedRequestParams>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, McpError> {
         let t = |uri: &str, name: &str, mime: &str, d: &str| ResourceTemplate::new(uri, name).with_mime_type(mime).with_description(d);
         Ok(ListResourceTemplatesResult::with_all_items(vec![
             t("artpop://schemas/{operation}/1", "operation-schema", "application/json", "Input JSON Schema and runnable example of an operation."),
             t("artpop://artifacts/{artifact_id}/manifest", "artifact-manifest", "application/json", "Artifact manifest with member digests and metadata."),
-            t("artpop://artifacts/{artifact_id}/preview", "artifact-preview", "image/png", "PNG preview (preview artifacts, or an automatic preview of image/observation artifacts)."),
+            t(
+                "artpop://artifacts/{artifact_id}/preview",
+                "artifact-preview",
+                "image/png",
+                "PNG preview (preview artifacts, or an automatic preview of image/observation artifacts).",
+            ),
             t("artpop://datasets/{dataset_id}/manifest", "dataset-manifest", "application/json", "Registered model dataset manifest."),
             t("artpop://jobs/{job_id}/status", "job-status", "application/json", "Background job state."),
         ]))
@@ -411,7 +431,10 @@ fn read(svc: &Service, uri: &str) -> Result<ResourceContents, McpError> {
         }
         ["datasets", id, "manifest"] => {
             let list = op_result(svc, "data.list", json!({ "schema_version": "1" }))?;
-            let found = list["registered"].as_array().and_then(|a| a.iter().find(|d| d["dataset_id"] == *id).cloned()).ok_or_else(|| McpError::resource_not_found(format!("Dataset {id} is not registered."), None))?;
+            let found = list["registered"]
+                .as_array()
+                .and_then(|a| a.iter().find(|d| d["dataset_id"] == *id).cloned())
+                .ok_or_else(|| McpError::resource_not_found(format!("Dataset {id} is not registered."), None))?;
             Ok(json_contents(&found, uri))
         }
         ["jobs", id, "status"] => Ok(json_contents(&op_result(svc, "job.status", json!({ "schema_version": "1", "job_id": id }))?, uri)),

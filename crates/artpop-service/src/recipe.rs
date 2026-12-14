@@ -127,7 +127,8 @@ impl RecipePopulation {
         let Some(val) = l.manifest.metadata.get("component_recipes") else {
             return Ok(None);
         };
-        let recipes: Vec<PopComponentRecipe> = serde_json::from_value(val.clone()).map_err(|e| Error::new(ErrorCode::DataCorrupt, format!("Invalid component_recipes: {e}")))?;
+        let recipes: Vec<PopComponentRecipe> =
+            serde_json::from_value(val.clone()).map_err(|e| Error::new(ErrorCode::DataCorrupt, format!("Invalid component_recipes: {e}")))?;
         let filters: Vec<String> = l.meta("filters")?;
         let magnitude_system: String = l.meta("magnitude_system")?;
         let components: Vec<Component> = l.meta("components")?;
@@ -136,7 +137,8 @@ impl RecipePopulation {
         if recipes.len() != components.len() {
             return Err(Error::new(ErrorCode::DataCorrupt, "Population recipes do not match component count."));
         }
-        let isochrones: Vec<Isochrone> = recipes.iter().map(|r| load_embedded_isochrone(l, &r.iso_prefix, &filters, &magnitude_system)).collect::<Result<_>>()?;
+        let isochrones: Vec<Isochrone> =
+            recipes.iter().map(|r| load_embedded_isochrone(l, &r.iso_prefix, &filters, &magnitude_system)).collect::<Result<_>>()?;
         Ok(Some(RecipePopulation { filters, magnitude_system, components, recipes, isochrones, num_stars, has_eep }))
     }
 
@@ -147,10 +149,11 @@ impl RecipePopulation {
     /// Compute apparent flux sums for multiple bands in O(1) RAM.
     pub fn band_sums_many(&self, bands: &[usize], selection: &Selection, mask: Option<&[bool]>, unresolved_components: &[u32]) -> Result<Vec<BandSums>> {
         let nb = bands.len();
-        let mut totals = vec![
-            BandSums { discrete_flux: 0.0, discrete_flux2: 0.0, discrete_count: 0.0, unresolved_flux: 0.0, unresolved_flux2: 0.0, unresolved_count: 0.0 };
-            nb
-        ];
+        let mut totals =
+            vec![
+                BandSums { discrete_flux: 0.0, discrete_flux2: 0.0, discrete_count: 0.0, unresolved_flux: 0.0, unresolved_flux2: 0.0, unresolved_count: 0.0 };
+                nb
+            ];
         // Fast path: Selection::All or Selection::Components streams directly per component.
         let comp_filter: Option<&[u32]> = match selection {
             Selection::All => None,
@@ -431,7 +434,9 @@ impl RecipePopulation {
                     ColSpec::CurrentMass => artpop_core::error::finite_or_null(artpop_core::interp::np_interp(&iso.initial_mass, &iso.current_mass, m)),
                     ColSpec::Eep => artpop_core::error::finite_or_null(artpop_core::interp::np_interp(&iso.initial_mass, iso.eep.as_deref().unwrap(), m)),
                     ColSpec::LogL => artpop_core::error::finite_or_null(artpop_core::interp::np_interp(&iso.initial_mass, iso.log_l.as_deref().unwrap(), m)),
-                    ColSpec::LogTeff => artpop_core::error::finite_or_null(artpop_core::interp::np_interp(&iso.initial_mass, iso.log_teff.as_deref().unwrap(), m)),
+                    ColSpec::LogTeff => {
+                        artpop_core::error::finite_or_null(artpop_core::interp::np_interp(&iso.initial_mass, iso.log_teff.as_deref().unwrap(), m))
+                    }
                     ColSpec::Phase => json!(pop::phase_label(artpop_core::interp::np_interp(&iso.initial_mass, iso.eep.as_deref().unwrap(), m))),
                     ColSpec::Band(b) => {
                         let abs_m = artpop_core::interp::np_interp(&iso.initial_mass, &iso.mags[*b], m);
@@ -609,23 +614,69 @@ impl PositionsRecipe {
             PositionsRecipe::Plummer { seed_hex, stage, keys, scale_radius_pix, offset, .. } => {
                 let seed = Seed::parse(seed_hex, "/recipe/seed")?;
                 let ks: Vec<&str> = keys.iter().map(String::as_str).collect();
-                spatial::sample_plummer_block(*scale_radius_pix, (geom.width, geom.height), (offset[0], offset[1]), geom.coordinates, Draws { seed, stage, keys: &ks }, bi, xs, ys);
+                spatial::sample_plummer_block(
+                    *scale_radius_pix,
+                    (geom.width, geom.height),
+                    (offset[0], offset[1]),
+                    geom.coordinates,
+                    Draws { seed, stage, keys: &ks },
+                    bi,
+                    xs,
+                    ys,
+                );
             }
             PositionsRecipe::King { seed_hex, stage, keys, core_radius_pix, tidal_radius_pix, ellipticity, theta_rad, offset, .. } => {
                 let seed = Seed::parse(seed_hex, "/recipe/seed")?;
                 let ks: Vec<&str> = keys.iter().map(String::as_str).collect();
-                spatial::sample_king_block(*core_radius_pix, *tidal_radius_pix, *ellipticity, *theta_rad, (geom.width, geom.height), (offset[0], offset[1]), geom.coordinates, Draws { seed, stage, keys: &ks }, bi, xs, ys);
+                spatial::sample_king_block(
+                    *core_radius_pix,
+                    *tidal_radius_pix,
+                    *ellipticity,
+                    *theta_rad,
+                    (geom.width, geom.height),
+                    (offset[0], offset[1]),
+                    geom.coordinates,
+                    Draws { seed, stage, keys: &ks },
+                    bi,
+                    xs,
+                    ys,
+                );
             }
-            PositionsRecipe::Disk { seed_hex, stage, keys, scale_radius_pix, scale_height_pix, inclination_deg, theta_rad, vertical_profile, offset, .. } => {
+            PositionsRecipe::Disk {
+                seed_hex, stage, keys, scale_radius_pix, scale_height_pix, inclination_deg, theta_rad, vertical_profile, offset, ..
+            } => {
                 let seed = Seed::parse(seed_hex, "/recipe/seed")?;
                 let ks: Vec<&str> = keys.iter().map(String::as_str).collect();
-                spatial::sample_disk_block(*scale_radius_pix, *scale_height_pix, *inclination_deg, *theta_rad, *vertical_profile, (geom.width, geom.height), (offset[0], offset[1]), geom.coordinates, Draws { seed, stage, keys: &ks }, bi, xs, ys);
+                spatial::sample_disk_block(
+                    *scale_radius_pix,
+                    *scale_height_pix,
+                    *inclination_deg,
+                    *theta_rad,
+                    *vertical_profile,
+                    (geom.width, geom.height),
+                    (offset[0], offset[1]),
+                    geom.coordinates,
+                    Draws { seed, stage, keys: &ks },
+                    bi,
+                    xs,
+                    ys,
+                );
             }
             PositionsRecipe::Sersic { seed_hex, stage, keys, offset, .. } | PositionsRecipe::Grid { seed_hex, stage, keys, offset, .. } => {
                 let seed = Seed::parse(seed_hex, "/recipe/seed")?;
                 let ks: Vec<&str> = keys.iter().map(String::as_str).collect();
                 let cat = prep.cat.as_deref().expect("categorical sampler prepared");
-                spatial::sample_categorical_block(cat, prep.grid_shape, (geom.width, geom.height), (offset[0], offset[1]), geom.coordinates, Draws { seed, stage, keys: &ks }, bi, xs, ys);
+                spatial::sample_categorical_block(
+                    cat,
+                    prep.grid_shape,
+                    (geom.width, geom.height),
+                    (offset[0], offset[1]),
+                    geom.coordinates,
+                    Draws { seed, stage, keys: &ks },
+                    bi,
+                    xs,
+                    ys,
+                );
             }
         }
         Ok(())
@@ -677,7 +728,15 @@ impl PositionsRecipe {
 
     /// Stream `(x, y)` directly into a `Depositor` (unit weights) in parallel
     /// waves with O(1) RAM — used by `image.histogram` on recipe-backed positions!
-    pub fn deposit_unit(&self, prep: &PreparedSpatial, geom: &Geometry, conv: Coordinates, out_w: usize, out_h: usize, invalid: InvalidPolicy) -> Result<(Image, DepositStats, usize)> {
+    pub fn deposit_unit(
+        &self,
+        prep: &PreparedSpatial,
+        geom: &Geometry,
+        conv: Coordinates,
+        out_w: usize,
+        out_h: usize,
+        invalid: InvalidPolicy,
+    ) -> Result<(Image, DepositStats, usize)> {
         if let PositionsRecipe::Uniform { seed_hex, stage, keys, count } = self {
             let seed = Seed::parse(seed_hex, "/recipe/seed")?;
             let ks: Vec<&str> = keys.iter().map(String::as_str).collect();
@@ -749,10 +808,7 @@ impl PositionsRecipe {
         }
         let mut xs = artpop_core::mem::zeroed_f64(count);
         let mut ys = artpop_core::mem::zeroed_f64(count);
-        xs.par_chunks_mut(BLOCK)
-            .zip(ys.par_chunks_mut(BLOCK))
-            .enumerate()
-            .try_for_each(|(bi, (bx, by))| self.fill_raw_block(prep, geom, bi, bx, by))?;
+        xs.par_chunks_mut(BLOCK).zip(ys.par_chunks_mut(BLOCK)).enumerate().try_for_each(|(bi, (bx, by))| self.fill_raw_block(prep, geom, bi, bx, by))?;
         if matches!(self, PositionsRecipe::Uniform { .. }) {
             return Ok(Positions { x: xs, y: ys, inside: vec![true; count], index: None, generated: count as u64 });
         }
@@ -812,7 +868,8 @@ impl RecipeSource {
         let Some(val) = l.manifest.metadata.get("source_recipe") else {
             return Ok(None);
         };
-        let recipe: SourceRecipe = serde_json::from_value(val.clone()).map_err(|e| Error::new(ErrorCode::DataCorrupt, format!("Invalid source_recipe: {e}")))?;
+        let recipe: SourceRecipe =
+            serde_json::from_value(val.clone()).map_err(|e| Error::new(ErrorCode::DataCorrupt, format!("Invalid source_recipe: {e}")))?;
         let geometry: Geometry = l.meta("geometry")?;
         let bands: Vec<String> = l.meta("bands")?;
         let magnitude_system: String = l.meta("magnitude_system")?;
@@ -822,7 +879,8 @@ impl RecipeSource {
         let smooth: Vec<SmoothComponent> = l.meta("smooth_components")?;
         let components: Vec<Value> = l.meta("components")?;
         let provenance = l.manifest.metadata.get("provenance").cloned().unwrap_or(Value::Null);
-        let isochrones: Vec<Isochrone> = recipe.pop_recipes.iter().map(|r| load_embedded_isochrone(l, &r.iso_prefix, &bands, &magnitude_system)).collect::<Result<_>>()?;
+        let isochrones: Vec<Isochrone> =
+            recipe.pop_recipes.iter().map(|r| load_embedded_isochrone(l, &r.iso_prefix, &bands, &magnitude_system)).collect::<Result<_>>()?;
         let grid_weights = if let PositionsRecipe::Grid { grid_width, grid_height, .. } = recipe.spatial {
             if l.has("grid_weights") {
                 let w = l.f64s("grid_weights")?;
@@ -833,7 +891,20 @@ impl RecipeSource {
         } else {
             None
         };
-        Ok(Some(RecipeSource { geometry, bands, magnitude_system, num_stars, inside_count, labels, smooth, components, provenance, recipe, isochrones, grid_weights }))
+        Ok(Some(RecipeSource {
+            geometry,
+            bands,
+            magnitude_system,
+            num_stars,
+            inside_count,
+            labels,
+            smooth,
+            components,
+            provenance,
+            recipe,
+            isochrones,
+            grid_weights,
+        }))
     }
 
     pub fn band_index(&self, band: &str, pointer: &str) -> Result<usize> {
@@ -870,7 +941,7 @@ impl RecipeSource {
                 &owned_prep
             }
         };
-        let mut dep = sampling.depositor(conv,out_w,out_h)?;
+        let mut dep = sampling.depositor(conv, out_w, out_h)?;
         let n_gen = self.recipe.spatial.generated_count();
         if n_gen == 0 {
             let (img, st) = dep.finish();
@@ -922,25 +993,20 @@ impl RecipeSource {
                 }
                 let res: Result<()> = if let (Some(scale), Some((bp, off))) = (weight_scale, &band_prep) {
                     if uniform {
-                        wave_x
-                            .par_chunks_mut(BLOCK)
-                            .zip(wave_y.par_chunks_mut(BLOCK))
-                            .zip(wave_w.par_chunks_mut(BLOCK))
-                            .enumerate()
-                            .try_for_each_init(
-                                || (vec![0.0f64; BLOCK], vec![0u32; BLOCK], vec![0.0f64; BLOCK]),
-                                |(ms, br, mags), (k, ((bx, by), bw))| -> Result<()> {
-                                    let bi = b0 + k;
-                                    let len = bx.len();
-                                    self.recipe.spatial.fill_raw_block(prep, &self.geometry, bi, bx, by)?;
-                                    pop_sampler.sample_block(pop_seed, "population.mass", &pop_keys, bi, &mut ms[..len]);
-                                    bp.brackets_into(&ms[..len], &mut br[..len]);
-                                    bp.eval_column_into(0, &ms[..len], &br[..len], &mut mags[..len]);
-                                    let eff_scale = scale * fastmath::pow10_neg04(*off);
-                                    fastmath::pow10_neg04_scaled_slice(&mags[..len], eff_scale, bw);
-                                    Ok(())
-                                },
-                            )
+                        wave_x.par_chunks_mut(BLOCK).zip(wave_y.par_chunks_mut(BLOCK)).zip(wave_w.par_chunks_mut(BLOCK)).enumerate().try_for_each_init(
+                            || (vec![0.0f64; BLOCK], vec![0u32; BLOCK], vec![0.0f64; BLOCK]),
+                            |(ms, br, mags), (k, ((bx, by), bw))| -> Result<()> {
+                                let bi = b0 + k;
+                                let len = bx.len();
+                                self.recipe.spatial.fill_raw_block(prep, &self.geometry, bi, bx, by)?;
+                                pop_sampler.sample_block(pop_seed, "population.mass", &pop_keys, bi, &mut ms[..len]);
+                                bp.brackets_into(&ms[..len], &mut br[..len]);
+                                bp.eval_column_into(0, &ms[..len], &br[..len], &mut mags[..len]);
+                                let eff_scale = scale * fastmath::pow10_neg04(*off);
+                                fastmath::pow10_neg04_scaled_slice(&mags[..len], eff_scale, bw);
+                                Ok(())
+                            },
+                        )
                     } else {
                         wave_x
                             .par_chunks_mut(BLOCK)
@@ -973,18 +1039,15 @@ impl RecipeSource {
                         .enumerate()
                         .try_for_each(|(k, (bx, by))| self.recipe.spatial.fill_raw_block(prep, &self.geometry, b0 + k, bx, by))
                 } else {
-                    wave_x
-                        .par_chunks_mut(BLOCK)
-                        .zip(wave_y.par_chunks_mut(BLOCK))
-                        .zip(wave_m.par_chunks_mut(BLOCK))
-                        .enumerate()
-                        .try_for_each(|(k, ((bx, by), bm))| -> Result<()> {
+                    wave_x.par_chunks_mut(BLOCK).zip(wave_y.par_chunks_mut(BLOCK)).zip(wave_m.par_chunks_mut(BLOCK)).enumerate().try_for_each(
+                        |(k, ((bx, by), bm))| -> Result<()> {
                             self.recipe.spatial.fill_raw_block(prep, &self.geometry, b0 + k, bx, by)?;
                             for i in 0..bx.len() {
                                 bm[i] = coords.inside(bx[i], by[i], gw, gh);
                             }
                             Ok(())
-                        })
+                        },
+                    )
                 };
                 res?;
                 if uniform {
@@ -1118,10 +1181,16 @@ impl RecipeSource {
                 &owned_prep
             }
         };
-        let mut deps: Vec<Depositor> = (0..nb).map(|_| sampling.depositor(conv,out_w,out_h)).collect::<Result<_>>()?;
+        let mut deps: Vec<Depositor> = (0..nb).map(|_| sampling.depositor(conv, out_w, out_h)).collect::<Result<_>>()?;
         let n_gen = self.recipe.spatial.generated_count();
         if n_gen == 0 {
-            return Ok(deps.into_iter().map(|d| { let (img, st) = d.finish(); (img, st, 0) }).collect());
+            return Ok(deps
+                .into_iter()
+                .map(|d| {
+                    let (img, st) = d.finish();
+                    (img, st, 0)
+                })
+                .collect());
         }
         let coords = self.geometry.coordinates;
         let (gw, gh) = (self.geometry.width, self.geometry.height);
@@ -1136,10 +1205,7 @@ impl RecipeSource {
         let pop_keys = [pop_rec.stage_key.as_str()];
         let cols: Vec<&[f64]> = band_specs.iter().map(|&(bi, _)| iso.mags[bi].as_slice()).collect();
         let prep_iso = PreparedIsochrone::new(&iso.initial_mass, &cols);
-        let eff_scales: Vec<f64> = band_specs
-            .iter()
-            .map(|&(bi, scale)| scale * fastmath::pow10_neg04(comp.distance_modulus() + comp.extinction[bi]))
-            .collect();
+        let eff_scales: Vec<f64> = band_specs.iter().map(|&(bi, scale)| scale * fastmath::pow10_neg04(comp.distance_modulus() + comp.extinction[bi])).collect();
 
         let n_blocks = n_gen.div_ceil(BLOCK);
         const WAVE_BLOCKS: usize = 8; // 524,288 stars (~20 MiB working set)
@@ -1167,53 +1233,44 @@ impl RecipeSource {
             unsafe impl Send for WPtr {}
             let w_ptrs: Vec<WPtr> = wave_ws.iter_mut().map(|v| WPtr(v.as_mut_ptr())).collect();
             let res: Result<()> = if uniform {
-                wave_x
-                    .par_chunks_mut(BLOCK)
-                    .zip(wave_y.par_chunks_mut(BLOCK))
-                    .enumerate()
-                    .try_for_each_init(
-                        || (vec![0.0f64; BLOCK], vec![0u32; BLOCK], vec![0.0f64; BLOCK]),
-                        |(ms, br, mags), (k, (bx, by))| -> Result<()> {
-                            let bi = b0 + k;
-                            let len = bx.len();
-                            let start = k * BLOCK;
-                            self.recipe.spatial.fill_raw_block(prep, &self.geometry, bi, bx, by)?;
-                            pop_sampler.sample_block(pop_seed, "population.mass", &pop_keys, bi, &mut ms[..len]);
-                            prep_iso.brackets_into(&ms[..len], &mut br[..len]);
-                            for (b_i, ptr) in w_ptrs.iter().enumerate() {
-                                prep_iso.eval_column_into(b_i, &ms[..len], &br[..len], &mut mags[..len]);
-                                let dst = unsafe { std::slice::from_raw_parts_mut(ptr.0.add(start), len) };
-                                fastmath::pow10_neg04_scaled_slice(&mags[..len], eff_scales[b_i], dst);
-                            }
-                            Ok(())
-                        },
-                    )
+                wave_x.par_chunks_mut(BLOCK).zip(wave_y.par_chunks_mut(BLOCK)).enumerate().try_for_each_init(
+                    || (vec![0.0f64; BLOCK], vec![0u32; BLOCK], vec![0.0f64; BLOCK]),
+                    |(ms, br, mags), (k, (bx, by))| -> Result<()> {
+                        let bi = b0 + k;
+                        let len = bx.len();
+                        let start = k * BLOCK;
+                        self.recipe.spatial.fill_raw_block(prep, &self.geometry, bi, bx, by)?;
+                        pop_sampler.sample_block(pop_seed, "population.mass", &pop_keys, bi, &mut ms[..len]);
+                        prep_iso.brackets_into(&ms[..len], &mut br[..len]);
+                        for (b_i, ptr) in w_ptrs.iter().enumerate() {
+                            prep_iso.eval_column_into(b_i, &ms[..len], &br[..len], &mut mags[..len]);
+                            let dst = unsafe { std::slice::from_raw_parts_mut(ptr.0.add(start), len) };
+                            fastmath::pow10_neg04_scaled_slice(&mags[..len], eff_scales[b_i], dst);
+                        }
+                        Ok(())
+                    },
+                )
             } else {
-                wave_x
-                    .par_chunks_mut(BLOCK)
-                    .zip(wave_y.par_chunks_mut(BLOCK))
-                    .zip(wave_m.par_chunks_mut(BLOCK))
-                    .enumerate()
-                    .try_for_each_init(
-                        || (vec![0.0f64; BLOCK], vec![0u32; BLOCK], vec![0.0f64; BLOCK]),
-                        |(ms, br, mags), (k, ((bx, by), bm))| -> Result<()> {
-                            let bi = b0 + k;
-                            let len = bx.len();
-                            let start = k * BLOCK;
-                            self.recipe.spatial.fill_raw_block(prep, &self.geometry, bi, bx, by)?;
-                            for i in 0..len {
-                                bm[i] = coords.inside(bx[i], by[i], gw, gh);
-                            }
-                            pop_sampler.sample_block(pop_seed, "population.mass", &pop_keys, bi, &mut ms[..len]);
-                            prep_iso.brackets_into(&ms[..len], &mut br[..len]);
-                            for (b_i, ptr) in w_ptrs.iter().enumerate() {
-                                prep_iso.eval_column_into(b_i, &ms[..len], &br[..len], &mut mags[..len]);
-                                let dst = unsafe { std::slice::from_raw_parts_mut(ptr.0.add(start), len) };
-                                fastmath::pow10_neg04_scaled_slice(&mags[..len], eff_scales[b_i], dst);
-                            }
-                            Ok(())
-                        },
-                    )
+                wave_x.par_chunks_mut(BLOCK).zip(wave_y.par_chunks_mut(BLOCK)).zip(wave_m.par_chunks_mut(BLOCK)).enumerate().try_for_each_init(
+                    || (vec![0.0f64; BLOCK], vec![0u32; BLOCK], vec![0.0f64; BLOCK]),
+                    |(ms, br, mags), (k, ((bx, by), bm))| -> Result<()> {
+                        let bi = b0 + k;
+                        let len = bx.len();
+                        let start = k * BLOCK;
+                        self.recipe.spatial.fill_raw_block(prep, &self.geometry, bi, bx, by)?;
+                        for i in 0..len {
+                            bm[i] = coords.inside(bx[i], by[i], gw, gh);
+                        }
+                        pop_sampler.sample_block(pop_seed, "population.mass", &pop_keys, bi, &mut ms[..len]);
+                        prep_iso.brackets_into(&ms[..len], &mut br[..len]);
+                        for (b_i, ptr) in w_ptrs.iter().enumerate() {
+                            prep_iso.eval_column_into(b_i, &ms[..len], &br[..len], &mut mags[..len]);
+                            let dst = unsafe { std::slice::from_raw_parts_mut(ptr.0.add(start), len) };
+                            fastmath::pow10_neg04_scaled_slice(&mags[..len], eff_scales[b_i], dst);
+                        }
+                        Ok(())
+                    },
+                )
             };
             res?;
 
@@ -1239,13 +1296,20 @@ impl RecipeSource {
             }
             b0 = b1;
         }
-        Ok(deps.into_iter().map(|d| { let (img, st) = d.finish(); (img, st, marked_outside) }).collect())
+        Ok(deps
+            .into_iter()
+            .map(|d| {
+                let (img, st) = d.finish();
+                (img, st, marked_outside)
+            })
+            .collect())
     }
 
     /// Materialize a `SourceData` (only requested columns; used by `source.query`,
     /// `source.compose`, `plot.render`, or selection-filtered `observe.*`).
     pub fn materialize(&self, load: &crate::codec::SourceLoad, max_grid_pixels: u64) -> Result<crate::codec::SourceData> {
-        let wanted: Vec<bool> = self.bands.iter().map(|b| load.bands.as_ref().is_none_or(|w| w.iter().any(|q| artpop_core::filters::bands_match(b, q)))).collect();
+        let wanted: Vec<bool> =
+            self.bands.iter().map(|b| load.bands.as_ref().is_none_or(|w| w.iter().any(|q| artpop_core::filters::bands_match(b, q)))).collect();
         if self.num_stars == 0 || self.recipe.spatial.generated_count() == 0 {
             let labels = if load.labels { self.labels.as_ref().map(|lab| (lab.clone(), Vec::new())) } else { None };
             return Ok(crate::codec::SourceData {
@@ -1319,11 +1383,8 @@ impl RecipeSource {
             // Gather kept masses for this component in exact order, then interpolate all
             // requested columns in parallel across chunks (instead of single-threaded per chunk).
             let mut comp_ms: Vec<f64> = Vec::with_capacity((comp.num_discrete as usize).min(n_ret));
-            let mut comp_gids: Vec<u64> = if label_vals.is_some() && label_type == Some("star_id") {
-                Vec::with_capacity((comp.num_discrete as usize).min(n_ret))
-            } else {
-                Vec::new()
-            };
+            let mut comp_gids: Vec<u64> =
+                if label_vals.is_some() && label_type == Some("star_id") { Vec::with_capacity((comp.num_discrete as usize).min(n_ret)) } else { Vec::new() };
             let need_gids = label_vals.is_some() && label_type == Some("star_id");
             rec.recipe.stream_masses_ordered(iso, |ms| {
                 if let Some(idx_list) = kept_lookup {
@@ -1372,11 +1433,8 @@ impl RecipeSource {
                 struct MutPtr(*mut f64);
                 unsafe impl Sync for MutPtr {}
                 unsafe impl Send for MutPtr {}
-                let band_ptrs: Vec<MutPtr> = wanted_bands
-                    .iter()
-                    .zip(&base_lens)
-                    .map(|(&bi, &base)| MutPtr(unsafe { mags[bi].as_mut_ptr().add(base) }))
-                    .collect();
+                let band_ptrs: Vec<MutPtr> =
+                    wanted_bands.iter().zip(&base_lens).map(|(&bi, &base)| MutPtr(unsafe { mags[bi].as_mut_ptr().add(base) })).collect();
                 let lv_ptr: Option<MutPtr> = label_vals.as_mut().map(|lv| MutPtr(unsafe { lv.as_mut_ptr().add(lv_base) }));
                 let label_band_off = label_type.and_then(|b| self.bands.iter().position(|x| x == b)).map(|bi| comp.distance_modulus() + comp.extinction[bi]);
                 (0..n_chunks).into_par_iter().for_each_init(
@@ -1441,11 +1499,7 @@ impl RecipeSource {
             (Some(lab), Some(vals)) => Some((lab.clone(), vals)),
             _ => None,
         };
-        let star_index = if load.star_index {
-            pos.index.unwrap_or_else(|| (0..n_ret as u64).collect())
-        } else {
-            Vec::new()
-        };
+        let star_index = if load.star_index { pos.index.unwrap_or_else(|| (0..n_ret as u64).collect()) } else { Vec::new() };
         Ok(crate::codec::SourceData {
             geometry: self.geometry.clone(),
             bands: self.bands.clone(),
@@ -1480,7 +1534,17 @@ struct SpatialCursor<'a> {
 
 impl<'a> SpatialCursor<'a> {
     fn new(recipe: &'a PositionsRecipe, prep: &'a PreparedSpatial, geom: &'a Geometry) -> SpatialCursor<'a> {
-        SpatialCursor { recipe, prep, geom, total: recipe.generated_count(), block_idx: 0, offset_in_block: 0, buf_x: Vec::new(), buf_y: Vec::new(), buf_len: 0 }
+        SpatialCursor {
+            recipe,
+            prep,
+            geom,
+            total: recipe.generated_count(),
+            block_idx: 0,
+            offset_in_block: 0,
+            buf_x: Vec::new(),
+            buf_y: Vec::new(),
+            buf_len: 0,
+        }
     }
 
     fn next_n(&mut self, dst_x: &mut [f64], dst_y: &mut [f64]) -> Result<()> {
@@ -1579,7 +1643,8 @@ pub fn try_load_positions_recipe(l: &Loaded) -> Result<Option<(PositionsRecipe, 
     let Some(val) = l.manifest.metadata.get("positions_recipe") else {
         return Ok(None);
     };
-    let recipe: PositionsRecipe = serde_json::from_value(val.clone()).map_err(|e| Error::new(ErrorCode::DataCorrupt, format!("Invalid positions_recipe: {e}")))?;
+    let recipe: PositionsRecipe =
+        serde_json::from_value(val.clone()).map_err(|e| Error::new(ErrorCode::DataCorrupt, format!("Invalid positions_recipe: {e}")))?;
     let geom: Geometry = l.meta("geometry")?;
     let grid = if let PositionsRecipe::Grid { grid_width, grid_height, .. } = recipe {
         if l.has("grid_weights") {

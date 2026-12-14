@@ -169,14 +169,23 @@ impl Member {
 
     /// Share an `Arc<Vec<f64>>` directly (zero copy on little-endian hosts).
     pub fn f64_shared(name: &str, values: Arc<Vec<f64>>, shape: Vec<usize>, unit: Option<&str>) -> Member {
-        let bytes = if cfg!(target_endian = "little") { Payload::F64Arc(values) } else { Payload::Bytes(values.iter().flat_map(|v| v.to_le_bytes()).collect()) };
+        let bytes =
+            if cfg!(target_endian = "little") { Payload::F64Arc(values) } else { Payload::Bytes(values.iter().flat_map(|v| v.to_le_bytes()).collect()) };
         Member { name: name.into(), dtype: DType::F64, shape, unit: unit.map(String::from), media_type: None, bytes, derived: None }
     }
 
     /// Declare an f64 plane derived from `source` by an exact affine transform
     /// (zero extra disk space and zero extra RAM).
     pub fn derived_f64(name: &str, source: &str, shape: Vec<usize>, unit: Option<&str>, affine: AffineTransform) -> Member {
-        Member { name: name.into(), dtype: DType::F64, shape, unit: unit.map(String::from), media_type: None, bytes: Payload::Derived, derived: Some((source.into(), affine)) }
+        Member {
+            name: name.into(),
+            dtype: DType::F64,
+            shape,
+            unit: unit.map(String::from),
+            media_type: None,
+            bytes: Payload::Derived,
+            derived: Some((source.into(), affine)),
+        }
     }
 
     pub fn column(name: &str, values: &[f64], unit: Option<&str>) -> Member {
@@ -206,11 +215,27 @@ impl Member {
     }
 
     pub fn bools(name: &str, values: &[bool]) -> Member {
-        Member { name: name.into(), dtype: DType::U8, shape: vec![values.len()], unit: None, media_type: None, bytes: values.iter().map(|b| *b as u8).collect::<Vec<u8>>().into(), derived: None }
+        Member {
+            name: name.into(),
+            dtype: DType::U8,
+            shape: vec![values.len()],
+            unit: None,
+            media_type: None,
+            bytes: values.iter().map(|b| *b as u8).collect::<Vec<u8>>().into(),
+            derived: None,
+        }
     }
 
     pub fn file(name: &str, bytes: Vec<u8>, media_type: &str) -> Member {
-        Member { name: name.into(), dtype: DType::Bytes, shape: vec![bytes.len()], unit: None, media_type: Some(media_type.into()), bytes: bytes.into(), derived: None }
+        Member {
+            name: name.into(),
+            dtype: DType::Bytes,
+            shape: vec![bytes.len()],
+            unit: None,
+            media_type: Some(media_type.into()),
+            bytes: bytes.into(),
+            derived: None,
+        }
     }
 }
 
@@ -404,7 +429,9 @@ fn io_err(e: std::io::Error, what: &str, p: &Path) -> Error {
 pub fn parse_artifact_id(id: &str, pointer: &str) -> Result<String> {
     let hex = id.strip_prefix("sha256:").unwrap_or("");
     if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()) {
-        return Err(Error::invalid(pointer, "Artifact IDs have the form 'sha256:<64 lowercase hex digits>'.").with_details(serde_json::json!({ "received": id })));
+        return Err(
+            Error::invalid(pointer, "Artifact IDs have the form 'sha256:<64 lowercase hex digits>'.").with_details(serde_json::json!({ "received": id }))
+        );
     }
     Ok(hex.to_string())
 }
@@ -458,7 +485,8 @@ impl Store {
                 let file = format!("m{i:03}.bin");
                 let digest = if let Some(ref st) = staging {
                     let p = st.join(&file);
-                    let (written, digest) = rayon::join(|| std::fs::write(&p, m.bytes.as_bytes()).map_err(|e| io_err(e, "Cannot write", &p)), || sha256_hex(m.bytes.as_bytes()));
+                    let (written, digest) =
+                        rayon::join(|| std::fs::write(&p, m.bytes.as_bytes()).map_err(|e| io_err(e, "Cannot write", &p)), || sha256_hex(m.bytes.as_bytes()));
                     written?;
                     digest
                 } else {
@@ -603,7 +631,8 @@ impl Store {
                 .at(pointer)
                 .with_details(serde_json::json!({ "artifact_id": id, "store": self.root.display().to_string() }))
         })?;
-        let manifest: Manifest = serde_json::from_slice(&text).map_err(|e| Error::new(ErrorCode::DataCorrupt, format!("Artifact manifest {id} is malformed: {e}")))?;
+        let manifest: Manifest =
+            serde_json::from_slice(&text).map_err(|e| Error::new(ErrorCode::DataCorrupt, format!("Artifact manifest {id} is malformed: {e}")))?;
         if manifest.artifact_id != id {
             return Err(Error::new(ErrorCode::DataCorrupt, format!("Artifact manifest at {} declares a different ID.", mp.display())));
         }
@@ -874,6 +903,7 @@ impl Loaded {
 
     pub fn meta<T: for<'de> Deserialize<'de>>(&self, key: &str) -> Result<T> {
         let v = self.manifest.metadata.get(key).cloned().unwrap_or(Value::Null);
-        serde_json::from_value(v).map_err(|e| Error::new(ErrorCode::DataCorrupt, format!("Artifact {} metadata '{key}' is invalid: {e}", self.manifest.artifact_id)))
+        serde_json::from_value(v)
+            .map_err(|e| Error::new(ErrorCode::DataCorrupt, format!("Artifact {} metadata '{key}' is invalid: {e}", self.manifest.artifact_id)))
     }
 }

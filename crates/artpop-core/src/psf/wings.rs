@@ -52,11 +52,7 @@ impl Extension {
             return Err(Error::invalid("/size", "Use an odd side larger than the input PSF."));
         }
         if self.size > 2047 || (self.size * self.size * size_of::<f64>()) as u64 > max_bytes {
-            return Err(Error::new(
-                ErrorCode::ResourceLimit,
-                "Extended PSF exceeds 2047 pixels per side or max_memory_bytes.",
-            )
-            .at("/size"));
+            return Err(Error::new(ErrorCode::ResourceLimit, "Extended PSF exceeds 2047 pixels per side or max_memory_bytes.").at("/size"));
         }
         if side != height || side < 17 || side.is_multiple_of(2) {
             return Err(Error::invalid("", "Wing fitting needs a centered odd square PSF of at least 17×17 pixels."));
@@ -128,10 +124,7 @@ impl Extension {
         };
         let spikes: Vec<_> = angles.iter().map(|&a| Spike::fit(input, a, &angles, &rings)).collect();
         if halo <= 0.0 && spikes.iter().all(|spike| spike.profile.iter().all(|&x| x == 0.0)) {
-            return Err(Error::invalid(
-                "",
-                "No measurable wings in the fitting annulus. Supply a wider or deeper PSF.",
-            ));
+            return Err(Error::invalid("", "No measurable wings in the fitting annulus. Supply a wider or deeper PSF."));
         }
 
         let outer = (self.size / 2) as f64;
@@ -308,10 +301,7 @@ mod tests {
         let (out, info) = options().apply(&input, u64::MAX).unwrap();
         assert_eq!(info.spike_angles_deg.len(), angles.len(), "{info:?}");
         for a in angles {
-            assert!(
-                info.spike_angles_deg.iter().any(|b| separation(a.to_radians(), b.to_radians()).to_degrees() < 1.),
-                "{a}: {info:?}"
-            );
+            assert!(info.spike_angles_deg.iter().any(|b| separation(a.to_radians(), b.to_radians()).to_degrees() < 1.), "{a}: {info:?}");
         }
         let c = out.width / 2;
         for y in 11..=51 {

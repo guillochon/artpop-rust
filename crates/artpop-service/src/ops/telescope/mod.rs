@@ -74,8 +74,7 @@ impl Instrument {
             .chain(matching)
             .find(|f| f.detector.is_empty() || accepts(&f.detector))
             .ok_or_else(|| Error::invalid("/detector", "Detector unavailable for this filter. See telescope.list."))?;
-        let psf =
-            psfs().entries.iter().find(|p| p.instrument == self && p.filter == filter.filter && accepts(&p.detector));
+        let psf = psfs().entries.iter().find(|p| p.instrument == self && p.filter == filter.filter && accepts(&p.detector));
         if detector.is_some() && psf.is_none() {
             return Err(Error::invalid("/detector", "No matching detector reference. See telescope.list."));
         }
@@ -199,8 +198,7 @@ pub fn list(_ctx: &Ctx, req: ListRequest) -> Result<OpOutput> {
         if req.instrument.is_some_and(|i| i != f.instrument) {
             continue;
         }
-        let band =
-            f.instrument.resolve(&f.filter, (!f.detector.is_empty()).then_some(f.detector.as_str()), "/filter")?;
+        let band = f.instrument.resolve(&f.filter, (!f.detector.is_empty()).then_some(f.detector.as_str()), "/filter")?;
         let psf = band.psf;
         entries.push(json!({
             "instrument": f.instrument, "filter": f.filter, "detector":psf.map(|p|&p.detector),

@@ -57,22 +57,7 @@ pub fn validate_output_arg(p: &Path) -> Result<(), String> {
     }
     let unsupported_file_ext = matches!(
         lower.as_str(),
-        "jpg"
-            | "jpeg"
-            | "webp"
-            | "gif"
-            | "bmp"
-            | "tif"
-            | "tiff"
-            | "svg"
-            | "pdf"
-            | "fits"
-            | "fit"
-            | "fts"
-            | "json"
-            | "txt"
-            | "md"
-            | "csv"
+        "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff" | "svg" | "pdf" | "fits" | "fit" | "fts" | "json" | "txt" | "md" | "csv"
     );
     if unsupported_file_ext {
         return Err(format!(
@@ -87,21 +72,13 @@ pub fn validate_output_arg(p: &Path) -> Result<(), String> {
 /// positives like "benefits" or explicit negations like "no FITS" / "without FITS").
 pub fn prompt_mentions_fits(prompt: &str) -> bool {
     let cleaned = prompt.replace(['\'', '\u{2019}'], "");
-    let tokens: Vec<String> = cleaned
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|t| !t.is_empty())
-        .map(|t| t.to_ascii_lowercase())
-        .collect();
+    let tokens: Vec<String> = cleaned.split(|c: char| !c.is_ascii_alphanumeric()).filter(|t| !t.is_empty()).map(|t| t.to_ascii_lowercase()).collect();
     for (idx, tok) in tokens.iter().enumerate() {
-        if tok == "fits" && !tokens.get(idx+1).is_some_and(|w| matches!(w.as_str(),"on"|"in"|"into"|"within"|"the"|"my")) {
-            let window: Vec<&str> = tokens[idx.saturating_sub(3)..idx]
-                .iter()
-                .map(String::as_str)
-                .filter(|t| !matches!(*t, "the" | "any" | "a"))
-                .collect();
+        if tok == "fits" && !tokens.get(idx + 1).is_some_and(|w| matches!(w.as_str(), "on" | "in" | "into" | "within" | "the" | "my")) {
+            let window: Vec<&str> = tokens[idx.saturating_sub(3)..idx].iter().map(String::as_str).filter(|t| !matches!(*t, "the" | "any" | "a")).collect();
             let prev = window.last().copied();
             let prev2 = window.len().checked_sub(2).map(|i| window[i]);
-            let negated = (matches!(prev, Some("or" | "and" | "nor")) && window.iter().any(|t|matches!(*t,"no"|"without"|"neither"|"omit")))
+            let negated = (matches!(prev, Some("or" | "and" | "nor")) && window.iter().any(|t| matches!(*t, "no" | "without" | "neither" | "omit")))
                 || matches!(prev, Some("no" | "without" | "skip" | "omit" | "not"))
                 || (matches!(prev, Some("keep" | "save" | "write" | "export" | "include" | "output"))
                     && matches!(prev2, Some("not" | "dont" | "no" | "never")));
@@ -159,19 +136,15 @@ pub fn detect_observatory(prompt: &str) -> Option<&'static str> {
 /// brief flags them up front per Section 1.
 pub fn detect_out_of_scope(prompt: &str) -> Option<&'static str> {
     let lower = prompt.to_ascii_lowercase();
-    let solar_system = [
-        "jupiter", "saturn", "mars", "venus", "mercury", "neptune", "uranus", "pluto", "exoplanet", "solar system",
-        "comet", "asteroid", "lunar",
-    ];
+    let solar_system =
+        ["jupiter", "saturn", "mars", "venus", "mercury", "neptune", "uranus", "pluto", "exoplanet", "solar system", "comet", "asteroid", "lunar"];
     if solar_system.iter().any(|w| has_word(&lower, w)) {
         return Some(
             "Solar System objects and planets are out of scope for artpop-rust (which simulates stellar populations). Explain this concisely and offer the closest stellar scene instead (e.g. a rich Milky Way starfield or open cluster).",
         );
     }
-    let gas_or_bh = [
-        "black hole", "accretion disk", "emission nebula", "planetary nebula", "orion nebula", "carina nebula",
-        "pillars of creation", "supernova remnant",
-    ];
+    let gas_or_bh =
+        ["black hole", "accretion disk", "emission nebula", "planetary nebula", "orion nebula", "carina nebula", "pillars of creation", "supernova remnant"];
     if gas_or_bh.iter().any(|w| has_word(&lower, w)) {
         return Some(
             "Emission/gas nebulae and black-hole accretion disks are out of scope for artpop-rust (which models resolved/unresolved stellar populations). Explain this concisely and offer the closest physically faithful stellar scene (e.g. the young Trapezium star cluster or a nuclear star cluster).",
@@ -184,11 +157,39 @@ fn default_rgb_preset(prompt: &str) -> &'static str {
     let lower = prompt.to_ascii_lowercase();
     // A stellar system may sit in a galaxy scene. Prefer the galaxy
     // preset for groups and fields containing globular-cluster systems.
-    let galaxy_words = ["galaxy cluster", "cluster of galaxies", "galaxy group", "group of galaxies",
-        "galaxy clusters", "galaxies", "abell", "coma cluster", "virgo cluster", "perseus cluster",
-        "fornax cluster", "bullet cluster", "galaxy with", "galaxy and", "globular cluster system", "globular cluster halo"];
-    let stellar_words = ["globular", "open cluster", "star cluster", "stellar cluster", "young cluster",
-        "double cluster", "nuclear cluster", "m13", "47 tuc", "omega cen", "persei", "pleiades", "r136"];
+    let galaxy_words = [
+        "galaxy cluster",
+        "cluster of galaxies",
+        "galaxy group",
+        "group of galaxies",
+        "galaxy clusters",
+        "galaxies",
+        "abell",
+        "coma cluster",
+        "virgo cluster",
+        "perseus cluster",
+        "fornax cluster",
+        "bullet cluster",
+        "galaxy with",
+        "galaxy and",
+        "globular cluster system",
+        "globular cluster halo",
+    ];
+    let stellar_words = [
+        "globular",
+        "open cluster",
+        "star cluster",
+        "stellar cluster",
+        "young cluster",
+        "double cluster",
+        "nuclear cluster",
+        "m13",
+        "47 tuc",
+        "omega cen",
+        "persei",
+        "pleiades",
+        "r136",
+    ];
     if galaxy_words.iter().any(|w| has_word(&lower, w)) {
         "galaxy"
     } else if stellar_words.iter().any(|w| has_word(&lower, w)) {
@@ -200,11 +201,36 @@ fn default_rgb_preset(prompt: &str) -> &'static str {
 
 fn needs_scene_checklist(lower: &str) -> bool {
     [
-        "deep field", "deep-field", "deep survey", "survey field", "hudf", "extragalactic", "high redshift",
-        "high-redshift", "high-z", "galaxy", "galaxies", "udg", "udgs", "dwarf spheroidal", "abell",
-        "coma cluster", "virgo cluster", "perseus cluster", "fornax cluster", "bullet cluster",
-        "m31", "andromeda", "m51", "m83", "m87", "m101", "df2",
-    ].iter().any(|word| has_word(lower, word))
+        "deep field",
+        "deep-field",
+        "deep survey",
+        "survey field",
+        "hudf",
+        "extragalactic",
+        "high redshift",
+        "high-redshift",
+        "high-z",
+        "galaxy",
+        "galaxies",
+        "udg",
+        "udgs",
+        "dwarf spheroidal",
+        "abell",
+        "coma cluster",
+        "virgo cluster",
+        "perseus cluster",
+        "fornax cluster",
+        "bullet cluster",
+        "m31",
+        "andromeda",
+        "m51",
+        "m83",
+        "m87",
+        "m101",
+        "df2",
+    ]
+    .iter()
+    .any(|word| has_word(lower, word))
 }
 
 /// Recommend companion bundled skills relevant to the user's description.
@@ -215,16 +241,43 @@ pub fn recommend_skills(prompt: &str) -> Vec<&'static str> {
         rec.push("observatory-roman-wfi");
     }
     let scene_words = [
-        "globular", "cluster", "m13", "47 tuc", "omega cen", "double cluster", "persei", "pleiades", "spiral",
-        "whirlpool", "m51", "m83", "m101", "edge-on", "disk", "elliptical", "m87", "dwarf", "udg", "ultra-diffuse",
-        "df2", "deep field", "hudf", "abell", "galaxies", "markarian", "virgo", "group", "interacting", "starfield", "halo", "bulge",
+        "globular",
+        "cluster",
+        "m13",
+        "47 tuc",
+        "omega cen",
+        "double cluster",
+        "persei",
+        "pleiades",
+        "spiral",
+        "whirlpool",
+        "m51",
+        "m83",
+        "m101",
+        "edge-on",
+        "disk",
+        "elliptical",
+        "m87",
+        "dwarf",
+        "udg",
+        "ultra-diffuse",
+        "df2",
+        "deep field",
+        "hudf",
+        "abell",
+        "galaxies",
+        "markarian",
+        "virgo",
+        "group",
+        "interacting",
+        "starfield",
+        "halo",
+        "bulge",
     ];
     if needs_scene_checklist(&lower) || scene_words.iter().any(|w| has_word(&lower, w)) {
         rec.push("astro-scene-modeling");
     }
-    let rgb_words = [
-        "rgb", "color", "colour", "hdr", "stretch", "mosaic", "deep field", "hudf", "group", "cluster", "galaxy",
-    ];
+    let rgb_words = ["rgb", "color", "colour", "hdr", "stretch", "mosaic", "deep field", "hudf", "group", "cluster", "galaxy"];
     if rgb_words.iter().any(|w| has_word(&lower, w)) {
         rec.push("astro-rgb-rendering");
     }
@@ -232,11 +285,7 @@ pub fn recommend_skills(prompt: &str) -> Vec<&'static str> {
 }
 
 pub fn shell_quote_arg(s: &str) -> String {
-    let is_safe = |c: char| {
-        c.is_ascii_alphanumeric()
-            || matches!(c, '/' | '.' | '-' | '_' | ':')
-            || (cfg!(windows) && matches!(c, '\\' | '~'))
-    };
+    let is_safe = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | ':') || (cfg!(windows) && matches!(c, '\\' | '~'));
     if !s.is_empty() && s.chars().all(is_safe) {
         s.to_string()
     } else if cfg!(windows) {
@@ -256,8 +305,7 @@ fn is_png_path(p: &Path) -> bool {
 }
 
 fn is_initialized_workspace(dir: &Path) -> bool {
-    crate::setup::BUNDLED_SKILLS.iter().all(|skill|
-        crate::setup::skill_dir_matches(&dir.join(".agents/skills").join(skill.name), skill))
+    crate::setup::BUNDLED_SKILLS.iter().all(|skill| crate::setup::skill_dir_matches(&dir.join(".agents/skills").join(skill.name), skill))
 }
 
 /// Walk `cwd` and its ancestors for a project-scoped initialized workspace, stopping
@@ -280,31 +328,19 @@ fn find_enclosing_workspace(cwd: &Path, home: Option<&Path>) -> Option<PathBuf> 
 /// Render both the human/agent Markdown simulation brief and its structured JSON representation.
 pub fn render_brief(opts: &GenerateOptions) -> (String, Value) {
     let wants_fits = opts.fits || prompt_mentions_fits(&opts.prompt);
-    let enclosing_ws = if opts.workspace.is_none() {
-        find_enclosing_workspace(&opts.cwd, opts.home.as_deref())
-    } else {
-        None
-    };
+    let enclosing_ws = if opts.workspace.is_none() { find_enclosing_workspace(&opts.cwd, opts.home.as_deref()) } else { None };
     let target_workspace = match &opts.workspace {
         Some(ws) => resolve_rel(&opts.cwd, ws),
         None => enclosing_ws.clone().unwrap_or_else(|| opts.cwd.join("artpop-rust-simulation")),
     };
     let workspace_initialized = is_initialized_workspace(&target_workspace);
-    let workspace_display = opts
-        .workspace
-        .as_ref()
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| {
-            if let Some(ref enc) = enclosing_ws {
-                if *enc == opts.cwd {
-                    ".".to_string()
-                } else {
-                    enc.display().to_string()
-                }
-            } else {
-                "./artpop-rust-simulation".to_string()
-            }
-        });
+    let workspace_display = opts.workspace.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| {
+        if let Some(ref enc) = enclosing_ws {
+            if *enc == opts.cwd { ".".to_string() } else { enc.display().to_string() }
+        } else {
+            "./artpop-rust-simulation".to_string()
+        }
+    });
     let workspace_cmd_arg = shell_quote_arg(&workspace_display);
 
     let recommended = recommend_skills(&opts.prompt);
@@ -352,7 +388,7 @@ pub fn render_brief(opts: &GenerateOptions) -> (String, Value) {
     }
 
     let discovery = format!("{cmd} simulate --help");
-    let md = if let Some(hint)=out_of_scope_hint {
+    let md = if let Some(hint) = out_of_scope_hint {
         hint.to_owned()
     } else {
         let workspace = match default_action {
@@ -366,7 +402,9 @@ pub fn render_brief(opts: &GenerateOptions) -> (String, Value) {
             opts.prompt
         );
         if detected_obs.is_some() {
-            text.push_str(&format!("Inspect `{cmd} telescope --help` and look up the requested bands and detector. Keep manual optics separate from telescope presets.\n\n"));
+            text.push_str(&format!(
+                "Inspect `{cmd} telescope --help` and look up the requested bands and detector. Keep manual optics separate from telescope presets.\n\n"
+            ));
         }
         text.push_str(&format!(
             "Use `{cmd} system --help` to find validation and cost checks. Check required data before fetching. Render with a fixed seed, examine warnings, flux and clipping, and inspect the PNG. Preserve the request and report assumptions.\n\nSuggested outputs\n\n```json\n{outputs_snippet}\n```\n"
@@ -457,7 +495,14 @@ mod tests {
 
     #[test]
     fn rgb_preset_distinguishes_stellar_systems_from_galaxy_fields() {
-        for prompt in ["Coma Cluster", "a cluster of galaxies", "Abell 2744", "an elliptical galaxy with a globular cluster halo", "Perseus cluster", "a rich galaxy cluster"] {
+        for prompt in [
+            "Coma Cluster",
+            "a cluster of galaxies",
+            "Abell 2744",
+            "an elliptical galaxy with a globular cluster halo",
+            "Perseus cluster",
+            "a rich galaxy cluster",
+        ] {
             assert_eq!(default_rgb_preset(prompt), "galaxy", "{prompt}");
         }
         for prompt in ["globular cluster", "Double Cluster", "M13", "open cluster in the Milky Way", "a star cluster in a dwarf galaxy"] {
@@ -496,7 +541,7 @@ mod tests {
         assert!(val["fits"].as_bool().unwrap());
         assert!(!prompt_mentions_fits("a cluster that fits on a poster"));
         assert!(!prompt_mentions_fits("a galaxy with no MIST or FITS"));
-        let (md, brief) = render_brief(&GenerateOptions {prompt:"Jupiter".into(), ..opts});
+        let (md, brief) = render_brief(&GenerateOptions { prompt: "Jupiter".into(), ..opts });
         assert!(brief["discovery_command"].is_null());
         assert!(!md.contains("simulate --help"));
     }

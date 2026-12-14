@@ -1,7 +1,7 @@
 //! Service configuration shared by the CLI and MCP adapters.
 
 use artpop_core::error::{Error, ErrorCode, Result};
-use serde::{Serialize,Deserialize};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

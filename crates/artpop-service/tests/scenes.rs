@@ -9,9 +9,7 @@ fn geometry() -> Value {
 }
 
 fn ideal(e: &Env, source: &str, band: &str) -> f64 {
-    e.ok("observe.ideal", json!({"source":source,"bandpass":band,"output_zpt":25.0}))["result"]["image_sum"]
-        .as_f64()
-        .unwrap()
+    e.ok("observe.ideal", json!({"source":source,"bandpass":band,"output_zpt":25.0}))["result"]["image_sum"].as_f64().unwrap()
 }
 
 #[test]
@@ -26,10 +24,7 @@ fn observed_photometry_survives_csv_inline_composition_and_rendering_in_both_ord
     assert_eq!(result["result"]["num_stars"], 1);
     assert_eq!(result["result"]["num_smooth_components"], 1);
     let inline = id(&result, "source_artifact_id");
-    let path = e.write(
-        "objects.csv",
-        "x,y,blue,red,r_eff_arcsec,n,q,theta_deg,z\n10,20,25,22.5,0,0,0,0,0\n51.1,40.3,22.5,25,0.3,1,0.7,30,1.1\n",
-    );
+    let path = e.write("objects.csv", "x,y,blue,red,r_eff_arcsec,n,q,theta_deg,z\n10,20,25,22.5,0,0,0,0,0\n51.1,40.3,22.5,25,0.3,1,0.7,30,1.1\n");
     let csv = json!({"geometry":geometry(),"csv":{"path":path,"magnitude_columns":{"F062":"blue","F106":"red"}}});
     let tab = e.ok("source.catalog", csv.clone());
     assert_eq!(tab["result"]["provenance"]["csv_sha256"].as_str().unwrap().len(), 64);
@@ -135,16 +130,9 @@ fn scene_preflight_and_execution_check_bands_limits_and_shapes() {
     assert_eq!(validate(&req)["code"], "RESOURCE_LIMIT");
     req.as_object_mut().unwrap().remove("execution");
     let sim = json!({"source":req,"observations":[{"bandpass":"i"}],"render":{"kind":"ideal"}});
-    assert_eq!(
-        e.err("system.validate", json!({"operation":"simulate.scene","request":sim}))["path"],
-        "/request/observations/0/bandpass"
-    );
+    assert_eq!(e.err("system.validate", json!({"operation":"simulate.scene","request":sim}))["path"], "/request/observations/0/bandpass");
     assert_eq!(e.err("simulate.scene", sim)["path"], "/observations/0/bandpass");
-    assert_eq!(
-        e.err("source.catalog", json!({"geometry":geometry(),"rows":[{"x":0,"y":0,"mags":{"F106":1,"Roman_F106":2}}]}))
-            ["code"],
-        "INVALID_PARAMETER"
-    );
+    assert_eq!(e.err("source.catalog", json!({"geometry":geometry(),"rows":[{"x":0,"y":0,"mags":{"F106":1,"Roman_F106":2}}]}))["code"], "INVALID_PARAMETER");
 }
 
 #[test]
@@ -175,21 +163,15 @@ fn psf_edge_warning_depends_on_point_signal_and_background_noise() {
     let psf = json!({"kind":"gaussian", "fwhm":{"value":3,"unit":"pixel"}, "width":5,"height":5});
     let instrument = json!({"kind":"instrumental","zero_points":{"g":25},"read_noise_electrons":5});
     for (mag, expected) in [(14, true), (28, false)] {
-        let src = id(
-            &e.ok("source.catalog", json!({"geometry":geometry(),"rows":[{"x":50,"y":40,"mags":{"g":mag}}]})),
-            "source_artifact_id",
-        );
-        let obs = e.ok("observe.artificial",json!({"source":src,"instrument":instrument,"bandpass":"g","exposure_s":10,"psf":psf,"execution":{"seed":1}}));
+        let src = id(&e.ok("source.catalog", json!({"geometry":geometry(),"rows":[{"x":50,"y":40,"mags":{"g":mag}}]})), "source_artifact_id");
+        let obs = e.ok("observe.artificial", json!({"source":src,"instrument":instrument,"bandpass":"g","exposure_s":10,"psf":psf,"execution":{"seed":1}}));
         let sim = e.ok(
             "simulate.scene",
             json!({"source":src,"instrument":instrument,"observations":[{"bandpass":"g","exposure_s":10}],
             "render":{"kind":"artificial"},"psf":psf,"execution":{"seed":1}}),
         );
         for output in [obs, sim] {
-            assert_eq!(
-                output["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "PSF_EDGE_VISIBLE"),
-                expected
-            );
+            assert_eq!(output["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "PSF_EDGE_VISIBLE"), expected);
         }
     }
 }
@@ -252,14 +234,12 @@ fn scenes_enforce_combined_image_memory_and_stored_catalog_limits() {
         {"x":100,"y":100,"mags":{"r":20,"i":21}},{"x":90,"y":90,"r_eff_arcsec":2,"mags":{"r":21,"i":22}}
     ]});
     let src = id(&e.ok("source.catalog", catalog.clone()), "source_artifact_id");
-    for (source, limits) in [
-        (catalog, json!({"max_memory_bytes":600000})),
-        (json!(src), json!({"max_stars":1})),
-        (json!(src), json!({"max_memory_bytes":32768})),
-    ] {
+    for (source, limits) in
+        [(catalog, json!({"max_memory_bytes":600000})), (json!(src), json!({"max_stars":1})), (json!(src), json!({"max_memory_bytes":32768}))]
+    {
         let req = json!({"source":source,"observations":[{"bandpass":"r"},{"bandpass":"i"}],
             "render":{"kind":"ideal"},"outputs":{"retain":[]},"execution":limits});
-        let err = e.err("system.validate",json!({"operation":"simulate.scene","request":req}));
+        let err = e.err("system.validate", json!({"operation":"simulate.scene","request":req}));
         assert_eq!(err["code"], "RESOURCE_LIMIT");
         assert_eq!(e.err("simulate.scene", req)["code"], "RESOURCE_LIMIT");
     }
@@ -269,12 +249,15 @@ fn scenes_enforce_combined_image_memory_and_stored_catalog_limits() {
 fn stored_recipe_limits_count_stars_before_clipping() {
     let e = Env::new("replay-limit");
     let iso = e.fixture_isochrone();
-    let source = e.ok("source.build", json!({
-        "population":{"isochrone":iso,"normalization":{"kind":"count","value":1000}},
-        "geometry":geometry(), "outside":"drop",
-        "spatial_model":{"kind":"plummer","scale_radius":{"value":100,"unit":"arcsec"}},
-        "execution":{"seed":34}
-    }));
+    let source = e.ok(
+        "source.build",
+        json!({
+            "population":{"isochrone":iso,"normalization":{"kind":"count","value":1000}},
+            "geometry":geometry(), "outside":"drop",
+            "spatial_model":{"kind":"plummer","scale_radius":{"value":100,"unit":"arcsec"}},
+            "execution":{"seed":34}
+        }),
+    );
     assert!(source["result"]["num_stars"].as_u64().unwrap() < 100);
     let sim = json!({"source":id(&source, "source_artifact_id"),"observations":[{"bandpass":"LSST_g"}],
         "render":{"kind":"ideal"},"outputs":{"retain":[]},"execution":{"max_stars":100}});

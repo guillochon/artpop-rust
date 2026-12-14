@@ -55,15 +55,14 @@ fn preflight_accepts_a_simulation_file_and_preserves_explicit_envelopes() {
     for (action, flag, value) in [("estimate", "--operation", "simulate.scene"), ("validate", "--set", "operation=simulate.scene")] {
         let out = Command::new(BIN)
             .current_dir(&d.0)
-            .args(["--artifact-dir", "art", "--offline", "system", action, flag, value, "--input", "scene.json",
-                "--override", "source.geometry.width=51"])
-            .output().unwrap();
+            .args(["--artifact-dir", "art", "--offline", "system", action, flag, value, "--input", "scene.json", "--override", "source.geometry.width=51"])
+            .output()
+            .unwrap();
         let env: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert!(out.status.success(), "{env}");
         let mut expected = run.clone();
         expected["source"]["geometry"]["width"] = json!(51);
-        let (code, wrapped, _) = invoke(&d.0, &format!("system.{action}"),
-            json!({"schema_version":"1","operation":"simulate.scene","request":expected}));
+        let (code, wrapped, _) = invoke(&d.0, &format!("system.{action}"), json!({"schema_version":"1","operation":"simulate.scene","request":expected}));
         assert_eq!(code, 0, "{wrapped}");
         assert_eq!(env["result"], wrapped["result"]);
     }
@@ -80,10 +79,25 @@ fn exit_codes_and_clean_streams() {
     assert_eq!((code, env["error"]["path"].as_str().unwrap()), (2, "/execution/seed"));
     let (code, env, _) = invoke(&d.0, "isochrone.mist", json!({ "schema_version": "1", "log_age_yr": 9, "feh": 0, "photometric_systems": ["LSST"] }));
     assert_eq!((code, env["error"]["code"].as_str().unwrap()), (3, "DATA_MISSING"));
-    let (code, env, _) = invoke(&d.0, "imf.sample", json!({ "schema_version": "1", "count": 1_000_000_000u64, "execution": { "seed": "0000000000000001", "max_stars": 100 } }));
+    let (code, env, _) =
+        invoke(&d.0, "imf.sample", json!({ "schema_version": "1", "count": 1_000_000_000u64, "execution": { "seed": "0000000000000001", "max_stars": 100 } }));
     assert_eq!((code, env["error"]["code"].as_str().unwrap()), (4, "RESOURCE_LIMIT"));
     // Domain form with --set and --seed builds the same request as invoke.
-    let out = Command::new(BIN).args(["--artifact-dir", d.0.join("art").to_str().unwrap(), "imf", "sample", "--set", "count=1000", "--set", "imf={\"kind\":\"kroupa\"}", "--seed", "00000000000000aa"]).output().unwrap();
+    let out = Command::new(BIN)
+        .args([
+            "--artifact-dir",
+            d.0.join("art").to_str().unwrap(),
+            "imf",
+            "sample",
+            "--set",
+            "count=1000",
+            "--set",
+            "imf={\"kind\":\"kroupa\"}",
+            "--seed",
+            "00000000000000aa",
+        ])
+        .output()
+        .unwrap();
     let env2: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(env2["result"]["masses_artifact_id"], masses);
 }
@@ -115,15 +129,18 @@ fn long_psf() -> Value {
 #[test]
 fn jobs_complete_dedupe_conflict_and_cancel() {
     let d = Dir::new("jobs");
-    let (code, sub, _) = invoke(&d.0, "job.submit", json!({ "schema_version": "1", "operation": "imf.sample", "request": sample_request(), "idempotency_key": "k1" }));
+    let (code, sub, _) =
+        invoke(&d.0, "job.submit", json!({ "schema_version": "1", "operation": "imf.sample", "request": sample_request(), "idempotency_key": "k1" }));
     assert_eq!(code, 0, "{sub}");
     let job = sub["result"]["job_id"].as_str().unwrap().to_string();
-    let (_, again, _) = invoke(&d.0, "job.submit", json!({ "schema_version": "1", "operation": "imf.sample", "request": sample_request(), "idempotency_key": "k1" }));
+    let (_, again, _) =
+        invoke(&d.0, "job.submit", json!({ "schema_version": "1", "operation": "imf.sample", "request": sample_request(), "idempotency_key": "k1" }));
     assert_eq!(again["result"]["job_id"], job.as_str());
     assert_eq!(again["result"]["reused"], true);
     let mut other = sample_request();
     other["count"] = json!(2000);
-    let (code, conflict, _) = invoke(&d.0, "job.submit", json!({ "schema_version": "1", "operation": "imf.sample", "request": other, "idempotency_key": "k1" }));
+    let (code, conflict, _) =
+        invoke(&d.0, "job.submit", json!({ "schema_version": "1", "operation": "imf.sample", "request": other, "idempotency_key": "k1" }));
     assert_eq!((code, conflict["error"]["code"].as_str().unwrap()), (7, "IDEMPOTENCY_CONFLICT"));
     wait_for(&d.0, &job, &["succeeded"], Duration::from_secs(60));
     let (_, res, _) = invoke(&d.0, "job.result", json!({ "schema_version": "1", "job_id": job }));
@@ -188,7 +205,10 @@ async fn mcp_session_matches_cli_artifacts() {
     let cli = invoke(&d.0, "imf.sample", sample_request()).1;
     assert_eq!(env["result"]["masses_artifact_id"], cli["result"]["masses_artifact_id"], "same request => same content-addressed artifact via MCP and CLI");
 
-    let bad = client.call_tool(CallToolRequestParams::new("artpop_imf_sample").with_arguments(json!({ "schema_version": "1", "count": 5 }).as_object().unwrap().clone())).await.unwrap();
+    let bad = client
+        .call_tool(CallToolRequestParams::new("artpop_imf_sample").with_arguments(json!({ "schema_version": "1", "count": 5 }).as_object().unwrap().clone()))
+        .await
+        .unwrap();
     assert_eq!(bad.is_error, Some(true));
     assert_eq!(bad.structured_content.unwrap()["error"]["path"], "/execution/seed");
 
@@ -202,12 +222,19 @@ async fn mcp_session_matches_cli_artifacts() {
     // A detached worker must enforce exactly the same roots as this MCP process.
     let dest = d.0.join("outside.csv");
     let request = json!({"schema_version":"1","artifact_id":env["result"]["masses_artifact_id"],"destination":dest,"format":"csv"});
-    let submitted = client.call_tool(CallToolRequestParams::new("artpop_job_submit").with_arguments(
-        json!({"operation":"artifact.export","request":request}).as_object().unwrap().clone())).await.unwrap().structured_content.unwrap();
+    let submitted = client
+        .call_tool(
+            CallToolRequestParams::new("artpop_job_submit")
+                .with_arguments(json!({"operation":"artifact.export","request":request}).as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap()
+        .structured_content
+        .unwrap();
     let job = submitted["result"]["job_id"].as_str().expect("job accepted");
-    let status = wait_for(&d.0,job,&["failed","succeeded"],Duration::from_secs(30));
+    let status = wait_for(&d.0, job, &["failed", "succeeded"], Duration::from_secs(30));
     let error = &status["result"]["job"]["error"];
-    assert!(error.to_string().contains("outside the configured file roots"),"{status}");
+    assert!(error.to_string().contains("outside the configured file roots"), "{status}");
     assert!(!dest.exists());
 
     let caps = client.read_resource(ReadResourceRequestParams::new("artpop://capabilities")).await.unwrap();
@@ -396,7 +423,10 @@ async fn mcp_prompts_auto_schema_version_and_inline_png() {
         .unwrap();
     assert_eq!(ok.is_error, Some(false));
     let bad = client
-        .call_tool(CallToolRequestParams::new("artpop_imf_integrate").with_arguments(json!({"schema_version": "99", "m_min": 0.1, "m_max": 1.0}).as_object().unwrap().clone()))
+        .call_tool(
+            CallToolRequestParams::new("artpop_imf_integrate")
+                .with_arguments(json!({"schema_version": "99", "m_min": 0.1, "m_max": 1.0}).as_object().unwrap().clone()),
+        )
         .await
         .unwrap();
     assert_eq!(bad.is_error, Some(true));
@@ -404,8 +434,12 @@ async fn mcp_prompts_auto_schema_version_and_inline_png() {
     // `image.preview` returns an inline PNG image block alongside structuredContent!
     let eval = client
         .call_tool(
-            CallToolRequestParams::new("artpop_spatial_evaluate")
-                .with_arguments(json!({"model": {"kind": "gaussian", "x0": 15, "y0": 15, "amplitude": 10.0, "sigma": 4.0}, "grid": {"width": 31, "height": 31}}).as_object().unwrap().clone()),
+            CallToolRequestParams::new("artpop_spatial_evaluate").with_arguments(
+                json!({"model": {"kind": "gaussian", "x0": 15, "y0": 15, "amplitude": 10.0, "sigma": 4.0}, "grid": {"width": 31, "height": 31}})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
         )
         .await
         .unwrap();
@@ -424,20 +458,24 @@ async fn mcp_prompts_auto_schema_version_and_inline_png() {
 
     // Integer seed (42) and "random" seed work directly over MCP.
     let int_seed = client
-        .call_tool(CallToolRequestParams::new("artpop_imf_sample").with_arguments(json!({"count": 500, "execution": {"seed": 42}}).as_object().unwrap().clone()))
+        .call_tool(
+            CallToolRequestParams::new("artpop_imf_sample").with_arguments(json!({"count": 500, "execution": {"seed": 42}}).as_object().unwrap().clone()),
+        )
         .await
         .unwrap();
     assert_eq!(int_seed.is_error, Some(false));
     let hex_seed = client
-        .call_tool(CallToolRequestParams::new("artpop_imf_sample").with_arguments(json!({"count": 500, "execution": {"seed": "000000000000002a"}}).as_object().unwrap().clone()))
+        .call_tool(
+            CallToolRequestParams::new("artpop_imf_sample")
+                .with_arguments(json!({"count": 500, "execution": {"seed": "000000000000002a"}}).as_object().unwrap().clone()),
+        )
         .await
         .unwrap();
-    assert_eq!(
-        int_seed.structured_content.unwrap()["result"]["masses_artifact_id"],
-        hex_seed.structured_content.unwrap()["result"]["masses_artifact_id"]
-    );
+    assert_eq!(int_seed.structured_content.unwrap()["result"]["masses_artifact_id"], hex_seed.structured_content.unwrap()["result"]["masses_artifact_id"]);
     let rnd_seed = client
-        .call_tool(CallToolRequestParams::new("artpop_imf_sample").with_arguments(json!({"count": 100, "execution": {"seed": "random"}}).as_object().unwrap().clone()))
+        .call_tool(
+            CallToolRequestParams::new("artpop_imf_sample").with_arguments(json!({"count": 100, "execution": {"seed": "random"}}).as_object().unwrap().clone()),
+        )
         .await
         .unwrap();
     assert_eq!(rnd_seed.is_error, Some(false));
@@ -494,10 +532,7 @@ async fn mcp_core_profile_and_config_defaults() {
     let ops_val: Value = serde_json::from_slice(&ops_json.stdout).unwrap();
     assert_eq!(ops_val["operations"].as_array().unwrap().len(), 7);
 
-    let caps = client
-        .call_tool(CallToolRequestParams::new("artpop_system_capabilities").with_arguments(json!({}).as_object().unwrap().clone()))
-        .await
-        .unwrap();
+    let caps = client.call_tool(CallToolRequestParams::new("artpop_system_capabilities").with_arguments(json!({}).as_object().unwrap().clone())).await.unwrap();
     assert_eq!(caps.is_error, Some(false));
     let caps_res = &caps.structured_content.unwrap()["result"];
     assert_eq!(caps_res["data_dir"], json!(fake_home.join("data")));
@@ -546,12 +581,7 @@ fn init_skills_show_rgb_from_artifacts_and_clean_cli() {
     // 1. `artpop-rust init <dir>` creates project workspace + installs all 5 project-level skills + output dir.
     let mut init_cmd = Command::new(BIN);
     scrub_harness_env(&mut init_cmd);
-    let init_out = init_cmd
-        .env("HOME", &fake_home)
-        .env("CLAUDECODE", "1")
-        .args(["init", proj.to_str().unwrap()])
-        .output()
-        .unwrap();
+    let init_out = init_cmd.env("HOME", &fake_home).env("CLAUDECODE", "1").args(["init", proj.to_str().unwrap()]).output().unwrap();
     assert!(init_out.status.success(), "stderr: {}", String::from_utf8_lossy(&init_out.stderr));
     let init_val: Value = serde_json::from_slice(&init_out.stdout).unwrap();
     assert_eq!(init_val["scope"], "project");
@@ -585,11 +615,7 @@ fn init_skills_show_rgb_from_artifacts_and_clean_cli() {
     let proj2 = d.0.join("proj-default-scope");
     let mut sk_cmd = Command::new(BIN);
     scrub_harness_env(&mut sk_cmd);
-    let sk_out = sk_cmd
-        .env("HOME", &fake_home)
-        .args(["skills", "install", "--path", proj2.to_str().unwrap()])
-        .output()
-        .unwrap();
+    let sk_out = sk_cmd.env("HOME", &fake_home).args(["skills", "install", "--path", proj2.to_str().unwrap()]).output().unwrap();
     assert!(sk_out.status.success(), "stderr: {}", String::from_utf8_lossy(&sk_out.stderr));
     let sk_val: Value = serde_json::from_slice(&sk_out.stdout).unwrap();
     assert_eq!(sk_val["scope"], "project");
@@ -744,12 +770,7 @@ fn init_skills_show_rgb_from_artifacts_and_clean_cli() {
             ])
             .output()
             .unwrap();
-        assert!(
-            ex.status.success(),
-            "stdout={} stderr={}",
-            String::from_utf8_lossy(&ex.stdout),
-            String::from_utf8_lossy(&ex.stderr)
-        );
+        assert!(ex.status.success(), "stdout={} stderr={}", String::from_utf8_lossy(&ex.stdout), String::from_utf8_lossy(&ex.stderr));
     }
     let bad_fits_png = proj.join("output/mixed_zpt_fits_cli.png");
     let bad_fits_txt = Command::new(BIN)
@@ -769,18 +790,12 @@ fn init_skills_show_rgb_from_artifacts_and_clean_cli() {
     let txt_str = String::from_utf8_lossy(&bad_fits_txt.stdout);
     assert!(txt_str.contains("warning MIXED_BAND_ZEROPOINTS:"), "CLI text output must print warning: {txt_str}");
 
-    let dry_clean = Command::new(BIN)
-        .args(["--artifact-dir", art_dir.to_str().unwrap(), "clean", "--dry-run"])
-        .output()
-        .unwrap();
+    let dry_clean = Command::new(BIN).args(["--artifact-dir", art_dir.to_str().unwrap(), "clean", "--dry-run"]).output().unwrap();
     assert!(dry_clean.status.success());
     let dry_val: Value = serde_json::from_slice(&dry_clean.stdout).unwrap();
     assert!(dry_val["by_kind"]["observation"]["count"].as_u64().unwrap() >= 3, "{dry_val}");
 
-    let clean_out = Command::new(BIN)
-        .args(["--artifact-dir", art_dir.to_str().unwrap(), "clean"])
-        .output()
-        .unwrap();
+    let clean_out = Command::new(BIN).args(["--artifact-dir", art_dir.to_str().unwrap(), "clean"]).output().unwrap();
     assert!(clean_out.status.success());
     let clean_val: Value = serde_json::from_slice(&clean_out.stdout).unwrap();
     assert!(clean_val["removed_entries"].as_u64().unwrap() >= 3);
@@ -788,10 +803,7 @@ fn init_skills_show_rgb_from_artifacts_and_clean_cli() {
     assert!(clean_val["by_kind"].is_object());
 
     // `data list --format text` prints a readable summary rather than a 140-char truncated JSON array.
-    let dl_txt = Command::new(BIN)
-        .args(["--data-dir", d.0.join("empty-data").to_str().unwrap(), "data", "list", "--format", "text"])
-        .output()
-        .unwrap();
+    let dl_txt = Command::new(BIN).args(["--data-dir", d.0.join("empty-data").to_str().unwrap(), "data", "list", "--format", "text"]).output().unwrap();
     assert!(dl_txt.status.success());
     let dl_str = String::from_utf8(dl_txt.stdout).unwrap();
     assert!(dl_str.contains("remote grids") && !dl_str.contains("…"), "{dl_str}");
@@ -836,16 +848,10 @@ fn cli_issue7_parallel_batch_selective_clean_help_limits_and_skill_links() {
             .unwrap();
         }
     }
-    let b_out = Command::new(BIN)
-        .args(["--artifact-dir", art.to_str().unwrap(), "batch", "--jobs", "4", "--input", batch_file.to_str().unwrap()])
-        .output()
-        .unwrap();
+    let b_out =
+        Command::new(BIN).args(["--artifact-dir", art.to_str().unwrap(), "batch", "--jobs", "4", "--input", batch_file.to_str().unwrap()]).output().unwrap();
     assert!(b_out.status.success(), "stderr: {}", String::from_utf8_lossy(&b_out.stderr));
-    let lines: Vec<Value> = String::from_utf8(b_out.stdout)
-        .unwrap()
-        .lines()
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
+    let lines: Vec<Value> = String::from_utf8(b_out.stdout).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(lines.len(), 8);
     for (idx, env) in lines.iter().enumerate() {
         assert_eq!(env["status"], "completed");
@@ -853,29 +859,20 @@ fn cli_issue7_parallel_batch_selective_clean_help_limits_and_skill_links() {
     }
 
     // 4. Selective `clean --keep-last 3`, `--older-than 1h`, and `--kind`!
-    let older_dry = Command::new(BIN)
-        .args(["--artifact-dir", art.to_str().unwrap(), "clean", "--older-than", "1h", "--dry-run"])
-        .output()
-        .unwrap();
+    let older_dry = Command::new(BIN).args(["--artifact-dir", art.to_str().unwrap(), "clean", "--older-than", "1h", "--dry-run"]).output().unwrap();
     assert!(older_dry.status.success());
     let older_val: Value = serde_json::from_slice(&older_dry.stdout).unwrap();
     assert_eq!(older_val["removed_entries"], 0, "fresh artifacts must not be removed by --older-than 1h");
     assert_eq!(older_val["kept_entries"], 8);
 
-    let keep_out = Command::new(BIN)
-        .args(["--artifact-dir", art.to_str().unwrap(), "clean", "--keep-last", "3", "--kind", "masses"])
-        .output()
-        .unwrap();
+    let keep_out = Command::new(BIN).args(["--artifact-dir", art.to_str().unwrap(), "clean", "--keep-last", "3", "--kind", "masses"]).output().unwrap();
     assert!(keep_out.status.success(), "stderr: {}", String::from_utf8_lossy(&keep_out.stderr));
     let keep_val: Value = serde_json::from_slice(&keep_out.stdout).unwrap();
     assert_eq!(keep_val["removed_entries"], 5);
     assert_eq!(keep_val["kept_entries"], 3);
 
     // Invalid duration exits cleanly with exit code 2.
-    let bad_dur = Command::new(BIN)
-        .args(["--artifact-dir", art.to_str().unwrap(), "clean", "--older-than", "bogus"])
-        .output()
-        .unwrap();
+    let bad_dur = Command::new(BIN).args(["--artifact-dir", art.to_str().unwrap(), "clean", "--older-than", "bogus"]).output().unwrap();
     assert_eq!(bad_dur.status.code(), Some(2));
 
     // 5. Interactive streaming `batch --jobs 4 --input -`: line 1 responds BEFORE stdin closes!
@@ -984,10 +981,7 @@ fn cli_issue7_parallel_batch_selective_clean_help_limits_and_skill_links() {
     std::fs::File::options().write(true).open(&grid_manifest).unwrap().set_modified(ten_days_ago).unwrap();
 
     // `clean --older-than 7d` must protect the referenced grid!
-    let clean_ref = Command::new(BIN)
-        .args(["--artifact-dir", art_ref.to_str().unwrap(), "clean", "--older-than", "7d"])
-        .output()
-        .unwrap();
+    let clean_ref = Command::new(BIN).args(["--artifact-dir", art_ref.to_str().unwrap(), "clean", "--older-than", "7d"]).output().unwrap();
     assert!(clean_ref.status.success());
     let clean_ref_val: Value = serde_json::from_slice(&clean_ref.stdout).unwrap();
     assert_eq!(clean_ref_val["removed_entries"], 0, "referenced grid must not be deleted: {clean_ref_val}");
@@ -1095,11 +1089,7 @@ fn generate_cli_emits_self_contained_brief_and_json() {
     assert_eq!(val["outputs_snippet"]["fits_planes"], json!(["image"]));
 
     // 2b. Out-of-scope requests emit an explicit scope warning up front and omit `<SYS>` fetch.
-    let oos = Command::new(BIN)
-        .current_dir(&work)
-        .args(["--format", "json", "generate", "Jupiter and its moons"])
-        .output()
-        .unwrap();
+    let oos = Command::new(BIN).current_dir(&work).args(["--format", "json", "generate", "Jupiter and its moons"]).output().unwrap();
     assert!(oos.status.success());
     let oos_val: Value = serde_json::from_slice(&oos.stdout).unwrap();
     assert!(oos_val["out_of_scope_hint"].as_str().is_some());
@@ -1107,45 +1097,26 @@ fn generate_cli_emits_self_contained_brief_and_json() {
     assert!(oos_val["discovery_command"].is_null());
 
     // 2c. Non-PNG file extensions on `-o` fail with exit code 2, while versioned dir names work.
-    let bad_ext = Command::new(BIN)
-        .current_dir(&work)
-        .args(["generate", "M13", "-o", "renders/gc.jpg"])
-        .output()
-        .unwrap();
+    let bad_ext = Command::new(BIN).current_dir(&work).args(["generate", "M13", "-o", "renders/gc.jpg"]).output().unwrap();
     assert_eq!(bad_ext.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&bad_ext.stderr).contains("unsupported file extension"));
 
-    let dot_dir = Command::new(BIN)
-        .current_dir(&work)
-        .args(["generate", "M13", "-o", "./run-v2.5"])
-        .output()
-        .unwrap();
+    let dot_dir = Command::new(BIN).current_dir(&work).args(["generate", "M13", "-o", "./run-v2.5"]).output().unwrap();
     assert!(dot_dir.status.success());
 
     // 2d. `--workspace` containing spaces is shell-quoted cleanly in generated commands.
-    let spaced_ws = Command::new(BIN)
-        .current_dir(&work)
-        .args(["generate", "M13", "--workspace", "./QA workspace"])
-        .output()
-        .unwrap();
+    let spaced_ws = Command::new(BIN).current_dir(&work).args(["generate", "M13", "--workspace", "./QA workspace"]).output().unwrap();
     assert!(spaced_ws.status.success());
     let spaced_md = String::from_utf8(spaced_ws.stdout).unwrap();
     assert!(spaced_md.contains("init './QA workspace'") || spaced_md.contains("init \"./QA workspace\""), "{spaced_md}");
 
     // 3. `--get` projects structured fields cleanly and exits 2 on missing pointers.
-    let get_ok = Command::new(BIN)
-        .current_dir(&work)
-        .args(["generate", "an ultra-diffuse galaxy — keep the FITS files too", "--get", "/fits"])
-        .output()
-        .unwrap();
+    let get_ok =
+        Command::new(BIN).current_dir(&work).args(["generate", "an ultra-diffuse galaxy — keep the FITS files too", "--get", "/fits"]).output().unwrap();
     assert!(get_ok.status.success());
     assert_eq!(String::from_utf8(get_ok.stdout).unwrap().trim(), "true");
 
-    let get_miss = Command::new(BIN)
-        .current_dir(&work)
-        .args(["generate", "M13", "--get", "/does_not_exist"])
-        .output()
-        .unwrap();
+    let get_miss = Command::new(BIN).current_dir(&work).args(["generate", "M13", "--get", "/does_not_exist"]).output().unwrap();
     assert_eq!(get_miss.status.code(), Some(2));
 
     // 4. Whitespace-only prompt fails with validation exit code 2.
@@ -1160,48 +1131,36 @@ fn generate_cli_emits_self_contained_brief_and_json() {
     let init_res = init_cmd.env("HOME", &fake_home).args(["init", work.to_str().unwrap()]).output().unwrap();
     assert!(init_res.status.success());
 
-    let in_ws = Command::new(BIN)
-        .current_dir(&work)
-        .args(["--format", "json", "generate", "M13 globular cluster"])
-        .output()
-        .unwrap();
+    let in_ws = Command::new(BIN).current_dir(&work).args(["--format", "json", "generate", "M13 globular cluster"]).output().unwrap();
     assert!(in_ws.status.success());
     let in_ws_val: Value = serde_json::from_slice(&in_ws.stdout).unwrap();
     assert_eq!(in_ws_val["workspace"]["initialized"], true);
     assert_eq!(in_ws_val["workspace"]["default_action"], "use_existing");
 
     // 6. `-o` inside an already-initialized workspace tells the agent not to re-run `init`.
-    let in_ws_out = Command::new(BIN)
-        .current_dir(&work)
-        .args(["generate", "M13 globular cluster", "-o", "./m13.png"])
-        .output()
-        .unwrap();
+    let in_ws_out = Command::new(BIN).current_dir(&work).args(["generate", "M13 globular cluster", "-o", "./m13.png"]).output().unwrap();
     assert!(in_ws_out.status.success());
     let in_ws_out_md = String::from_utf8(in_ws_out.stdout).unwrap();
     assert!(!in_ws_out_md.contains(" init --help"), "{in_ws_out_md}");
     assert!(!in_ws_out_md.contains("only run"), "{in_ws_out_md}");
 
     // 7. Running `generate` from a subdirectory (`output/`) detects the enclosing workspace.
-    let from_sub = Command::new(BIN)
-        .current_dir(work.join("output"))
-        .args(["--format", "json", "generate", "M13 globular cluster"])
-        .output()
-        .unwrap();
+    let from_sub = Command::new(BIN).current_dir(work.join("output")).args(["--format", "json", "generate", "M13 globular cluster"]).output().unwrap();
     assert!(from_sub.status.success());
     let from_sub_val: Value = serde_json::from_slice(&from_sub.stdout).unwrap();
     assert_eq!(from_sub_val["workspace"]["initialized"], true);
     assert_eq!(from_sub_val["workspace"]["default_action"], "use_existing");
-    assert_eq!(
-        std::fs::canonicalize(from_sub_val["workspace"]["target"].as_str().unwrap()).unwrap(),
-        std::fs::canonicalize(&work).unwrap(),
-    );
+    assert_eq!(std::fs::canonicalize(from_sub_val["workspace"]["target"].as_str().unwrap()).unwrap(), std::fs::canonicalize(&work).unwrap(),);
 
     // 8. `simulate run --help` lists nested `outputs.rgb` fields (including `minimum`, `black_sigma`, `tame_halos`)
     //    and points to `system schema --set operation=simulate.run`.
     let sim_help = Command::new(BIN).args(["simulate", "run", "--help"]).output().unwrap();
     assert!(sim_help.status.success());
     let help_txt = String::from_utf8(sim_help.stdout).unwrap();
-    assert!(help_txt.contains("minimum") && help_txt.contains("tame_halos") && help_txt.contains("disable_tame_halos") && help_txt.contains("black_sigma"), "{help_txt}");
+    assert!(
+        help_txt.contains("minimum") && help_txt.contains("tame_halos") && help_txt.contains("disable_tame_halos") && help_txt.contains("black_sigma"),
+        "{help_txt}"
+    );
     assert!(help_txt.contains("bandpass") && help_txt.contains("exposure_s"), "expected observations[] item fields: {help_txt}");
     assert!(help_txt.contains("system schema --set operation=simulate.run"), "{help_txt}");
 }
@@ -1221,7 +1180,10 @@ fn parallel_batch_errors_are_ordered_and_never_wait_for_more_input() {
     for interactive in [false, true] {
         let mut child = Command::new(BIN)
             .args(["--artifact-dir", d.0.to_str().unwrap(), "batch", "--jobs", "4", "--input", if interactive { "-" } else { file.to_str().unwrap() }])
-            .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
         // Keep stdin open past the failure, as an interactive client would.
         let mut input = child.stdin.take().unwrap();
         if interactive {
@@ -1253,7 +1215,8 @@ fn parallel_batch_errors_are_ordered_and_never_wait_for_more_input() {
         for flag in ["--validate", "--continue-on-error"] {
             let out = Command::new(BIN)
                 .args(["--artifact-dir", art.to_str().unwrap(), "batch", flag, "--jobs", jobs, "--input", file.to_str().unwrap()])
-                .output().unwrap();
+                .output()
+                .unwrap();
             assert_eq!(out.status.code(), Some(2));
             let envs: Vec<Value> = String::from_utf8(out.stdout).unwrap().lines().map(|s| serde_json::from_str(s).unwrap()).collect();
             assert_eq!(envs.len(), 3);

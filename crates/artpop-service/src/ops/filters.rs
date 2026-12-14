@@ -45,7 +45,9 @@ pub fn list(_ctx: &Ctx, req: ListRequest) -> Result<OpOutput> {
     let systems: Vec<String> = if req.systems.is_empty() { c.systems.clone() } else { req.systems.clone() };
     let mut out = Vec::new();
     for (i, s) in systems.iter().enumerate() {
-        let fs = c.system_filters(s).ok_or_else(|| Error::invalid(&format!("/systems/{i}"), format!("Unknown photometric system '{s}'.")).with_details(json!({ "available": c.systems })))?;
+        let fs = c.system_filters(s).ok_or_else(|| {
+            Error::invalid(&format!("/systems/{i}"), format!("Unknown photometric system '{s}'.")).with_details(json!({ "available": c.systems }))
+        })?;
         out.push(json!({ "system": c.canonical_system(s), "filters": fs.iter().map(|f| filter_entry(&f.name)).collect::<Vec<_>>() }));
     }
     Ok(OpOutput::new(json!({ "systems": out, "filter_count": out.iter().map(|s| s["filters"].as_array().map_or(0, |a| a.len())).sum::<usize>() })))
@@ -66,7 +68,9 @@ pub fn inspect(ctx: &Ctx, req: InspectRequest) -> Result<OpOutput> {
         let l = ctx.store().load(id, "/catalog_artifact_id", &["filters"])?;
         let entries: Vec<Value> = l.meta("filters")?;
         for (i, f) in req.filters.iter().enumerate() {
-            let e = entries.iter().find(|e| e["name"] == f.as_str()).ok_or_else(|| Error::unknown_filter(&format!("/filters/{i}"), f, &entries.iter().filter_map(|e| e["name"].as_str().map(String::from)).collect::<Vec<_>>()))?;
+            let e = entries.iter().find(|e| e["name"] == f.as_str()).ok_or_else(|| {
+                Error::unknown_filter(&format!("/filters/{i}"), f, &entries.iter().filter_map(|e| e["name"].as_str().map(String::from)).collect::<Vec<_>>())
+            })?;
             out.push(e.clone());
         }
     } else {
@@ -78,7 +82,9 @@ pub fn inspect(ctx: &Ctx, req: InspectRequest) -> Result<OpOutput> {
             out.push(filter_entry(f));
         }
     }
-    Ok(OpOutput::new(json!({ "filters": out, "source": if req.catalog_artifact_id.is_some() { "custom curves" } else { "bundled ArtPop 0.1.2 filter properties" } })))
+    Ok(OpOutput::new(
+        json!({ "filters": out, "source": if req.catalog_artifact_id.is_some() { "custom curves" } else { "bundled ArtPop 0.1.2 filter properties" } }),
+    ))
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, Default, PartialEq, Eq)]
@@ -142,7 +148,10 @@ pub fn load_curve(ctx: &Ctx, c: &CurveInput, pointer: &str) -> Result<FilterCurv
         (Some(p), None, None) => {
             let text = ctx.read_text(p, &format!("{pointer}/path"))?;
             let table = artpop_io::csv::parse(&text, None).map_err(|e| e.under(pointer))?;
-            (table.require(&c.wavelength_column, &format!("{pointer}/wavelength_column"))?.to_vec(), table.require(&c.transmission_column, &format!("{pointer}/transmission_column"))?.to_vec())
+            (
+                table.require(&c.wavelength_column, &format!("{pointer}/wavelength_column"))?.to_vec(),
+                table.require(&c.transmission_column, &format!("{pointer}/transmission_column"))?.to_vec(),
+            )
         }
         (None, Some(w), Some(t)) => (w.clone(), t.clone()),
         _ => return Err(Error::invalid(pointer, "Give exactly one of `path` or inline `wavelength` + `transmission`.")),

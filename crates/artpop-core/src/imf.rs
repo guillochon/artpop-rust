@@ -297,11 +297,8 @@ impl TabulatedInverse {
             .collect();
         let guide_bins = 1usize << 17; // 131,072 buckets (512 KiB L2-resident; avg 0.76 CDF entries/bucket)
         let inv_gb = 1.0 / guide_bins as f64;
-        let mut guide: Vec<u32> = (0..guide_bins + 1)
-            .into_par_iter()
-            .with_min_len(2048)
-            .map(|k| cdf.partition_point(|v| *v <= k as f64 * inv_gb) as u32)
-            .collect();
+        let mut guide: Vec<u32> =
+            (0..guide_bins + 1).into_par_iter().with_min_len(2048).map(|k| cdf.partition_point(|v| *v <= k as f64 * inv_gb) as u32).collect();
         guide[guide_bins] = cdf.len() as u32;
         Ok(TabulatedInverse { m_min, m_max, num_edges, cdf, nodes, guide, guide_bins })
     }
@@ -395,16 +392,7 @@ impl TabulatedInverse {
         let gf = g as f64;
         let (chunks, rem) = out.as_chunks_mut::<8>();
         for dst in chunks {
-            let us = [
-                st.uniform(),
-                st.uniform(),
-                st.uniform(),
-                st.uniform(),
-                st.uniform(),
-                st.uniform(),
-                st.uniform(),
-                st.uniform(),
-            ];
+            let us = [st.uniform(), st.uniform(), st.uniform(), st.uniform(), st.uniform(), st.uniform(), st.uniform(), st.uniform()];
             let mut los = [0usize; 8];
             let mut his = [0usize; 8];
             for i in 0..8 {
@@ -492,11 +480,7 @@ impl AnalyticInverse {
             if u < cum || cum >= 1.0 {
                 let frac = ((u - prev) / (cum - prev)).clamp(0.0, 1.0);
                 let l = (hi / lo).ln();
-                let m = if q == 0.0 {
-                    lo * (frac * l).exp()
-                } else {
-                    lo * ((frac * (q * l).exp_m1()).ln_1p() / q).exp()
-                };
+                let m = if q == 0.0 { lo * (frac * l).exp() } else { lo * ((frac * (q * l).exp_m1()).ln_1p() / q).exp() };
                 return m.clamp(lo, hi);
             }
             prev = cum;
@@ -677,7 +661,13 @@ mod tests {
         // ArtPop: alpha by segment, m_break = b1 or b2*(b1/b2)**(a2/a3).
         let up = |m: f64| -> f64 {
             let (a1, a2, a3, b1, b2) = (-0.3f64, -1.3f64, -2.3f64, 0.08f64, 0.5f64);
-            let alpha = if m < b1 { a1 } else if m < b2 { a2 } else { a3 };
+            let alpha = if m < b1 {
+                a1
+            } else if m < b2 {
+                a2
+            } else {
+                a3
+            };
             let mb = if m < b2 { b1 } else { b2 * (b1 / b2).powf(a2 / a3) };
             (m / mb).powf(alpha)
         };
@@ -713,7 +703,9 @@ mod tests {
             let c2 = (b1 * (b0 / b1).powf(a1 / a2)).powf(a2);
             let ind = |m: f64| -> f64 {
                 if m > b1 {
-                    (b0.powf(a0 + 1.) - e.powf(a0 + 1.)) / (a0 + 1.) / c0 + (b1.powf(a1 + 1.) - b0.powf(a1 + 1.)) / (a1 + 1.) / c1 + (m.powf(a2 + 1.) - b1.powf(a2 + 1.)) / (a2 + 1.) / c2
+                    (b0.powf(a0 + 1.) - e.powf(a0 + 1.)) / (a0 + 1.) / c0
+                        + (b1.powf(a1 + 1.) - b0.powf(a1 + 1.)) / (a1 + 1.) / c1
+                        + (m.powf(a2 + 1.) - b1.powf(a2 + 1.)) / (a2 + 1.) / c2
                 } else if m > b0 {
                     (b0.powf(a0 + 1.) - e.powf(a0 + 1.)) / (a0 + 1.) / c0 + (m.powf(a1 + 1.) - b0.powf(a1 + 1.)) / (a1 + 1.) / c1
                 } else {

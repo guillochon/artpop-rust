@@ -26,8 +26,7 @@ fn indexes_resolve_offline_and_preflight_checks_every_reference() {
     assert_eq!(bands.iter().filter(|b| b["psf_kind"] == "empirical").count(), 13);
     assert_eq!(bands.iter().filter(|b| b["psf_kind"] == "moffat").count(), 11);
     for b in bands {
-        let spec =
-            json!({"kind":"reference","instrument":b["instrument"],"filter":b["filter"],"detector":b["detector"]});
+        let spec = json!({"kind":"reference","instrument":b["instrument"],"filter":b["filter"],"detector":b["detector"]});
         let validate = json!({"operation":"psf.build","request":spec});
         if b["psf_kind"].is_null() {
             assert_eq!(e.err("system.validate", validate)["path"], "/request/filter");
@@ -84,8 +83,7 @@ fn cached_epsf_retains_detector_response_and_checks_hash_on_every_read() {
     assert_eq!(wings["result"]["width"], 511);
     assert_eq!(wings["result"]["extended_size_pixels"], 511);
     assert!((wings["result"]["sum"].as_f64().unwrap() - 1.).abs() < 1e-11);
-    let fetched =
-        e.ok("telescope.fetch", json!({"instrument":"HST_ACS_WFC","filters":["F606W"],"curves":false,"psfs":"both"}));
+    let fetched = e.ok("telescope.fetch", json!({"instrument":"HST_ACS_WFC","filters":["F606W"],"curves":false,"psfs":"both"}));
     assert_eq!(fetched["result"]["files"].as_array().unwrap().len(), 1);
     bytes[0] ^= 1;
     std::fs::write(&dest, &bytes).unwrap();
@@ -95,20 +93,11 @@ fn cached_epsf_retains_detector_response_and_checks_hash_on_every_read() {
 #[test]
 fn pinned_effective_area_recovers_preset_count_scale() {
     let e = Env::new("telescope-filter");
-    cache(
-        &e,
-        "filters-v1-r1/Roman_WFI-SCA02-F062.csv",
-        include_bytes!("../../../fixtures/Roman_WFI-SCA02-F062.csv.zst"),
-    );
+    cache(&e, "filters-v1-r1/Roman_WFI-SCA02-F062.csv", include_bytes!("../../../fixtures/Roman_WFI-SCA02-F062.csv.zst"));
     let fetched = e.ok("telescope.fetch", json!({"instrument":"Roman_WFI","filters":["R062"],"psfs":"none"}));
     let integrated = fetched["result"]["filters"][0]["ab_zero_point"].as_f64().unwrap();
     let list = e.ok("telescope.list", json!({"instrument":"Roman_WFI"}));
-    let b = list["result"]["bands"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|b| b["filter"] == "F062" && b["detector"] == "SCA02")
-        .unwrap();
+    let b = list["result"]["bands"].as_array().unwrap().iter().find(|b| b["filter"] == "F062" && b["detector"] == "SCA02").unwrap();
     assert!((integrated - b["zero_point_ab"].as_f64().unwrap()).abs() < 1e-5);
     assert!(fetched["result"]["catalog_artifact_id"].is_string());
 }
@@ -168,7 +157,8 @@ fn reference_binds_to_observed_filter_and_rejects_incompatible_options() {
     e.ok("observe.ideal", obs.clone());
     obs["psf"]["filter"] = json!("i");
     assert_eq!(e.err("observe.ideal", obs)["path"], "/psf/filter");
-    let ideal=e.ok("simulate.scene",json!({"source":source,"psf":spec,"observations":[{"bandpass":"LSST_g"},{"bandpass":"LSST_i"}],"render":{"kind":"ideal"}}));
+    let ideal =
+        e.ok("simulate.scene", json!({"source":source,"psf":spec,"observations":[{"bandpass":"LSST_g"},{"bandpass":"LSST_i"}],"render":{"kind":"ideal"}}));
     let refs = &ideal["result"]["stages"]["reference_psfs"];
     assert_eq!(refs[0]["psf"]["filter"], "g");
     assert_eq!(refs[1]["psf"]["filter"], "i");
@@ -213,8 +203,7 @@ fn published_libraries_round_trip_offline() {
     pool.install(|| {
         bands.par_iter().for_each(|b| {
             let sampling = if b["psf_kind"].is_null() { "none" } else { "both" };
-            let request =
-                json!({"instrument":b["instrument"],"filters":[b["filter"]],"detector":b["detector"],"psfs":sampling});
+            let request = json!({"instrument":b["instrument"],"filters":[b["filter"]],"detector":b["detector"],"psfs":sampling});
             let fetch = e.ok("telescope.fetch", request);
             let integrated = fetch["result"]["filters"][0]["ab_zero_point"].as_f64().unwrap();
             assert!((integrated - b["zero_point_ab"].as_f64().unwrap()).abs() < 0.0001, "{b}");
@@ -225,8 +214,7 @@ fn published_libraries_round_trip_offline() {
     cfg.allow_network = false;
     e.svc = Service::new(cfg);
     for b in bands.iter().filter(|b| !b["psf_kind"].is_null()) {
-        let mut spec =
-            json!({"kind":"reference","instrument":b["instrument"],"filter":b["filter"],"detector":b["detector"]});
+        let mut spec = json!({"kind":"reference","instrument":b["instrument"],"filter":b["filter"],"detector":b["detector"]});
         let check = |spec: &Value| {
             let psf = e.ok("psf.build", spec.clone());
             assert!((psf["result"]["sum"].as_f64().unwrap() - 1.).abs() < 1e-11);
@@ -286,11 +274,7 @@ fn bright_survey_stars_have_faint_wings_at_the_kernel_boundary() {
 #[test]
 fn rotated_reference_keeps_the_cutoff_diagnostic_when_reused() {
     let e = Env::new("telescope-stored-boundary");
-    cache(
-        &e,
-        "psf-v1-r1/HST_ACS_WFC-WFC2-F606W-native.f64",
-        include_bytes!("../../../fixtures/HST_ACS_WFC-WFC2-F606W-native.f64.zst"),
-    );
+    cache(&e, "psf-v1-r1/HST_ACS_WFC-WFC2-F606W-native.f64", include_bytes!("../../../fixtures/HST_ACS_WFC-WFC2-F606W-native.f64.zst"));
     let spec = json!({"kind":"reference","instrument":"HST_ACS_WFC","filter":"F606W","rotation_deg":31});
     let result = e.ok("psf.build", spec.clone());
     let edge = result["result"]["boundary_peak"].as_f64().unwrap();
@@ -303,14 +287,14 @@ fn rotated_reference_keeps_the_cutoff_diagnostic_when_reused() {
         json!({"source":src,"instrument":{"kind":"instrumental","zero_points":{"F606W":26.48},"read_noise_electrons":4},
         "bandpass":"F606W","exposure_s":30,"psf":stored,"execution":{"seed":24}}),
     );
-    let sim=e.ok("simulate.scene",json!({"source":point,"telescope":{"instrument":"HST_ACS_WFC","filters":["F606W"],"exposure_s":30},"psf":spec,"execution":{"seed":24}}));
+    let sim = e.ok(
+        "simulate.scene",
+        json!({"source":point,"telescope":{"instrument":"HST_ACS_WFC","filters":["F606W"],"exposure_s":30},"psf":spec,"execution":{"seed":24}}),
+    );
     for v in [obs, sim] {
         assert!(v["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "PSF_EDGE_VISIBLE"));
     }
-    let coarse = e.ok(
-        "psf.build",
-        json!({"kind":"reference","instrument":"HST_ACS_WFC","filter":"F606W","pixel_scale_arcsec":0.4}),
-    );
+    let coarse = e.ok("psf.build", json!({"kind":"reference","instrument":"HST_ACS_WFC","filter":"F606W","pixel_scale_arcsec":0.4}));
     assert_eq!(coarse["result"]["measured_fwhm_pixels"], Value::Null);
     assert!(coarse["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "PSF_UNDERSAMPLED"));
 }
@@ -318,11 +302,7 @@ fn rotated_reference_keeps_the_cutoff_diagnostic_when_reused() {
 #[test]
 fn acs_matching_reproduces_transform_in_one_scene_request() {
     let e = Env::new("telescope-match-acs");
-    cache(
-        &e,
-        "psf-v1-r1/HST_ACS_WFC-WFC2-F606W-native.f64",
-        include_bytes!("../../../fixtures/HST_ACS_WFC-WFC2-F606W-native.f64.zst"),
-    );
+    cache(&e, "psf-v1-r1/HST_ACS_WFC-WFC2-F606W-native.f64", include_bytes!("../../../fixtures/HST_ACS_WFC-WFC2-F606W-native.f64.zst"));
     let mut spec = json!({"kind":"reference","instrument":"HST_ACS_WFC","filter":"F606W"});
     let native = e.ok("psf.build", spec.clone());
     let transformed = e.ok(
@@ -548,17 +528,14 @@ fn preset_edge_loss_and_survey_case_are_independent_of_render_spelling() {
         "rows":[{"x":0,"y":0,"mags":{"r":21,"R":16}}]},
         "telescope":{"instrument":"Subaru_HSC","filters":["r"],"exposure_s":30},
         "outputs":{"retain":[]},"execution":{"seed":42}});
-    let counts = |v: &Value| {
-        e.ok("simulate.scene", v.clone())["result"]["stages"]["observations"][0]["summary"]
-            ["expected_source_counts"].as_f64().unwrap()
-    };
+    let counts = |v: &Value| e.ok("simulate.scene", v.clone())["result"]["stages"]["observations"][0]["summary"]["expected_source_counts"].as_f64().unwrap();
     let implicit = counts(&req);
     req["render"] = json!({"kind":"artificial"});
     assert_eq!(implicit, counts(&req));
     req["render"]["boundary"] = json!("wrap");
     assert!(counts(&req) > 2. * implicit);
     req["source"]["rows"][0]["mags"] = json!({"R":16});
-    for survey in ["Subaru_HSC","Rubin_LSST"] {
+    for survey in ["Subaru_HSC", "Rubin_LSST"] {
         req["telescope"]["instrument"] = json!(survey);
         for filter in ["r", "R"] {
             req["telescope"]["filters"] = json!([filter]);
@@ -572,12 +549,15 @@ fn preset_edge_loss_and_survey_case_are_independent_of_render_spelling() {
 fn imported_population_requires_the_observed_column_before_rendering() {
     let e = Env::new("survey-iso-column");
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/lsst_feh_m1.00_10gyr_iso.csv");
-    let iso = e.ok("isochrone.import", json!({"format":"csv","path":path,
-        "magnitude_columns":{"R":"LSST_r"},"magnitude_system":"AB"}));
+    let iso = e.ok(
+        "isochrone.import",
+        json!({"format":"csv","path":path,
+        "magnitude_columns":{"R":"LSST_r"},"magnitude_system":"AB"}),
+    );
     let req = json!({"population":{"isochrone":id(&iso,"isochrone_artifact_id"),"normalization":{"kind":"count","value":30}},
         "source":{"geometry":{"width":41,"height":41},"spatial_model":{"kind":"uniform"}},
         "telescope":{"instrument":"Rubin_LSST","filters":["r"],"exposure_s":30},"execution":{"seed":41}});
-    for op in ["system.validate","system.estimate"] {
+    for op in ["system.validate", "system.estimate"] {
         let err = e.err(op, json!({"operation":"simulate.run","request":req}));
         assert_eq!(err["code"], "UNKNOWN_FILTER");
     }

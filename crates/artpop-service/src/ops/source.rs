@@ -1,6 +1,9 @@
 //! Sources: positioned stars plus smooth (unresolved) light components.
 
-use crate::codec::{Labels, SmoothComponent, SmoothProfile, SourceData, SourceLoad, label_json, load_population, load_positions, load_source, load_source_from_store, source_bundle};
+use crate::codec::{
+    Labels, SmoothComponent, SmoothProfile, SourceData, SourceLoad, label_json, load_population, load_positions, load_source, load_source_from_store,
+    source_bundle,
+};
 use crate::ops::population::{BuildRequest as PopBuild, IsochroneInput, SamplingOptions, build_population, put_population_ref};
 use crate::ops::spatial::load_grid;
 use crate::store::Member;
@@ -202,11 +205,7 @@ pub struct InlineStarsInput {
 impl InlineStarsInput {
     /// JSON pointer prefix for star index `r` matching the caller's input form.
     pub fn star_pointer(&self, root: &str, idx: usize) -> String {
-        if self.from_bare_array {
-            format!("{root}/{idx}")
-        } else {
-            format!("{root}/stars/{idx}")
-        }
+        if self.from_bare_array { format!("{root}/{idx}") } else { format!("{root}/stars/{idx}") }
     }
 }
 
@@ -342,7 +341,8 @@ fn source_summary(s: &SourceData) -> Value {
 
 fn check_input(ctx: &Ctx, req: &BuildRequest) -> Result<Option<SourceData>> {
     req.geometry.validate("/geometry", ctx.config().limits.max_image_pixels)?;
-    let given = [req.catalog.is_some(), req.inline_stars.is_some(), req.population.is_some(), req.uniform_surface_brightness.is_some()].iter().filter(|b| **b).count();
+    let given =
+        [req.catalog.is_some(), req.inline_stars.is_some(), req.population.is_some(), req.uniform_surface_brightness.is_some()].iter().filter(|b| **b).count();
     if given != 1 {
         return Err(Error::invalid("", "Give exactly one of catalog, inline_stars, population, or uniform_surface_brightness."));
     }
@@ -366,7 +366,11 @@ fn check_input(ctx: &Ctx, req: &BuildRequest) -> Result<Option<SourceData>> {
 
 /// Check known geometry and sampling bounds without resolving MIST or drawing stars.
 pub(super) fn preflight_spatial(
-    ctx:&Ctx, model: &SpatialModelSpec, geometry: &Geometry, offset: [f64; 2], outside: OutsidePolicy,
+    ctx: &Ctx,
+    model: &SpatialModelSpec,
+    geometry: &Geometry,
+    offset: [f64; 2],
+    outside: OutsidePolicy,
     population: &PopBuild,
 ) -> Result<Value> {
     if !population.resolved && population.mag_limit.is_some() {
@@ -377,15 +381,25 @@ pub(super) fn preflight_spatial(
     // A magnitude cut can make the entire population unresolved. In that
     // case we cannot know whether a sampling grid is needed without the data.
     let sampled = population.resolved && population.mag_limit.is_none();
-    let (_,_,_,_,meta)=build_spatial_recipe(ctx,model,usize::from(sampled),geometry,(offset[0],offset[1]),outside,
-        Some(distance),artpop_core::rng::Seed(0),None,&[])?;
+    let (_, _, _, _, meta) = build_spatial_recipe(
+        ctx,
+        model,
+        usize::from(sampled),
+        geometry,
+        (offset[0], offset[1]),
+        outside,
+        Some(distance),
+        artpop_core::rng::Seed(0),
+        None,
+        &[],
+    )?;
     Ok(meta)
 }
 
 pub(super) fn preflight(ctx: &Ctx, req: BuildRequest) -> Result<()> {
     check_input(ctx, &req)?;
     if let (Some(PopulationInput::Build(pop)), Some(model)) = (&req.population, &req.spatial_model) {
-        preflight_spatial(ctx,model, &req.geometry, req.offset_pixels, req.outside, pop)?;
+        preflight_spatial(ctx, model, &req.geometry, req.offset_pixels, req.outside, pop)?;
     }
     Ok(())
 }
@@ -407,36 +421,40 @@ pub fn build(ctx: &Ctx, req: BuildRequest) -> Result<OpOutput> {
     // Fast compact recipe path: keep population and source as tiny (~50 KB)
     // self-contained recipes unless we are combining with pre-existing
     // materialized positions or a legacy materialized population.
-    let maybe_recipe_pop: Option<(crate::recipe::RecipePopulation, String)> = if matches!(model, SpatialModelSpec::Positions { .. }) { None } else { match &req.population {
-        Some(PopulationInput::Artifact(p)) => {
-            let l = ctx.store().load(&p.artifact_id, "/population/artifact_id", &["population"])?;
-            crate::recipe::RecipePopulation::try_load(&l)?.map(|rp| (rp, p.artifact_id.clone()))
-        }
-        Some(PopulationInput::Build(pop_req)) => {
-            let (rp, iso_id, iso_ref) = crate::ops::population::build_recipe_population(ctx, pop_req, "component-0").map_err(|e| e.under("/population"))?;
-            if let Some(i) = iso_ref {
-                out.artifacts.push(i);
+    let maybe_recipe_pop: Option<(crate::recipe::RecipePopulation, String)> = if matches!(model, SpatialModelSpec::Positions { .. }) {
+        None
+    } else {
+        match &req.population {
+            Some(PopulationInput::Artifact(p)) => {
+                let l = ctx.store().load(&p.artifact_id, "/population/artifact_id", &["population"])?;
+                crate::recipe::RecipePopulation::try_load(&l)?.map(|rp| (rp, p.artifact_id.clone()))
             }
-            let r = crate::ops::population::put_recipe_population(ctx, &rp, vec![iso_id]).map_err(|e| e.under("/population"))?;
-            let id = r.artifact_id.clone();
-            out.artifacts.push(r);
-            Some((rp, id))
-        }
-        None => {
-            let u = req.uniform_surface_brightness.as_ref().unwrap();
-            let (rp, r, iso_ref) = uniform_recipe_population(ctx, u, &req.geometry)?;
-            if let Some(i) = iso_ref {
-                out.artifacts.push(i);
+            Some(PopulationInput::Build(pop_req)) => {
+                let (rp, iso_id, iso_ref) = crate::ops::population::build_recipe_population(ctx, pop_req, "component-0").map_err(|e| e.under("/population"))?;
+                if let Some(i) = iso_ref {
+                    out.artifacts.push(i);
+                }
+                let r = crate::ops::population::put_recipe_population(ctx, &rp, vec![iso_id]).map_err(|e| e.under("/population"))?;
+                let id = r.artifact_id.clone();
+                out.artifacts.push(r);
+                Some((rp, id))
             }
-            let id = r.artifact_id.clone();
-            out.artifacts.push(r);
-            Some((rp, id))
+            None => {
+                let u = req.uniform_surface_brightness.as_ref().unwrap();
+                let (rp, r, iso_ref) = uniform_recipe_population(ctx, u, &req.geometry)?;
+                if let Some(i) = iso_ref {
+                    out.artifacts.push(i);
+                }
+                let id = r.artifact_id.clone();
+                out.artifacts.push(r);
+                Some((rp, id))
+            }
         }
-    }};
-    if let Some((rp, pop_id)) = maybe_recipe_pop
-    {
+    };
+    if let Some((rp, pop_id)) = maybe_recipe_pop {
         timings.lap("load_population");
-        let (rs, _prep) = build_recipe_source(ctx, &rp, &pop_id, &model, &req.geometry, req.offset_pixels, req.outside, req.label_type.as_deref(), req.smooth_light)?;
+        let (rs, _prep) =
+            build_recipe_source(ctx, &rp, &pop_id, &model, &req.geometry, req.offset_pixels, req.outside, req.label_type.as_deref(), req.smooth_light)?;
         timings.lap("sample_and_assemble");
         let mut res = recipe_source_summary(&rs);
         let (meta, members) = crate::recipe::source_recipe_bundle(
@@ -524,7 +542,8 @@ fn radius_arcsec(q: &Quantity, distance_pc: Option<f64>, pointer: &str) -> Resul
     }
     let pc = crate::units::length_pc(q, pointer)?;
     artpop_core::error::require_positive(pc, &format!("{pointer}/value"), "Physical radius")?;
-    let d = distance_pc.ok_or_else(|| Error::invalid("/distance", "Physical radii need a single distance (give distance, or specify the radius in arcsec/arcmin)."))?;
+    let d = distance_pc
+        .ok_or_else(|| Error::invalid("/distance", "Physical radii need a single distance (give distance, or specify the radius in arcsec/arcmin)."))?;
     Ok(spatial::angular_size_arcsec(pc, d))
 }
 
@@ -575,8 +594,8 @@ pub fn build_spatial_recipe(
     keys: &[&str],
 ) -> Result<SpatialRecipeParts> {
     // Preflight shares units, model checks and shape metadata. Avoid materializing large grids.
-    let checking=stage.is_none();
-    let stage=stage.unwrap_or_default();
+    let checking = stage.is_none();
+    let stage = stage.unwrap_or_default();
     let coords = g.coordinates;
     let (dx, dy) = offset;
     let center = coords.model_center(g.width, g.height);
@@ -645,8 +664,17 @@ pub fn build_spatial_recipe(
         }
         SpatialModelSpec::King { core_radius, tidal_radius, concentration, ellipticity, theta } => {
             let ps = g.pixel_scale("/geometry")?;
-            let (rc_arcsec, rt_arcsec, rc_pix, rt_pix, theta_rad) = resolve_king_radii(core_radius, tidal_radius, *concentration, *ellipticity, theta, distance_pc, ps)?;
-            let shape = Model::King { x0: shape_center.0, y0: shape_center.1, amplitude: 1.0, core_radius: rc_pix, tidal_radius: rt_pix, ellip: *ellipticity, theta: theta_rad };
+            let (rc_arcsec, rt_arcsec, rc_pix, rt_pix, theta_rad) =
+                resolve_king_radii(core_radius, tidal_radius, *concentration, *ellipticity, theta, distance_pc, ps)?;
+            let shape = Model::King {
+                x0: shape_center.0,
+                y0: shape_center.1,
+                amplitude: 1.0,
+                core_radius: rc_pix,
+                tidal_radius: rt_pix,
+                ellip: *ellipticity,
+                theta: theta_rad,
+            };
             let rec = crate::recipe::PositionsRecipe::King {
                 seed_hex,
                 stage: stage.into(),
@@ -731,7 +759,20 @@ pub fn build_spatial_recipe(
                 }),
             )
         }
-        SpatialModelSpec::Spiral { scale_radius, arms, pitch_deg, arm_contrast, ellipticity, theta, inner_taper, clumpiness, num_scale_radii, arm_start_radius, flocculence, sampler } => {
+        SpatialModelSpec::Spiral {
+            scale_radius,
+            arms,
+            pitch_deg,
+            arm_contrast,
+            ellipticity,
+            theta,
+            inner_taper,
+            clumpiness,
+            num_scale_radii,
+            arm_start_radius,
+            flocculence,
+            sampler,
+        } => {
             let ps = g.pixel_scale("/geometry")?;
             let r_arcsec = radius_arcsec(scale_radius, distance_pc, "/spatial_model/scale_radius")?;
             let r_pix = r_arcsec / ps;
@@ -761,7 +802,7 @@ pub fn build_spatial_recipe(
             };
             grid_model.validate("/spatial_model", 0)?;
             if checking {
-                return Ok((None,None,None,None,json!({"kind":"spiral","scale_radius_pixels":r_pix,"grid_side":side})));
+                return Ok((None, None, None, None, json!({"kind":"spiral","scale_radius_pixels":r_pix,"grid_side":side})));
             }
             let wg = spatial::WeightGrid::from_model(&grid_model, side, side, ctx.exec.max_grid_pixels)?;
             let total_weight = wg.total;
@@ -822,8 +863,8 @@ pub fn build_spatial_recipe(
         }
         SpatialModelSpec::Grid { grid, sampler } => {
             if checking {
-                ctx.store().load(&grid.artifact_id,"/spatial_model/grid/artifact_id",&["spatial_grid"])?;
-                return Ok((None,None,None,None,json!({"kind":"grid","grid_artifact_id":grid.artifact_id})));
+                ctx.store().load(&grid.artifact_id, "/spatial_model/grid/artifact_id", &["spatial_grid"])?;
+                return Ok((None, None, None, None, json!({"kind":"grid","grid_artifact_id":grid.artifact_id})));
             }
             let (wg, gmeta) = load_grid(ctx, &grid.artifact_id, "/spatial_model/grid/artifact_id")?;
             let rec = crate::recipe::PositionsRecipe::Grid {
@@ -968,7 +1009,11 @@ pub fn build_recipe_source(
     Ok((rs, prep))
 }
 
-fn uniform_recipe_population(ctx: &Ctx, u: &UniformSurfaceBrightness, g: &Geometry) -> Result<(crate::recipe::RecipePopulation, crate::store::ArtifactRef, Option<crate::store::ArtifactRef>)> {
+fn uniform_recipe_population(
+    ctx: &Ctx,
+    u: &UniformSurfaceBrightness,
+    g: &Geometry,
+) -> Result<(crate::recipe::RecipePopulation, crate::store::ArtifactRef, Option<crate::store::ArtifactRef>)> {
     let ps = g.pixel_scale("/geometry")?;
     let (iso, _iso_id, _) = crate::ops::population::resolve_isochrone(ctx, &u.isochrone, "/uniform_surface_brightness/isochrone")?;
     let imf = u.imf.build()?;
@@ -998,7 +1043,10 @@ fn uniform_recipe_population(ctx: &Ctx, u: &UniformSurfaceBrightness, g: &Geomet
     };
     let (rp, iso_id, iso_ref) = crate::ops::population::build_recipe_population(ctx, &preq, "uniform-surface-brightness")?;
     let r = crate::ops::population::put_recipe_population(ctx, &rp, vec![iso_id])?;
-    ctx.warn("UNIFORM_SB_COUNT", format!("Uniform surface brightness implies {per_pix:.6} stars/pixel ({n} stars, mean absolute {} = {mean_mag:.4} with the selected IMF).", u.band));
+    ctx.warn(
+        "UNIFORM_SB_COUNT",
+        format!("Uniform surface brightness implies {per_pix:.6} stars/pixel ({n} stars, mean absolute {} = {mean_mag:.4} with the selected IMF).", u.band),
+    );
     Ok((rp, r, iso_ref))
 }
 
@@ -1063,7 +1111,10 @@ fn inline_stars_source(ctx: &Ctx, inl: &InlineStarsInput, req: &BuildRequest) ->
             s.mags[k].push(m);
         }
         if let Some(extra) = star.mags.keys().find(|k| !bands.contains(k)) {
-            return Err(Error::invalid(&format!("{sp}/mags/{extra}"), format!("Star {r} has extra band '{extra}' not present on star 0; every inline star must share the same band keys.")));
+            return Err(Error::invalid(
+                &format!("{sp}/mags/{extra}"),
+                format!("Star {r} has extra band '{extra}' not present on star 0; every inline star must share the same band keys."),
+            ));
         }
         s.x.push(x);
         s.y.push(y);
@@ -1087,7 +1138,8 @@ fn catalog_source(ctx: &Ctx, cat: &CatalogInput, req: &BuildRequest) -> Result<S
     let mag_cols: Vec<&[f64]> = cat.magnitude_columns.iter().map(|(b, c)| t.require(c, &format!("/catalog/magnitude_columns/{b}"))).collect::<Result<_>>()?;
     let label_col = cat.label_column.as_ref().map(|c| t.require(c, "/catalog/label_column")).transpose()?;
     if t.rows() as u64 > ctx.exec.max_stars {
-        return Err(Error::new(ErrorCode::ResourceLimit, "Catalog exceeds execution.max_stars.").with_details(json!({ "rows": t.rows(), "max_stars": ctx.exec.max_stars })));
+        return Err(Error::new(ErrorCode::ResourceLimit, "Catalog exceeds execution.max_stars.")
+            .with_details(json!({ "rows": t.rows(), "max_stars": ctx.exec.max_stars })));
     }
     let coords = req.geometry.coordinates;
     let mut s = SourceData {
@@ -1110,7 +1162,8 @@ fn catalog_source(ctx: &Ctx, cat: &CatalogInput, req: &BuildRequest) -> Result<S
         let (x, y) = (xs[r] + req.offset_pixels[0], ys[r] + req.offset_pixels[1]);
         if !x.is_finite() || !y.is_finite() {
             if req.invalid == InvalidPolicy::Error {
-                return Err(Error::nonfinite("/catalog", format!("Catalog row {} has a non-finite coordinate.", r + 1)).with_details(json!({ "row": r, "alternatives": ["invalid: drop"] })));
+                return Err(Error::nonfinite("/catalog", format!("Catalog row {} has a non-finite coordinate.", r + 1))
+                    .with_details(json!({ "row": r, "alternatives": ["invalid: drop"] })));
             }
             invalid += 1;
             continue;
@@ -1146,7 +1199,11 @@ fn catalog_source(ctx: &Ctx, cat: &CatalogInput, req: &BuildRequest) -> Result<S
     Ok(s)
 }
 
-fn uniform_population(ctx: &Ctx, u: &UniformSurfaceBrightness, g: &Geometry) -> Result<(Population, crate::store::ArtifactRef, Option<crate::store::ArtifactRef>)> {
+fn uniform_population(
+    ctx: &Ctx,
+    u: &UniformSurfaceBrightness,
+    g: &Geometry,
+) -> Result<(Population, crate::store::ArtifactRef, Option<crate::store::ArtifactRef>)> {
     let ps = g.pixel_scale("/geometry")?;
     let (iso, _iso_id, _) = crate::ops::population::resolve_isochrone(ctx, &u.isochrone, "/uniform_surface_brightness/isochrone")?;
     let imf = u.imf.build()?;
@@ -1176,7 +1233,10 @@ fn uniform_population(ctx: &Ctx, u: &UniformSurfaceBrightness, g: &Geometry) -> 
     };
     let (p, iso_id, iso_ref) = build_population(ctx, &preq, "uniform-surface-brightness")?;
     let r = put_population_ref(ctx, &p, vec![iso_id])?;
-    ctx.warn("UNIFORM_SB_COUNT", format!("Uniform surface brightness implies {per_pix:.6} stars/pixel ({n} stars, mean absolute {} = {mean_mag:.4} with the selected IMF).", u.band));
+    ctx.warn(
+        "UNIFORM_SB_COUNT",
+        format!("Uniform surface brightness implies {per_pix:.6} stars/pixel ({n} stars, mean absolute {} = {mean_mag:.4} with the selected IMF).", u.band),
+    );
     Ok((p, r, iso_ref))
 }
 
@@ -1190,9 +1250,7 @@ fn sersic_sampling_side(r_pix: f64, radii: f64, discrete: bool, max_pixels: u64)
     Ok(Some(side))
 }
 
-fn check_model_center(
-    model: &SpatialModelSpec, center: (f64, f64), g: &Geometry, sampled: bool, outside: OutsidePolicy,
-) -> Result<()> {
+fn check_model_center(model: &SpatialModelSpec, center: (f64, f64), g: &Geometry, sampled: bool, outside: OutsidePolicy) -> Result<()> {
     if matches!(model, SpatialModelSpec::Uniform | SpatialModelSpec::Grid { .. } | SpatialModelSpec::Positions { .. })
         || (!sampled && outside != OutsidePolicy::Error)
     {
@@ -1243,26 +1301,49 @@ pub fn sample_spatial(
                 Positions::default()
             };
             let shape = Model::Sersic { x0: shape_center.0, y0: shape_center.1, amplitude: 1.0, r_eff: r_pix, n: *sn, ellip: *ellipticity, theta: theta_rad };
-            (pos, Some(SmoothProfile::Sersic { r_eff_arcsec: r_arcsec, n: *sn, ellip: *ellipticity, theta_rad }), Some(shape), json!({ "kind": "sersic", "r_eff_pc": r_pc, "r_eff_arcsec": r_arcsec, "r_eff_pixels": r_pix, "grid_side": side, "sampler": sampler, "truncation": if side.is_some() { "square grid (ArtPop sersic_xy)" } else { "analytic, clipped to frame" } }))
+            (
+                pos,
+                Some(SmoothProfile::Sersic { r_eff_arcsec: r_arcsec, n: *sn, ellip: *ellipticity, theta_rad }),
+                Some(shape),
+                json!({ "kind": "sersic", "r_eff_pc": r_pc, "r_eff_arcsec": r_arcsec, "r_eff_pixels": r_pix, "grid_side": side, "sampler": sampler, "truncation": if side.is_some() { "square grid (ArtPop sersic_xy)" } else { "analytic, clipped to frame" } }),
+            )
         }
         SpatialModelSpec::Plummer { scale_radius } => {
             let ps = g.pixel_scale("/geometry")?;
             let a_arcsec = radius_arcsec(scale_radius, distance_pc, "/spatial_model/scale_radius")?;
             let a_pc = distance_pc.map(|d| a_arcsec * d / 206_264.806_247_096_36);
             let a_pix = a_arcsec / ps;
-            let pos = if n > 0 { spatial::sample_plummer(n, a_pix, (g.width, g.height), (dx, dy), coords, req_outside, draws.unwrap())? } else { Positions::default() };
+            let pos = if n > 0 {
+                spatial::sample_plummer(n, a_pix, (g.width, g.height), (dx, dy), coords, req_outside, draws.unwrap())?
+            } else {
+                Positions::default()
+            };
             let shape = Model::Plummer { x0: shape_center.0, y0: shape_center.1, amplitude: 1.0, scale_radius: a_pix };
-            (pos, Some(SmoothProfile::Plummer { scale_radius_arcsec: a_arcsec }), Some(shape), json!({ "kind": "plummer", "scale_radius_pc": a_pc, "scale_radius_arcsec": a_arcsec, "scale_radius_pixels": a_pix }))
+            (
+                pos,
+                Some(SmoothProfile::Plummer { scale_radius_arcsec: a_arcsec }),
+                Some(shape),
+                json!({ "kind": "plummer", "scale_radius_pc": a_pc, "scale_radius_arcsec": a_arcsec, "scale_radius_pixels": a_pix }),
+            )
         }
         SpatialModelSpec::King { core_radius, tidal_radius, concentration, ellipticity, theta } => {
             let ps = g.pixel_scale("/geometry")?;
-            let (rc_arcsec, rt_arcsec, rc_pix, rt_pix, theta_rad) = resolve_king_radii(core_radius, tidal_radius, *concentration, *ellipticity, theta, distance_pc, ps)?;
+            let (rc_arcsec, rt_arcsec, rc_pix, rt_pix, theta_rad) =
+                resolve_king_radii(core_radius, tidal_radius, *concentration, *ellipticity, theta, distance_pc, ps)?;
             let pos = if n > 0 {
                 spatial::sample_king(n, rc_pix, rt_pix, *ellipticity, theta_rad, (g.width, g.height), (dx, dy), coords, req_outside, draws.unwrap())?
             } else {
                 Positions::default()
             };
-            let shape = Model::King { x0: shape_center.0, y0: shape_center.1, amplitude: 1.0, core_radius: rc_pix, tidal_radius: rt_pix, ellip: *ellipticity, theta: theta_rad };
+            let shape = Model::King {
+                x0: shape_center.0,
+                y0: shape_center.1,
+                amplitude: 1.0,
+                core_radius: rc_pix,
+                tidal_radius: rt_pix,
+                ellip: *ellipticity,
+                theta: theta_rad,
+            };
             (
                 pos,
                 Some(SmoothProfile::King { core_radius_arcsec: rc_arcsec, tidal_radius_arcsec: rt_arcsec, ellip: *ellipticity, theta_rad }),
@@ -1289,7 +1370,19 @@ pub fn sample_spatial(
                 return Err(Error::invalid("/spatial_model/inclination_deg", "Disk inclination_deg must lie in [0, 90]."));
             }
             let pos = if n > 0 {
-                spatial::sample_disk(n, hr_pix, hz_pix, *inclination_deg, theta_rad, *vertical_profile, (g.width, g.height), (dx, dy), coords, req_outside, draws.unwrap())?
+                spatial::sample_disk(
+                    n,
+                    hr_pix,
+                    hz_pix,
+                    *inclination_deg,
+                    theta_rad,
+                    *vertical_profile,
+                    (g.width, g.height),
+                    (dx, dy),
+                    coords,
+                    req_outside,
+                    draws.unwrap(),
+                )?
             } else {
                 Positions::default()
             };
@@ -1324,7 +1417,20 @@ pub fn sample_spatial(
                 }),
             )
         }
-        SpatialModelSpec::Spiral { scale_radius, arms, pitch_deg, arm_contrast, ellipticity, theta, inner_taper, clumpiness, num_scale_radii, arm_start_radius, flocculence, sampler } => {
+        SpatialModelSpec::Spiral {
+            scale_radius,
+            arms,
+            pitch_deg,
+            arm_contrast,
+            ellipticity,
+            theta,
+            inner_taper,
+            clumpiness,
+            num_scale_radii,
+            arm_start_radius,
+            flocculence,
+            sampler,
+        } => {
             let ps = g.pixel_scale("/geometry")?;
             let r_arcsec = radius_arcsec(scale_radius, distance_pc, "/spatial_model/scale_radius")?;
             let r_pix = r_arcsec / ps;
@@ -1355,7 +1461,11 @@ pub fn sample_spatial(
             grid_model.validate("/spatial_model", 0)?;
             let wg = spatial::WeightGrid::from_model(&grid_model, side, side, ctx.exec.max_grid_pixels)?;
             let total_weight = wg.total;
-            let pos = if n > 0 { spatial::sample_grid(&wg, *sampler, n, (g.width, g.height), (dx, dy), coords, req_outside, draws.unwrap())? } else { Positions::default() };
+            let pos = if n > 0 {
+                spatial::sample_grid(&wg, *sampler, n, (g.width, g.height), (dx, dy), coords, req_outside, draws.unwrap())?
+            } else {
+                Positions::default()
+            };
             let shape = Model::Spiral {
                 x0: shape_center.0,
                 y0: shape_center.1,
@@ -1401,7 +1511,11 @@ pub fn sample_spatial(
         }
         SpatialModelSpec::Grid { grid, sampler } => {
             let (wg, gmeta) = load_grid(ctx, &grid.artifact_id, "/spatial_model/grid/artifact_id")?;
-            let pos = if n > 0 { spatial::sample_grid(&wg, *sampler, n, (g.width, g.height), (dx, dy), coords, req_outside, draws.unwrap())? } else { Positions::default() };
+            let pos = if n > 0 {
+                spatial::sample_grid(&wg, *sampler, n, (g.width, g.height), (dx, dy), coords, req_outside, draws.unwrap())?
+            } else {
+                Positions::default()
+            };
             (
                 pos,
                 Some(SmoothProfile::Grid { grid_artifact_id: grid.artifact_id.clone(), offset_pixels: [dx, dy] }),
@@ -1412,7 +1526,11 @@ pub fn sample_spatial(
         SpatialModelSpec::Positions { positions } => {
             let (pos, pg) = load_positions(ctx, &positions.artifact_id, "/spatial_model/positions/artifact_id")?;
             if pos.generated as usize != n || pos.x.len() != n {
-                return Err(Error::new(ErrorCode::ShapeMismatch, format!("Positions artifact has {} retained of {} generated; the population has {n} stars.", pos.x.len(), pos.generated)).at("/spatial_model/positions"));
+                return Err(Error::new(
+                    ErrorCode::ShapeMismatch,
+                    format!("Positions artifact has {} retained of {} generated; the population has {n} stars.", pos.x.len(), pos.generated),
+                )
+                .at("/spatial_model/positions"));
             }
             if pg.width != g.width || pg.height != g.height || pg.coordinates != g.coordinates {
                 return Err(Error::new(ErrorCode::ShapeMismatch, "Positions were sampled for a different geometry.").at("/spatial_model/positions"));
@@ -1430,7 +1548,8 @@ fn population_source(ctx: &Ctx, p: &Population, pop_id: &str, model: &SpatialMod
     let single = p.components.iter().all(|c| (c.distance_pc - d0).abs() <= 1e-9 * d0);
     let keys = [pop_id];
     let draws = if n > 0 { Some(spatial::Draws { seed: ctx.seed()?, stage: "source.position", keys: &keys }) } else { None };
-    let (positions, profile, shape, model_meta) = sample_spatial(ctx, model, n, g, (req.offset_pixels[0], req.offset_pixels[1]), req.outside, if single { Some(d0) } else { None }, draws)?;
+    let (positions, profile, shape, model_meta) =
+        sample_spatial(ctx, model, n, g, (req.offset_pixels[0], req.offset_pixels[1]), req.outside, if single { Some(d0) } else { None }, draws)?;
     let (generated, outside) = (positions.generated, positions.outside_count());
     if outside > 0 {
         ctx.warn("STARS_OUTSIDE_FRAME", format!("{} of {} stars fall outside the frame (policy {:?}).", outside, generated, req.outside));
@@ -1463,7 +1582,10 @@ fn population_source(ctx: &Ctx, p: &Population, pop_id: &str, model: &SpatialMod
         Some("phases") => {
             let eep = p.catalog.eep.as_ref().ok_or_else(|| Error::new(ErrorCode::DataMissing, "Phase labels need EEP values.").at("/label_type"))?;
             let cats: Vec<String> = pop::PHASE_LABELS.iter().map(|s| s.to_string()).collect();
-            Some((Labels::Categorical { name: "phase".into(), categories: cats.clone() }, idx.iter().map(|i| cats.iter().position(|c| c == pop::phase_label(eep[*i])).map_or(f64::NAN, |k| k as f64)).collect()))
+            Some((
+                Labels::Categorical { name: "phase".into(), categories: cats.clone() },
+                idx.iter().map(|i| cats.iter().position(|c| c == pop::phase_label(eep[*i])).map_or(f64::NAN, |k| k as f64)).collect(),
+            ))
         }
         Some(name) => {
             let col = crate::ops::population::population_numeric(p, name, crate::ops::population::MagFrame::Apparent, "/label_type")?;
@@ -1548,7 +1670,9 @@ pub fn compose(ctx: &Ctx, req: ComposeRequest) -> Result<OpOutput> {
     for (i, m) in metas.iter().enumerate().skip(1) {
         let g = &m.geometry;
         if g.width != g0.width || g.height != g0.height || g.coordinates != g0.coordinates || g.pixel_scale_arcsec != g0.pixel_scale_arcsec {
-            return Err(Error::new(ErrorCode::ShapeMismatch, "Sources must share width, height, pixel scale, and coordinate convention.").at(&format!("/sources/{i}")));
+            return Err(
+                Error::new(ErrorCode::ShapeMismatch, "Sources must share width, height, pixel scale, and coordinate convention.").at(&format!("/sources/{i}"))
+            );
         }
         if m.magnitude_system != metas[0].magnitude_system {
             return Err(Error::new(ErrorCode::ModelAlignment, "Sources must share a magnitude system.").at(&format!("/sources/{i}")));
@@ -1562,7 +1686,8 @@ pub fn compose(ctx: &Ctx, req: ComposeRequest) -> Result<OpOutput> {
         bands.retain(|b| artpop_core::filters::find_band(&m.bands, b).is_some());
         if bands.is_empty() {
             return Err(Error::new(ErrorCode::ModelAlignment, format!("Source {i} has bands {:?}, none shared with {previous:?}.", m.bands))
-                .at(&format!("/sources/{i}")).with_details(json!({"common_before": previous, "source_bands": m.bands})));
+                .at(&format!("/sources/{i}"))
+                .with_details(json!({"common_before": previous, "source_bands": m.bands})));
         }
     }
     if metas.iter().any(|m| m.bands.len() != bands.len()) {
@@ -1575,12 +1700,7 @@ pub fn compose(ctx: &Ctx, req: ComposeRequest) -> Result<OpOutput> {
         .par_iter()
         .enumerate()
         .map(|(i, s)| {
-            let load_spec = SourceLoad {
-                bands: Some(bands.clone()),
-                component: true,
-                star_index: metas[i].has_stored_star_index,
-                labels: false,
-            };
+            let load_spec = SourceLoad { bands: Some(bands.clone()), component: true, star_index: metas[i].has_stored_star_index, labels: false };
             load_source_from_store(store, &s.artifact_id, &format!("/sources/{i}/artifact_id"), &load_spec, max_grid_pixels)
         })
         .collect::<Result<_>>()?;
@@ -1588,10 +1708,7 @@ pub fn compose(ctx: &Ctx, req: ComposeRequest) -> Result<OpOutput> {
     // 3. Validate all column lengths upfront (soundness guard before parallel copy),
     //    pre-compute disjoint star offsets & component bases, pre-allocate exact output buffers
     //    once, and copy star arrays in parallel (preserving per-child `star_index` semantics).
-    let band_indices: Vec<Vec<usize>> = srcs
-        .iter()
-        .map(|s| bands.iter().map(|b| s.band_index(b)).collect::<Result<Vec<_>>>())
-        .collect::<Result<_>>()?;
+    let band_indices: Vec<Vec<usize>> = srcs.iter().map(|s| bands.iter().map(|b| s.band_index(b)).collect::<Result<Vec<_>>>()).collect::<Result<_>>()?;
     let mut star_offsets = Vec::with_capacity(srcs.len());
     let mut comp_bases = Vec::with_capacity(srcs.len());
     let mut total_stars = 0usize;
@@ -1694,9 +1811,8 @@ pub fn compose(ctx: &Ctx, req: ComposeRequest) -> Result<OpOutput> {
             for sc in &s.smooth {
                 let mut sc = sc.clone();
                 sc.component_id += cb;
-                sc.apparent_mag = bands.iter().zip(&band_indices[si]).map(|(name, &idx)| {
-                    (name.clone(), sc.apparent_mag.get(&s.bands[idx]).copied().flatten())
-                }).collect();
+                sc.apparent_mag =
+                    bands.iter().zip(&band_indices[si]).map(|(name, &idx)| (name.clone(), sc.apparent_mag.get(&s.bands[idx]).copied().flatten())).collect();
                 smooth.push(sc);
             }
         } else if !s.smooth.is_empty() {
@@ -1765,7 +1881,10 @@ pub fn source_mask(ctx: &Ctx, s: &SourceData, sel: &Selection, pointer: &str) ->
             Some(v.iter().map(|x| values.contains(&label_json(lab, *x))).collect())
         }
         Selection::Phases { phases } => {
-            let (lab, v) = s.labels.as_ref().ok_or_else(|| Error::new(ErrorCode::DataMissing, "Phase selection needs a source built with label_type = phases.").at(pointer))?;
+            let (lab, v) = s
+                .labels
+                .as_ref()
+                .ok_or_else(|| Error::new(ErrorCode::DataMissing, "Phase selection needs a source built with label_type = phases.").at(pointer))?;
             if !matches!(lab, Labels::Categorical { name, .. } if name == "phase") {
                 return Err(Error::new(ErrorCode::DataMissing, "Phase selection needs a source built with label_type = phases.").at(pointer));
             }
@@ -1831,7 +1950,12 @@ pub fn query(ctx: &Ctx, req: QueryRequest) -> Result<OpOutput> {
     if req.output == QueryOutput::Mask {
         let m = mask.unwrap_or_else(|| vec![true; s.len()]);
         let count = m.iter().filter(|v| **v).count();
-        let r = ctx.put("mask", json!({ "target": req.artifact_id, "target_kind": "source", "selection": req.selection, "selected": count, "length": m.len() }), vec![Member::bools("mask", &m)], vec![req.artifact_id.clone()])?;
+        let r = ctx.put(
+            "mask",
+            json!({ "target": req.artifact_id, "target_kind": "source", "selection": req.selection, "selected": count, "length": m.len() }),
+            vec![Member::bools("mask", &m)],
+            vec![req.artifact_id.clone()],
+        )?;
         return Ok(OpOutput::new(json!({ "mask_artifact_id": r.artifact_id, "selected": count, "total": m.len() })).with(r));
     }
     let mut cols = req.columns.clone();
@@ -1853,7 +1977,8 @@ pub fn query(ctx: &Ctx, req: QueryRequest) -> Result<OpOutput> {
                 "component" => json!(s.component[r]),
                 "star_index" => json!(s.star_index[r]),
                 "label" => {
-                    let (lab, v) = s.labels.as_ref().ok_or_else(|| Error::new(ErrorCode::DataMissing, "This source has no labels.").at(&format!("/columns/{ci}")))?;
+                    let (lab, v) =
+                        s.labels.as_ref().ok_or_else(|| Error::new(ErrorCode::DataMissing, "This source has no labels.").at(&format!("/columns/{ci}")))?;
                     label_json(lab, v[r])
                 }
                 band => artpop_core::error::finite_or_null(s.mags[s.band_index(band).map_err(|e| e.at(&format!("/columns/{ci}")))?][r]),
@@ -1861,7 +1986,9 @@ pub fn query(ctx: &Ctx, req: QueryRequest) -> Result<OpOutput> {
         }
         rows.push(row);
     }
-    Ok(OpOutput::new(json!({ "columns": cols, "rows": rows, "selected": idx.len(), "start": start, "next_cursor": if end < idx.len() { json!(format!("row:{end}")) } else { Value::Null } })))
+    Ok(OpOutput::new(
+        json!({ "columns": cols, "rows": rows, "selected": idx.len(), "start": start, "next_cursor": if end < idx.len() { json!(format!("row:{end}")) } else { Value::Null } }),
+    ))
 }
 
 /// Surface brightness (mag/arcsec^2) and per-pixel flux amplitude at `zpt`
@@ -1935,12 +2062,20 @@ pub fn amplitude(ctx: &Ctx, req: AmplitudeRequest) -> Result<OpOutput> {
         (Some(src), None) => {
             let s = load_source(ctx, &src.artifact_id, "/source/artifact_id")?;
             let cid = req.component_id.unwrap_or(0);
-            let c = s.smooth.iter().find(|c| c.component_id == cid).ok_or_else(|| Error::invalid("/component_id", format!("Source has no smooth component {cid}.")))?;
+            let c = s
+                .smooth
+                .iter()
+                .find(|c| c.component_id == cid)
+                .ok_or_else(|| Error::invalid("/component_id", format!("Source has no smooth component {cid}.")))?;
             let m = match req.total_mag {
                 Some(m) => m,
                 None => {
                     let band = req.band.as_ref().ok_or_else(|| Error::invalid("/band", "Give band or total_mag."))?;
-                    c.apparent_mag.get(band).copied().flatten().ok_or_else(|| Error::unknown_filter("/band", band, &c.apparent_mag.keys().cloned().collect::<Vec<_>>()))?
+                    c.apparent_mag
+                        .get(band)
+                        .copied()
+                        .flatten()
+                        .ok_or_else(|| Error::unknown_filter("/band", band, &c.apparent_mag.keys().cloned().collect::<Vec<_>>()))?
                 }
             };
             (c.profile.clone(), m, s.geometry.pixel_scale("/source")?, (s.geometry.width * s.geometry.height) as f64)
@@ -1962,5 +2097,7 @@ pub fn amplitude(ctx: &Ctx, req: AmplitudeRequest) -> Result<OpOutput> {
         SmoothProfile::Spiral { .. } => ("mu_0", "unit-normalized spiral disk amplitude"),
         SmoothProfile::Grid { .. } => ("mu_mean", "mean amplitude across grid"),
     };
-    Ok(OpOutput::new(json!({ "profile": profile, "total_mag": m_tot, "zpt": req.zpt, "surface_brightness_name": sb_name, "surface_brightness_mag_arcsec2": sb, "amplitude_flux_per_pixel": amp, "amplitude_parameter": param })))
+    Ok(OpOutput::new(
+        json!({ "profile": profile, "total_mag": m_tot, "zpt": req.zpt, "surface_brightness_name": sb_name, "surface_brightness_mag_arcsec2": sb, "amplitude_flux_per_pixel": amp, "amplitude_parameter": param }),
+    ))
 }

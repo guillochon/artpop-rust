@@ -453,23 +453,14 @@ fn default_home_dir() -> Option<PathBuf> {
     if let Some(h) = std::env::var_os("ARTPOP_HOME").filter(|s| !s.is_empty()) {
         return Some(PathBuf::from(h));
     }
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .filter(|s| !s.is_empty())
-        .map(|h| PathBuf::from(h).join(".artpop-rust"))
+    std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).filter(|s| !s.is_empty()).map(|h| PathBuf::from(h).join(".artpop-rust"))
 }
 
 /// Safe cwd helper: returns cwd when it is neither `/` nor `$HOME`.
 fn safe_default_cwd() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|h| artpop_service::config::normalize(&PathBuf::from(h)));
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(|h| artpop_service::config::normalize(&PathBuf::from(h)));
     let cwd = std::env::current_dir().ok().map(|p| artpop_service::config::normalize(&p))?;
-    if cwd == std::path::Path::new("/") || home.as_ref().is_some_and(|h| *h == cwd) {
-        None
-    } else {
-        Some(cwd)
-    }
+    if cwd == std::path::Path::new("/") || home.as_ref().is_some_and(|h| *h == cwd) { None } else { Some(cwd) }
 }
 
 fn config(g: &Global) -> ServiceConfig {
@@ -483,11 +474,7 @@ fn config(g: &Global) -> ServiceConfig {
     let root = if root.is_absolute() { root } else { std::env::current_dir().map(|c| c.join(&root)).unwrap_or(root) };
     let root = artpop_service::config::normalize(&root);
     let mut c = ServiceConfig::new(root);
-    let data = g
-        .data_dir
-        .clone()
-        .or_else(|| std::env::var_os("ARTPOP_DATA_DIR").map(PathBuf::from))
-        .or_else(|| default_home.as_ref().map(|h| h.join("data")));
+    let data = g.data_dir.clone().or_else(|| std::env::var_os("ARTPOP_DATA_DIR").map(PathBuf::from)).or_else(|| default_home.as_ref().map(|h| h.join("data")));
     if let Some(d) = data {
         let abs = if d.is_absolute() { d } else { std::env::current_dir().map(|c| c.join(&d)).unwrap_or(d) };
         c.data_dir = Some(artpop_service::config::normalize(&abs));
@@ -543,7 +530,10 @@ fn set_path(v: &mut Value, parts: &[&str], value: Value, key: &str, allow_overri
     let obj = v.as_object_mut().ok_or_else(|| (format!("--set {key}: '{}' is not inside an object.", parts[0]), String::new()))?;
     if parts.len() == 1 {
         if !allow_override && obj.contains_key(parts[0]) {
-            return Err((format!("--set {key} would override a value from --input; use --override {key}=... or edit the input file."), format!("/{}", key.replace('.', "/"))));
+            return Err((
+                format!("--set {key} would override a value from --input; use --override {key}=... or edit the input file."),
+                format!("/{}", key.replace('.', "/")),
+            ));
         }
         obj.insert(parts[0].to_string(), value);
         return Ok(());
@@ -697,20 +687,34 @@ fn text_summary(v: &Value) -> String {
         }
     }
     if let Some(r) = v.get("result").and_then(Value::as_object) {
-        if op == "telescope.list" && let Some(bands) = r.get("bands").and_then(Value::as_array) {
-            s.push_str(&format!("\n  {:<15} {:<8} {:<8} {:<12} {:>9} {:>8} {:>7} {:>7}",
-                "Instrument", "Detector", "Filter", "PSF", "arcsec/px", "AB ZP", "Sky AB", "Seeing"));
+        if op == "telescope.list"
+            && let Some(bands) = r.get("bands").and_then(Value::as_array)
+        {
+            s.push_str(&format!(
+                "\n  {:<15} {:<8} {:<8} {:<12} {:>9} {:>8} {:>7} {:>7}",
+                "Instrument", "Detector", "Filter", "PSF", "arcsec/px", "AB ZP", "Sky AB", "Seeing"
+            ));
             let mut sorted: Vec<_> = bands.iter().collect();
-            sorted.sort_by(|a, b| a["instrument"].as_str().cmp(&b["instrument"].as_str())
-                .then_with(|| a["detector"].as_str().cmp(&b["detector"].as_str()))
-                .then_with(|| a["pivot_nm"].as_f64().partial_cmp(&b["pivot_nm"].as_f64()).unwrap_or(std::cmp::Ordering::Equal)));
+            sorted.sort_by(|a, b| {
+                a["instrument"]
+                    .as_str()
+                    .cmp(&b["instrument"].as_str())
+                    .then_with(|| a["detector"].as_str().cmp(&b["detector"].as_str()))
+                    .then_with(|| a["pivot_nm"].as_f64().partial_cmp(&b["pivot_nm"].as_f64()).unwrap_or(std::cmp::Ordering::Equal))
+            });
             for b in sorted {
                 let number = |key: &str, places: usize| b[key].as_f64().map_or_else(|| "-".into(), |x| format!("{x:.places$}"));
-                s.push_str(&format!("\n  {:<15} {:<8} {:<8} {:<12} {:>9} {:>8} {:>7} {:>7}",
-                    b["instrument"].as_str().unwrap_or("-"), b["detector"].as_str().unwrap_or("-"),
-                    b["filter"].as_str().unwrap_or("-"), b["psf_kind"].as_str().unwrap_or("supply PSF"),
-                    number("pixel_scale_arcsec", 4), number("zero_point_ab", 3),
-                    number("sky_sb_mag_arcsec2", 2), number("seeing_fwhm_arcsec", 2)));
+                s.push_str(&format!(
+                    "\n  {:<15} {:<8} {:<8} {:<12} {:>9} {:>8} {:>7} {:>7}",
+                    b["instrument"].as_str().unwrap_or("-"),
+                    b["detector"].as_str().unwrap_or("-"),
+                    b["filter"].as_str().unwrap_or("-"),
+                    b["psf_kind"].as_str().unwrap_or("supply PSF"),
+                    number("pixel_scale_arcsec", 4),
+                    number("zero_point_ab", 3),
+                    number("sky_sb_mag_arcsec2", 2),
+                    number("seeing_fwhm_arcsec", 2)
+                ));
             }
             s.push_str("\n  AB ZP gives 1 electron/s. Sky is in mag/arcsec² and seeing is FWHM in arcsec.");
             return s;
@@ -834,38 +838,47 @@ fn print_wrapped_fields(items: &[String], indent: &str, max_width: usize) {
 /// without baking generated definition names into the CLI or the skills.
 fn print_field_help(d: &registry::OperationDef, path: &str) -> i32 {
     fn visit<'a>(root: &'a Value, node: &'a Value, parts: &[&str], hits: &mut Vec<&'a Value>, depth: usize) {
-        if depth > 64 { return; }
-        if let Some(target) = node.get("$ref").and_then(Value::as_str).and_then(|r| r.strip_prefix('#')).and_then(|r|root.pointer(r)) {
-            visit(root,target,parts,hits,depth+1);
+        if depth > 64 {
+            return;
+        }
+        if let Some(target) = node.get("$ref").and_then(Value::as_str).and_then(|r| r.strip_prefix('#')).and_then(|r| root.pointer(r)) {
+            visit(root, target, parts, hits, depth + 1);
         } else if parts.is_empty() {
-            if !hits.contains(&node) { hits.push(node); }
-        } else if let Some(child) = node.get("properties").and_then(|p|p.get(parts[0])) {
-            visit(root,child,&parts[1..],hits,depth+1);
+            if !hits.contains(&node) {
+                hits.push(node);
+            }
+        } else if let Some(child) = node.get("properties").and_then(|p| p.get(parts[0])) {
+            visit(root, child, &parts[1..], hits, depth + 1);
         } else if let Some(item) = node.get("items") {
-            visit(root,item,parts,hits,depth+1);
+            visit(root, item, parts, hits, depth + 1);
         } else {
-            for key in ["anyOf","oneOf","allOf"] {
+            for key in ["anyOf", "oneOf", "allOf"] {
                 for child in node.get(key).and_then(Value::as_array).into_iter().flatten() {
-                    visit(root,child,parts,hits,depth+1);
+                    visit(root, child, parts, hits, depth + 1);
                 }
             }
         }
     }
     let root = d.input_schema();
     let mut hits = vec![];
-    visit(&root, &root, &path.split('.').collect::<Vec<_>>(),&mut hits,0);
-    if hits.is_empty() { eprintln!("Unknown field '{path}' in {}.",d.id); return 2; }
+    visit(&root, &root, &path.split('.').collect::<Vec<_>>(), &mut hits, 0);
+    if hits.is_empty() {
+        eprintln!("Unknown field '{path}' in {}.", d.id);
+        return 2;
+    }
     let mut answer = Vec::new();
     for item in hits {
-        let mut field = resolve_schema_ref(&root,item).unwrap_or(item).clone();
-        if let Some(obj)=field.as_object_mut() {
-            for key in ["default","description"] {
-                if let Some(v)=item.get(key) { obj.insert(key.into(), v.clone()); }
+        let mut field = resolve_schema_ref(&root, item).unwrap_or(item).clone();
+        if let Some(obj) = field.as_object_mut() {
+            for key in ["default", "description"] {
+                if let Some(v) = item.get(key) {
+                    obj.insert(key.into(), v.clone());
+                }
             }
         }
         answer.push(field);
     }
-    println!("{}",serde_json::to_string_pretty(&answer).unwrap());
+    println!("{}", serde_json::to_string_pretty(&answer).unwrap());
     0
 }
 
@@ -1006,7 +1019,7 @@ fn parse_domain(args: &[String], g: &mut Global) -> Result<DomainParsed, String>
     let (action, flags) = rest.split_first().unwrap();
     let op = format!("{domain}.{action}");
     if let Some(i) = flags.iter().position(|f| f == "--help" || f == "-h") {
-        return Ok(DomainParsed::OpHelp(op, flags.get(i+1).filter(|s| !s.starts_with('-')).cloned()));
+        return Ok(DomainParsed::OpHelp(op, flags.get(i + 1).filter(|s| !s.starts_with('-')).cloned()));
     }
     let mut ra = RequestArgs::default();
     let mut it = flags.iter().peekable();
@@ -1017,11 +1030,7 @@ fn parse_domain(args: &[String], g: &mut Global) -> Result<DomainParsed, String>
             _ => (f.as_str(), None),
         };
         let mut take = |name: &str| -> Result<String, String> {
-            if let Some(v) = inline_val.clone() {
-                Ok(v)
-            } else {
-                it.next().cloned().ok_or_else(|| format!("{name} needs a value"))
-            }
+            if let Some(v) = inline_val.clone() { Ok(v) } else { it.next().cloned().ok_or_else(|| format!("{name} needs a value")) }
         };
         match flag {
             "--input" => ra.input = Some(take("--input")?),
@@ -1144,16 +1153,14 @@ fn run_batch_parallel<R: BufRead + Send + 'static>(g: &Global, svc: &Service, re
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, mpsc};
 
-    let workers = if jobs == 0 {
-        std::thread::available_parallelism().map_or(1, usize::from)
-    } else {
-        jobs
-    };
+    let workers = if jobs == 0 { std::thread::available_parallelism().map_or(1, usize::from) } else { jobs };
     if workers <= 1 {
         return run_batch_lines(g, svc, reader, options);
     }
     if g.ephemeral {
-        eprintln!("warning: --ephemeral with `batch --jobs {workers}` keeps artifacts in memory only and discards them when `batch` exits; drop `--ephemeral` if later commands (e.g. `source.compose`) will consume the returned artifact IDs.");
+        eprintln!(
+            "warning: --ephemeral with `batch --jobs {workers}` keeps artifacts in memory only and discards them when `batch` exits; drop `--ephemeral` if later commands (e.g. `source.compose`) will consume the returned artifact IDs."
+        );
     }
 
     // Only workers own the receiver. When the last one exits, a producer
@@ -1185,34 +1192,36 @@ fn run_batch_parallel<R: BufRead + Send + 'static>(g: &Global, svc: &Service, re
             let tx = res_tx.clone();
             let rx = work_rx.clone();
             let ab = &abort;
-            scope.spawn(move || loop {
-                let next = {
-                    let guard = rx.lock().unwrap();
-                    if ab.load(Ordering::Relaxed) {
+            scope.spawn(move || {
+                loop {
+                    let next = {
+                        let guard = rx.lock().unwrap();
+                        if ab.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        // A peer can fail while this worker waits for more stdin.
+                        guard.recv_timeout(std::time::Duration::from_millis(50))
+                    };
+                    let (seq, line_no, line) = match next {
+                        Ok(job) => job,
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    };
+                    // Always finish a dequeued job. It may precede the failure.
+                    let (env, code) = match line {
+                        Ok(line) => {
+                            let env = execute_batch_line(svc, line_no, &line, options);
+                            let code = if env["status"] == "error" { 2 } else { 0 };
+                            (env, code)
+                        }
+                        Err(e) => (error_envelope("batch", "IO_ERROR", &format!("Cannot read batch input: {e}"), ""), 5),
+                    };
+                    if code == 5 || (code == 2 && !options.continue_on_error) {
+                        ab.store(true, Ordering::Relaxed);
+                    }
+                    if tx.send((seq, env, code)).is_err() {
                         break;
                     }
-                    // A peer can fail while this worker waits for more stdin.
-                    guard.recv_timeout(std::time::Duration::from_millis(50))
-                };
-                let (seq, line_no, line) = match next {
-                    Ok(job) => job,
-                    Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                };
-                // Always finish a dequeued job. It may precede the failure.
-                let (env, code) = match line {
-                    Ok(line) => {
-                        let env = execute_batch_line(svc, line_no, &line, options);
-                        let code = if env["status"] == "error" { 2 } else { 0 };
-                        (env, code)
-                    }
-                    Err(e) => (error_envelope("batch", "IO_ERROR", &format!("Cannot read batch input: {e}"), ""), 5),
-                };
-                if code == 5 || (code == 2 && !options.continue_on_error) {
-                    ab.store(true, Ordering::Relaxed);
-                }
-                if tx.send((seq, env, code)).is_err() {
-                    break;
                 }
             });
         }
@@ -1447,8 +1456,7 @@ fn main() {
             }
         },
         Command::Worker { action: WorkerAction::RunJob { job_dir } } => {
-            let Some(policy) = std::env::var("ARTPOP_WORKER_CONFIG").ok()
-                .and_then(|s| serde_json::from_str::<ServiceConfig>(&s).ok()) else {
+            let Some(policy) = std::env::var("ARTPOP_WORKER_CONFIG").ok().and_then(|s| serde_json::from_str::<ServiceConfig>(&s).ok()) else {
                 eprintln!("Missing or invalid parent worker configuration.");
                 std::process::exit(3);
             };
@@ -1572,7 +1580,9 @@ fn resolve_target_dir(raw: Option<PathBuf>) -> PathBuf {
 fn run_generate_cli(g: &Global, a: GenerateArgs) -> i32 {
     let prompt = a.prompt.join(" ").trim().to_string();
     if prompt.is_empty() {
-        eprintln!("error: description must not be empty (example: uvx artpop-rust generate 'an ancient globular cluster observed with the Roman Space Telescope').");
+        eprintln!(
+            "error: description must not be empty (example: uvx artpop-rust generate 'an ancient globular cluster observed with the Roman Space Telescope')."
+        );
         return 2;
     }
     if let Some(ref out_p) = a.output
@@ -1604,9 +1614,7 @@ fn run_generate_cli(g: &Global, a: GenerateArgs) -> i32 {
         })
         .unwrap_or_default();
 
-    let cwd = std::env::current_dir()
-        .map(|p| artpop_service::config::normalize(&p))
-        .unwrap_or_else(|_| PathBuf::from("."));
+    let cwd = std::env::current_dir().map(|p| artpop_service::config::normalize(&p)).unwrap_or_else(|_| PathBuf::from("."));
     let exe = std::env::current_exe().ok();
     let (cli_cmd, is_uvx) = setup::resolve_cli_command(exe.as_deref());
 
@@ -1663,14 +1671,16 @@ fn run_init_cli(g: &Global, a: InitArgs) -> i32 {
     };
     let target = resolve_target_dir(a.dir);
     let scope = if a.global { setup::Scope::Global } else { setup::Scope::Project };
-    if scope == setup::Scope::Project && !a.dry_run
+    if scope == setup::Scope::Project
+        && !a.dry_run
         && let Err(e) = std::fs::create_dir_all(&target)
     {
         eprintln!("init failed: create {}: {e}", target.display());
         return 5;
     }
     let out_dir = target.join("output");
-    if scope == setup::Scope::Project && !a.dry_run
+    if scope == setup::Scope::Project
+        && !a.dry_run
         && let Err(e) = std::fs::create_dir_all(&out_dir)
     {
         eprintln!("init failed: create {}: {e}", out_dir.display());
@@ -1820,7 +1830,8 @@ fn run_skills_cli(g: &Global, action: SkillsAction) -> i32 {
                 setup::Scope::Project
             };
             let target = resolve_target_dir(path);
-            if resolved_scope == setup::Scope::Project && !dry_run
+            if resolved_scope == setup::Scope::Project
+                && !dry_run
                 && let Err(e) = std::fs::create_dir_all(&target)
             {
                 eprintln!("skills install failed: create {}: {e}", target.display());
@@ -1897,9 +1908,7 @@ fn parse_duration_arg(raw: &str) -> Result<std::time::Duration, String> {
 
 fn entry_mtime(path: &std::path::Path) -> std::time::SystemTime {
     let manifest_mt = path.join("manifest.json").metadata().and_then(|m| m.modified()).ok();
-    manifest_mt
-        .or_else(|| path.metadata().and_then(|m| m.modified()).ok())
-        .unwrap_or(std::time::UNIX_EPOCH)
+    manifest_mt.or_else(|| path.metadata().and_then(|m| m.modified()).ok()).unwrap_or(std::time::UNIX_EPOCH)
 }
 
 fn is_artifact_id_str(s: &str) -> bool {
@@ -1968,21 +1977,11 @@ fn run_clean_cli(g: &Global, dry_run: bool, older_than: Option<&str>, keep_last:
                 let (artifact_id, kind, refs) = if is_staging {
                     (None, "staging".to_string(), Vec::new())
                 } else {
-                    let fallback_id = p
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .map(|n| format!("sha256:{n}"));
-                    let manifest_val = std::fs::read(p.join("manifest.json"))
-                        .ok()
-                        .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-                    let id = manifest_val
-                        .as_ref()
-                        .and_then(|v| v.get("artifact_id").and_then(Value::as_str).map(String::from))
-                        .or(fallback_id);
-                    let kind = manifest_val
-                        .as_ref()
-                        .and_then(|v| v.get("kind").and_then(Value::as_str).map(String::from))
-                        .unwrap_or_else(|| "unknown".to_string());
+                    let fallback_id = p.file_name().and_then(|n| n.to_str()).map(|n| format!("sha256:{n}"));
+                    let manifest_val = std::fs::read(p.join("manifest.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+                    let id = manifest_val.as_ref().and_then(|v| v.get("artifact_id").and_then(Value::as_str).map(String::from)).or(fallback_id);
+                    let kind =
+                        manifest_val.as_ref().and_then(|v| v.get("kind").and_then(Value::as_str).map(String::from)).unwrap_or_else(|| "unknown".to_string());
                     let mut refs = Vec::new();
                     if let Some(ref mv) = manifest_val {
                         let self_id = id.as_deref().unwrap_or("");
@@ -2080,10 +2079,8 @@ fn run_clean_cli(g: &Global, dry_run: bool, older_than: Option<&str>, keep_last:
             kept_bytes = kept_bytes.saturating_add(e.bytes);
         }
     }
-    let by_kind_json: serde_json::Map<String, Value> = by_kind
-        .iter()
-        .map(|(k, (count, bytes))| (k.clone(), json!({ "count": count, "bytes": bytes })))
-        .collect();
+    let by_kind_json: serde_json::Map<String, Value> =
+        by_kind.iter().map(|(k, (count, bytes))| (k.clone(), json!({ "count": count, "bytes": bytes }))).collect();
     let summary = json!({
         "dry_run": dry_run,
         "artifact_root": cfg.artifact_root,
@@ -2318,7 +2315,14 @@ fn run_rgb_cli(g: &Global, a: RgbCliArgs) -> i32 {
     let band_inputs: Vec<BandInput<'_>> = loaded
         .iter()
         .enumerate()
-        .map(|(i, img)| BandInput { image: img, scale: scales[i], wavelength_um: wavelengths[i], hue_deg: None, known_sky_sigma: known_sigs[i], label: Some(labels[i].as_str()) })
+        .map(|(i, img)| BandInput {
+            image: img,
+            scale: scales[i],
+            wavelength_um: wavelengths[i],
+            hue_deg: None,
+            known_sky_sigma: known_sigs[i],
+            label: Some(labels[i].as_str()),
+        })
         .collect();
     let identity_3band = matches!(preset, RgbPreset::Lupton) && band_inputs.len() == 3 && adv.hue_range.is_none();
     let (png, diag) = match render_multiband_rgb(&band_inputs, identity_3band, q, stretch, 0.0, Origin::Lower, a.max_size.clamp(16, 8192), &adv) {

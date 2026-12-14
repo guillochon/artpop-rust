@@ -131,9 +131,8 @@ fn render(
     let mut stats = serde_json::to_value(&st).unwrap();
     stats["marked_outside_excluded"] = json!(marked_outside);
     timings.lap("deposit");
-    let edge = if st.deposited > 0 && ctx.operation == "observe.artificial" {
-        psf.map_or(0.0, |(_, k, meta)| point_edge_signal(&img, k, meta, None))
-    } else { 0.0 };
+    let edge =
+        if st.deposited > 0 && ctx.operation == "observe.artificial" { psf.map_or(0.0, |(_, k, meta)| point_edge_signal(&img, k, meta, None)) } else { 0.0 };
     let mut smooth = Vec::new();
     if let Some(units) = smooth_units {
         if selection.is_all() {
@@ -175,13 +174,22 @@ fn render_recipe(
     let mut timings = Timings::start();
     let bi = rs.band_index(band, "/bandpass")?;
     let conv = convention.unwrap_or(rs.geometry.coordinates);
-    let (mut img, st, marked_outside) = rs.deposit_streaming(Some(bi), Some(weight_scale), conv, rs.geometry.width, rs.geometry.height, prebuilt_spatial, ctx.exec.max_grid_pixels, InvalidPolicy::Error, Default::default())?;
+    let (mut img, st, marked_outside) = rs.deposit_streaming(
+        Some(bi),
+        Some(weight_scale),
+        conv,
+        rs.geometry.width,
+        rs.geometry.height,
+        prebuilt_spatial,
+        ctx.exec.max_grid_pixels,
+        InvalidPolicy::Error,
+        Default::default(),
+    )?;
     let mut stats = serde_json::to_value(&st).unwrap();
     stats["marked_outside_excluded"] = json!(marked_outside);
     timings.lap("deposit");
-    let edge = if st.deposited > 0 && ctx.operation == "observe.artificial" {
-        psf.map_or(0.0, |(_, k, meta)| point_edge_signal(&img, k, meta, None))
-    } else { 0.0 };
+    let edge =
+        if st.deposited > 0 && ctx.operation == "observe.artificial" { psf.map_or(0.0, |(_, k, meta)| point_edge_signal(&img, k, meta, None)) } else { 0.0 };
     let mut smooth = Vec::new();
     if let Some(units) = smooth_units {
         smooth = render_smooth_components(ctx.store(), &rs.smooth, &rs.geometry, band, None, units, &mut img)?;
@@ -252,7 +260,20 @@ pub fn ideal_from_recipe(
 ) -> Result<InMemoryObservation> {
     let scale = 10f64.powf(0.4 * output_zpt);
     let units = SmoothUnits::Flux { zpt: output_zpt };
-    let r = render_recipe(ctx, rs, source_id, bandpass, scale, histogram_convention, include_smooth.then_some(&units), psf, psf_ref, prebuilt_spatial, boundary, method)?;
+    let r = render_recipe(
+        ctx,
+        rs,
+        source_id,
+        bandpass,
+        scale,
+        histogram_convention,
+        include_smooth.then_some(&units),
+        psf,
+        psf_ref,
+        prebuilt_spatial,
+        boundary,
+        method,
+    )?;
     let unit = format!("flux (zpt={output_zpt})");
     let meta = json!({
         "kind": "ideal",
@@ -344,7 +365,19 @@ pub fn ideal(ctx: &Ctx, mut req: IdealRequest) -> Result<OpOutput> {
         });
     }
     let units = SmoothUnits::Flux { zpt: req.output_zpt };
-    let r = render(ctx, &s, &req.source.artifact_id, &flux, &req.selection, req.histogram_convention, req.include_smooth.then_some(&units), &req.bandpass, psf_tuple, req.boundary, req.convolution_method)?;
+    let r = render(
+        ctx,
+        &s,
+        &req.source.artifact_id,
+        &flux,
+        &req.selection,
+        req.histogram_convention,
+        req.include_smooth.then_some(&units),
+        &req.bandpass,
+        psf_tuple,
+        req.boundary,
+        req.convolution_method,
+    )?;
     let unit = format!("flux (zpt={})", req.output_zpt);
     let meta = json!({
         "kind": "ideal",
@@ -430,12 +463,29 @@ pub fn artificial_from_recipe(
     rs.band_index(bandpass, "/bandpass")?;
     let inst = instrument.build(ctx, "/instrument")?;
     if !inst.magnitude_system.eq_ignore_ascii_case(&rs.magnitude_system) && rs.magnitude_system != "unspecified" {
-        return Err(Error::new(artpop_core::ErrorCode::UnitMismatch, format!("Source magnitudes are {} but the instrument expects {}.", rs.magnitude_system, inst.magnitude_system)).at("/instrument/magnitude_system"));
+        return Err(Error::new(
+            artpop_core::ErrorCode::UnitMismatch,
+            format!("Source magnitudes are {} but the instrument expects {}.", rs.magnitude_system, inst.magnitude_system),
+        )
+        .at("/instrument/magnitude_system"));
     }
     let scale = inst.mag_count_scale(bandpass, exposure_s)?;
     let seed = ctx.seed()?;
     let units = SmoothUnits::Counts { instrument: &inst, exposure_s, zpt: output_zpt };
-    let r = render_recipe(ctx, rs, source_id, bandpass, scale, histogram_convention, include_smooth.then_some(&units), psf, psf_ref, prebuilt_spatial, boundary, method)?;
+    let r = render_recipe(
+        ctx,
+        rs,
+        source_id,
+        bandpass,
+        scale,
+        histogram_convention,
+        include_smooth.then_some(&units),
+        psf,
+        psf_ref,
+        prebuilt_spatial,
+        boundary,
+        method,
+    )?;
     finish_artificial(
         ctx,
         r,
@@ -502,7 +552,13 @@ fn finish_artificial(
     });
     let mut extra = Vec::new();
     if include_observed_variance {
-        extra.push(Member::derived_f64("observed_variance_estimator", "raw_counts", shape.clone(), Some("counts^2"), AffineTransform { add1: rn2, add2: 0.0, mul: 1.0 }));
+        extra.push(Member::derived_f64(
+            "observed_variance_estimator",
+            "raw_counts",
+            shape.clone(),
+            Some("counts^2"),
+            AffineTransform { add1: rn2, add2: 0.0, mul: 1.0 },
+        ));
         planes["observed_variance_estimator"] = json!("counts^2 (ArtPop var_image; not guaranteed positive)");
     }
     if let Some(counts) = star_counts_for_errors {
@@ -543,8 +599,20 @@ fn finish_artificial(
             Member::derived_f64("image", "raw_counts", shape.clone(), Some(&unit), AffineTransform { add1: -sky, add2: 0.0, mul: cal }),
             image_member_owned("source_counts", expected, "counts"),
             image_member_owned("raw_counts", raw, "counts"),
-            Member::derived_f64("expected_variance_counts", "source_counts", shape.clone(), Some("counts^2"), AffineTransform { add1: sky, add2: rn2, mul: 1.0 }),
-            Member::derived_f64("expected_variance_calibrated", "source_counts", shape, Some(&format!("({unit})^2")), AffineTransform { add1: sky, add2: rn2, mul: cal * cal }),
+            Member::derived_f64(
+                "expected_variance_counts",
+                "source_counts",
+                shape.clone(),
+                Some("counts^2"),
+                AffineTransform { add1: sky, add2: rn2, mul: 1.0 },
+            ),
+            Member::derived_f64(
+                "expected_variance_calibrated",
+                "source_counts",
+                shape,
+                Some(&format!("({unit})^2")),
+                AffineTransform { add1: sky, add2: rn2, mul: cal * cal },
+            ),
         ];
         members.extend(extra);
         let a = ctx.put("observation", meta.clone(), members, r.inputs)?;
@@ -630,13 +698,29 @@ pub fn artificial(ctx: &Ctx, mut req: ArtificialRequest) -> Result<OpOutput> {
     let band_mags = s.band_column(&req.bandpass, "/bandpass")?;
     let inst = req.instrument.build(ctx, "/instrument")?;
     if !inst.magnitude_system.eq_ignore_ascii_case(&s.magnitude_system) && s.magnitude_system != "unspecified" {
-        return Err(Error::new(artpop_core::ErrorCode::UnitMismatch, format!("Source magnitudes are {} but the instrument expects {}.", s.magnitude_system, inst.magnitude_system)).at("/instrument/magnitude_system"));
+        return Err(Error::new(
+            artpop_core::ErrorCode::UnitMismatch,
+            format!("Source magnitudes are {} but the instrument expects {}.", s.magnitude_system, inst.magnitude_system),
+        )
+        .at("/instrument/magnitude_system"));
     }
     artpop_core::error::require_positive(req.exposure_s, "/exposure_s", "Exposure time")?;
     let seed = ctx.seed()?;
     let counts = inst.mag_to_counts(band_mags, &req.bandpass, req.exposure_s)?;
     let units = SmoothUnits::Counts { instrument: &inst, exposure_s: req.exposure_s, zpt: req.output_zpt };
-    let r = render(ctx, &s, &req.source.artifact_id, &counts, &req.selection, req.histogram_convention, req.include_smooth.then_some(&units), &req.bandpass, psf_tuple, req.boundary, req.convolution_method)?;
+    let r = render(
+        ctx,
+        &s,
+        &req.source.artifact_id,
+        &counts,
+        &req.selection,
+        req.histogram_convention,
+        req.include_smooth.then_some(&units),
+        &req.bandpass,
+        psf_tuple,
+        req.boundary,
+        req.convolution_method,
+    )?;
     let mut out = finish_artificial(
         ctx,
         r,

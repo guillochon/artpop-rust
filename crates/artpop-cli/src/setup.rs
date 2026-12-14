@@ -23,40 +23,30 @@ pub struct EmbeddedSkill {
 
 impl EmbeddedSkill {
     pub fn description(&self) -> &'static str {
-        self.files.iter().find(|f| f.rel_path == "SKILL.md")
+        self.files
+            .iter()
+            .find(|f| f.rel_path == "SKILL.md")
             .and_then(|f| f.contents.lines().find_map(|l| l.strip_prefix("description: ")))
             .expect("bundled skill needs a one-line description")
     }
 }
 
-const UVX_PACKAGE: &str = concat!("artpop-rust@",env!("CARGO_PKG_VERSION"));
+const UVX_PACKAGE: &str = concat!("artpop-rust@", env!("CARGO_PKG_VERSION"));
 pub const ENTRY_SKILL_NAME: &str = "simulate-astro-object";
 
 pub const BUNDLED_SKILLS: &[EmbeddedSkill] = &[
     EmbeddedSkill {
         name: "simulate-astro-object",
-        files: &[EmbeddedFile {
-            rel_path: "SKILL.md",
-            contents: include_str!("../../../skills/simulate-astro-object/SKILL.md"),
-            executable: false,
-        }],
+        files: &[EmbeddedFile { rel_path: "SKILL.md", contents: include_str!("../../../skills/simulate-astro-object/SKILL.md"), executable: false }],
     },
     EmbeddedSkill {
         name: "artpop-operator",
-        files: &[EmbeddedFile {
-            rel_path: "SKILL.md",
-            contents: include_str!("../../../skills/artpop-operator/SKILL.md"),
-            executable: false,
-        }],
+        files: &[EmbeddedFile { rel_path: "SKILL.md", contents: include_str!("../../../skills/artpop-operator/SKILL.md"), executable: false }],
     },
     EmbeddedSkill {
         name: "observatory-roman-wfi",
         files: &[
-            EmbeddedFile {
-                rel_path: "SKILL.md",
-                contents: include_str!("../../../skills/observatory-roman-wfi/SKILL.md"),
-                executable: false,
-            },
+            EmbeddedFile { rel_path: "SKILL.md", contents: include_str!("../../../skills/observatory-roman-wfi/SKILL.md"), executable: false },
             EmbeddedFile {
                 rel_path: "reference/roman_wfi_parameters.json",
                 contents: include_str!("../../../skills/observatory-roman-wfi/reference/roman_wfi_parameters.json"),
@@ -72,11 +62,7 @@ pub const BUNDLED_SKILLS: &[EmbeddedSkill] = &[
     EmbeddedSkill {
         name: "astro-scene-modeling",
         files: &[
-            EmbeddedFile {
-                rel_path: "SKILL.md",
-                contents: include_str!("../../../skills/astro-scene-modeling/SKILL.md"),
-                executable: false,
-            },
+            EmbeddedFile { rel_path: "SKILL.md", contents: include_str!("../../../skills/astro-scene-modeling/SKILL.md"), executable: false },
             EmbeddedFile {
                 rel_path: "scripts/field_galaxies.py",
                 contents: include_str!("../../../skills/astro-scene-modeling/scripts/field_galaxies.py"),
@@ -96,11 +82,7 @@ pub const BUNDLED_SKILLS: &[EmbeddedSkill] = &[
     },
     EmbeddedSkill {
         name: "astro-rgb-rendering",
-        files: &[EmbeddedFile {
-            rel_path: "SKILL.md",
-            contents: include_str!("../../../skills/astro-rgb-rendering/SKILL.md"),
-            executable: false,
-        }],
+        files: &[EmbeddedFile { rel_path: "SKILL.md", contents: include_str!("../../../skills/astro-rgb-rendering/SKILL.md"), executable: false }],
     },
 ];
 
@@ -146,14 +128,7 @@ impl Harness {
     }
 
     pub fn all() -> [Harness; 6] {
-        [
-            Harness::Cursor,
-            Harness::Claude,
-            Harness::Codex,
-            Harness::OpenCode,
-            Harness::Windsurf,
-            Harness::Gemini,
-        ]
+        [Harness::Cursor, Harness::Claude, Harness::Codex, Harness::OpenCode, Harness::Windsurf, Harness::Gemini]
     }
 }
 
@@ -283,12 +258,7 @@ pub fn is_uvx_ephemeral_cache(s: &str) -> bool {
     // `.../cache/uv/...`, `.../Caches/uv/...`, `...\uv\cache\...`, `.../uv-cache/...`)
     // without false-matching unrelated directories like `~/archive-viewer/bin/`.
     let bytes = s.as_bytes();
-    for needle in [
-        b"/archive-v".as_slice(),
-        b"\\archive-v".as_slice(),
-        b"/environments-v".as_slice(),
-        b"\\environments-v".as_slice(),
-    ] {
+    for needle in [b"/archive-v".as_slice(), b"\\archive-v".as_slice(), b"/environments-v".as_slice(), b"\\environments-v".as_slice()] {
         let needle_str = std::str::from_utf8(needle).unwrap();
         let mut start = 0;
         while let Some(pos) = s[start..].find(needle_str) {
@@ -309,11 +279,7 @@ pub fn is_uvx_ephemeral_cache(s: &str) -> bool {
 
 fn shell_quote_cli_path(p: &Path) -> String {
     let s = p.to_string_lossy();
-    let is_safe = |c: char| {
-        c.is_ascii_alphanumeric()
-            || matches!(c, '/' | '.' | '-' | '_' | ':')
-            || (cfg!(windows) && matches!(c, '\\' | '~'))
-    };
+    let is_safe = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | ':') || (cfg!(windows) && matches!(c, '\\' | '~'));
     if !s.is_empty() && s.chars().all(is_safe) {
         s.into_owned()
     } else if cfg!(windows) {
@@ -325,11 +291,7 @@ fn shell_quote_cli_path(p: &Path) -> String {
 
 fn find_on_path(bin_name: &str, path_var: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     let path_var = path_var?;
-    let candidates: Vec<String> = if cfg!(windows) {
-        vec![format!("{bin_name}.exe"), bin_name.to_string()]
-    } else {
-        vec![bin_name.to_string()]
-    };
+    let candidates: Vec<String> = if cfg!(windows) { vec![format!("{bin_name}.exe"), bin_name.to_string()] } else { vec![bin_name.to_string()] };
     for dir in std::env::split_paths(path_var) {
         for name in &candidates {
             let p = dir.join(name);
@@ -358,11 +320,7 @@ pub fn resolve_cli_command_with_path(current_exe: Option<&Path>, path_var: Optio
         match current_exe {
             None => return ("artpop-rust".to_string(), false),
             Some(exe) => {
-                let same = exe == path_bin
-                    || fs::canonicalize(exe)
-                        .ok()
-                        .zip(fs::canonicalize(&path_bin).ok())
-                        .is_some_and(|(a, b)| a == b);
+                let same = exe == path_bin || fs::canonicalize(exe).ok().zip(fs::canonicalize(&path_bin).ok()).is_some_and(|(a, b)| a == b);
                 if same {
                     return ("artpop-rust".to_string(), false);
                 }
@@ -438,11 +396,8 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("create directory {}: {e}", parent.display()))?;
     }
-    let tmp = path.with_extension(format!(
-        "{}tmp.{}",
-        path.extension().and_then(|s| s.to_str()).map(|s| format!("{s}.")).unwrap_or_default(),
-        std::process::id()
-    ));
+    let tmp =
+        path.with_extension(format!("{}tmp.{}", path.extension().and_then(|s| s.to_str()).map(|s| format!("{s}.")).unwrap_or_default(), std::process::id()));
     fs::write(&tmp, bytes).map_err(|e| format!("write {}: {e}", tmp.display()))?;
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
@@ -457,8 +412,8 @@ fn write_skill_dir(dest_skill_dir: &Path, skill: &EmbeddedSkill) -> Result<(), S
         return Err(format!("Preserved linked manifest {}", manifest.display()));
     }
     let previous = match fs::read(&manifest) {
-        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(|e|format!("{}: {e}",manifest.display()))?,
-        Err(e) if e.kind()==std::io::ErrorKind::NotFound => Value::Null,
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(|e| format!("{}: {e}", manifest.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Value::Null,
         Err(e) => return Err(e.to_string()),
     };
     let mut hashes = Map::new();
@@ -466,18 +421,18 @@ fn write_skill_dir(dest_skill_dir: &Path, skill: &EmbeddedSkill) -> Result<(), S
     // partially applied update because each new file is also recognized.
     for f in skill.files {
         let target = dest_skill_dir.join(f.rel_path);
-        for component in target.ancestors().take_while(|p|p.starts_with(dest_skill_dir)) {
+        for component in target.ancestors().take_while(|p| p.starts_with(dest_skill_dir)) {
             if component.is_symlink() {
-                return Err(format!("Refusing to update a linked skill path {}",component.display()));
+                return Err(format!("Refusing to update a linked skill path {}", component.display()));
             }
         }
         let hash = sha256_hex(f.contents.as_bytes());
         match fs::read(&target) {
-            Ok(bytes) if bytes == f.contents.as_bytes() || previous["files"][f.rel_path].as_str()==Some(&sha256_hex(&bytes)) => {}
-            Err(e) if e.kind()==std::io::ErrorKind::NotFound => {}
-            _ => return Err(format!("Preserved local or untracked skill file {}. Compare with a fresh install before upgrading.",target.display())),
+            Ok(bytes) if bytes == f.contents.as_bytes() || previous["files"][f.rel_path].as_str() == Some(&sha256_hex(&bytes)) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            _ => return Err(format!("Preserved local or untracked skill file {}. Compare with a fresh install before upgrading.", target.display())),
         }
-        hashes.insert(f.rel_path.into(),Value::String(hash));
+        hashes.insert(f.rel_path.into(), Value::String(hash));
     }
     for f in skill.files {
         let target = dest_skill_dir.join(f.rel_path);
@@ -499,9 +454,9 @@ fn link_or_copy_skill(symlink_target: &Path, link_path: &Path, skill: &EmbeddedS
     }
     if link_path.is_symlink() {
         if fs::read_link(link_path).is_ok_and(|p| p == symlink_target) && copy_only {
-            fs::remove_file(link_path).map_err(|e|e.to_string())?;
+            fs::remove_file(link_path).map_err(|e| e.to_string())?;
         } else {
-            return Err(format!("Preserved existing link {}",link_path.display()));
+            return Err(format!("Preserved existing link {}", link_path.display()));
         }
     }
     // Keep any existing directory and its user-owned additions, including
@@ -531,13 +486,9 @@ fn upsert_json_mcp_config(path: &Path, command: &str, args: &[String], dry_run: 
     } else {
         json!({})
     };
-    let obj = root
-        .as_object_mut()
-        .ok_or_else(|| format!("{} root must be a JSON object", path.display()))?;
+    let obj = root.as_object_mut().ok_or_else(|| format!("{} root must be a JSON object", path.display()))?;
     let servers = obj.entry("mcpServers").or_insert_with(|| Value::Object(Map::new()));
-    let servers_obj = servers
-        .as_object_mut()
-        .ok_or_else(|| format!("{} field `mcpServers` is not a JSON object", path.display()))?;
+    let servers_obj = servers.as_object_mut().ok_or_else(|| format!("{} field `mcpServers` is not a JSON object", path.display()))?;
     let entry = json!({ "command": command, "args": args });
     let existed = servers_obj.contains_key("artpop-rust");
     if servers_obj.get("artpop-rust") == Some(&entry) {
@@ -559,17 +510,9 @@ fn toml_quote(s: &str) -> String {
 /// Insert or replace `[mcp_servers.artpop-rust]` inside a Codex `config.toml` file
 /// without touching any other tables or comments.
 fn upsert_codex_toml_config(path: &Path, command: &str, args: &[String], dry_run: bool) -> Result<&'static str, String> {
-    let existing = if path.exists() {
-        fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?
-    } else {
-        String::new()
-    };
+    let existing = if path.exists() { fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))? } else { String::new() };
     let args_toml = args.iter().map(|a| toml_quote(a)).collect::<Vec<_>>().join(", ");
-    let block = format!(
-        "[mcp_servers.artpop-rust]\ncommand = {}\nargs = [{}]\n",
-        toml_quote(command),
-        args_toml
-    );
+    let block = format!("[mcp_servers.artpop-rust]\ncommand = {}\nargs = [{}]\n", toml_quote(command), args_toml);
 
     let is_our_header = |line: &str| {
         let t = line.trim();
@@ -625,17 +568,11 @@ where
         Scope::Global => home,
         Scope::Project => cwd,
     };
-    let (harnesses, detection_source) = if opts.auto_detect {
-        detect_harnesses_with_env(home, cwd, opts.scope, has_env)
-    } else {
-        (opts.agents.clone(), "explicit")
-    };
+    let (harnesses, detection_source) =
+        if opts.auto_detect { detect_harnesses_with_env(home, cwd, opts.scope, has_env) } else { (opts.agents.clone(), "explicit") };
 
     let uses_default_canonical = opts.custom_skills_dir.is_none();
-    let canonical_skills_dir = opts
-        .custom_skills_dir
-        .clone()
-        .unwrap_or_else(|| base.join(".agents").join("skills"));
+    let canonical_skills_dir = opts.custom_skills_dir.clone().unwrap_or_else(|| base.join(".agents").join("skills"));
 
     let mut skill_actions = Vec::new();
     let mut skill_paths = Map::new();
@@ -746,7 +683,7 @@ where
     }
 
     let entry_skill_path = canonical_skills_dir.join(ENTRY_SKILL_NAME).join("SKILL.md");
-    let (cli_prefix,_)=resolve_cli_command(current_exe);
+    let (cli_prefix, _) = resolve_cli_command(current_exe);
     let mut next_steps = Vec::new();
     next_steps.push(format!(
         "Ready immediately via CLI (no client restart needed): read {} or run `{cli_prefix} skill {}`.",
@@ -779,7 +716,6 @@ mod tests {
 
     #[test]
     fn bundled_skills_have_valid_frontmatter() {
-
         assert!(find_bundled_skill(ENTRY_SKILL_NAME).is_some());
         for s in BUNDLED_SKILLS {
             assert!(!s.description().is_empty());
@@ -801,11 +737,7 @@ mod tests {
         fs::create_dir_all(&cwd).unwrap();
 
         // Seed existing Cursor, Claude, and Codex configs to ensure nothing is clobbered.
-        fs::write(
-            home.join(".cursor/mcp.json"),
-            r#"{"mcpServers":{"other":{"command":"echo","args":["hi"]}}}"#,
-        )
-        .unwrap();
+        fs::write(home.join(".cursor/mcp.json"), r#"{"mcpServers":{"other":{"command":"echo","args":["hi"]}}}"#).unwrap();
         fs::write(home.join(".claude.json"), r#"{"theme":"dark","mcpServers":{"keep":{"command":"x","args":[]}}}"#).unwrap();
         fs::write(home.join(".codex/config.toml"), "model = \"gpt-5\"\n\n[mcp_servers.other]\ncommand = \"other\"\n").unwrap();
 
@@ -855,17 +787,9 @@ mod tests {
 
         // Verify custom UV_CACHE_DIR (`.../uv-cache/archive-v0/...`) resolves to `uvx`,
         // while unrelated paths like `~/archive-viewer/bin/artpop-rust` stay binary paths.
-        let (uvx_cmd, _) = resolve_mcp_command(
-            McpCommandMode::Auto,
-            Some(Path::new("/tmp/custom-uv-cache/archive-v0/EbSeVx5ga/bin/artpop-rust")),
-            false,
-        );
+        let (uvx_cmd, _) = resolve_mcp_command(McpCommandMode::Auto, Some(Path::new("/tmp/custom-uv-cache/archive-v0/EbSeVx5ga/bin/artpop-rust")), false);
         assert_eq!(uvx_cmd, "uvx");
-        let (non_uvx, _) = resolve_mcp_command(
-            McpCommandMode::Auto,
-            Some(Path::new("/Users/me/archive-viewer/bin/artpop-rust")),
-            false,
-        );
+        let (non_uvx, _) = resolve_mcp_command(McpCommandMode::Auto, Some(Path::new("/Users/me/archive-viewer/bin/artpop-rust")), false);
         assert_eq!(non_uvx, "/Users/me/archive-viewer/bin/artpop-rust");
 
         // Second run reports `unchanged` for both skills and MCP configs without duplicating TOML blocks.

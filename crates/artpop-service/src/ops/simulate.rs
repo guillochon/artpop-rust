@@ -9,8 +9,8 @@
 
 use crate::codec::{SourceData, SourceLoad, read_source_columns};
 use crate::ops::Timings;
-use crate::ops::catalog::{self, CatalogRequest};
 use crate::ops::artifact::{export_fits_slice_in_memory, stream_recipe_population_csv, write_atomic};
+use crate::ops::catalog::{self, CatalogRequest};
 use crate::ops::image::{RgbOverrideFields, RgbPreset, SmoothUnits, collect_rgb_warnings, render_smooth_components, resolve_rgb_options};
 use crate::ops::imager::InstrumentSpec;
 use crate::ops::population::{BuildRequest as PopulationRequest, MagFrame, build_recipe_population_opt, put_recipe_population};
@@ -85,7 +85,7 @@ pub enum RenderKind {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
 pub enum OutputUnit {
     /// AB surface brightness per pixel solid angle.
-    #[serde(rename="MJy/sr")]
+    #[serde(rename = "MJy/sr")]
     MjySr,
 }
 
@@ -97,9 +97,9 @@ pub struct RenderSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boundary: Option<Boundary>,
     /// Calibrated flux zero point (default 27). Mutually exclusive with output_unit.
-    #[serde(default, skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_zpt: Option<f64>,
-    #[serde(default, skip_serializing_if="Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_unit: Option<OutputUnit>,
     /// Linear deposition preserves interior point centroids but can slightly broaden the PSF.
     #[serde(default)]
@@ -288,7 +288,9 @@ pub fn run(ctx: &Ctx, req: RunRequest) -> Result<OpOutput> {
 fn resolve_render(render: Option<RenderSpec>, telescope: bool) -> Result<RenderSpec> {
     match render {
         Some(r) => Ok(r),
-        None if telescope => Ok(RenderSpec { kind: RenderKind::Artificial, boundary: None, output_zpt: None, output_unit:None, point_sampling:Default::default() }),
+        None if telescope => {
+            Ok(RenderSpec { kind: RenderKind::Artificial, boundary: None, output_zpt: None, output_unit: None, point_sampling: Default::default() })
+        }
         None => Err(Error::invalid("/render", "Supply a render specification or telescope preset.")),
     }
 }
@@ -314,7 +316,11 @@ pub fn scene(ctx: &Ctx, req: SceneRequest) -> Result<OpOutput> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Action { Render, Validate, Estimate }
+pub(super) enum Action {
+    Render,
+    Validate,
+    Estimate,
+}
 
 pub(super) fn preflight(ctx: &Ctx, op: &str, v: Value, action: Action) -> Result<Value> {
     let plan = if op == "simulate.scene" { scene_plan(ctx, crate::parse_request(v, "")?)? } else { population_plan(crate::parse_request(v, "")?)? };
@@ -478,13 +484,16 @@ impl Input {
                     (Some(iso.meta("filters")?), Some(iso.meta("magnitude_system")?))
                 }
                 IsochroneInput::Mist(m) => {
-                    let fixed = !m.magnitude_system.eq_ignore_ascii_case("native")
-                        && m.missing_zeropoint == super::isochrone::MissingZeropoint::Error;
+                    let fixed = !m.magnitude_system.eq_ignore_ascii_case("native") && m.missing_zeropoint == super::isochrone::MissingZeropoint::Error;
                     (m.filters.clone(), fixed.then(|| m.magnitude_system.clone()))
                 }
             },
             Input::Catalog(c) => {
-                let bands = c.rows.as_ref().and_then(|r| r.first()).map(|r| r.mags.keys().cloned().collect())
+                let bands = c
+                    .rows
+                    .as_ref()
+                    .and_then(|r| r.first())
+                    .map(|r| r.mags.keys().cloned().collect())
                     .or_else(|| c.csv.as_ref().map(|v| v.magnitude_columns.keys().cloned().collect()));
                 (bands, Some(c.magnitude_system.clone()))
             }
@@ -500,8 +509,9 @@ fn check_photometry(system: &str, field: bool, telescope: bool) -> Result<()> {
             return Err(Error::new(artpop_core::ErrorCode::UnitMismatch, "A field requires a source in AB magnitudes.").at("/field"));
         }
         if telescope && system != "unspecified" {
-            return Err(Error::new(artpop_core::ErrorCode::UnitMismatch,
-                "Telescope calibrations use AB magnitudes. Supply source photometry in AB.").at("/telescope"));
+            return Err(
+                Error::new(artpop_core::ErrorCode::UnitMismatch, "Telescope calibrations use AB magnitudes. Supply source photometry in AB.").at("/telescope")
+            );
         }
     }
     Ok(())
@@ -523,8 +533,12 @@ fn resolve_optics(ctx: &Ctx, req: &mut Plan, available: Option<&[String]>) -> Re
         }
         let (scale, stage) = telescope.apply(ctx, &mut req.observations, &mut req.instrument, req.psf.is_some())?;
         match &mut req.input {
-            Input::Population(build) => { build.1.geometry.pixel_scale_arcsec.get_or_insert(scale); }
-            Input::Catalog(c) => { c.geometry.pixel_scale_arcsec.get_or_insert(scale); }
+            Input::Population(build) => {
+                build.1.geometry.pixel_scale_arcsec.get_or_insert(scale);
+            }
+            Input::Catalog(c) => {
+                c.geometry.pixel_scale_arcsec.get_or_insert(scale);
+            }
             Input::Stored(_) => (),
         }
         if let Some(csv) = req.field.as_mut().and_then(|f| f.csv.as_mut()) {
@@ -534,34 +548,46 @@ fn resolve_optics(ctx: &Ctx, req: &mut Plan, available: Option<&[String]>) -> Re
     }
     // A top-level reference is a template. Materialize it once per actual
     // observation, respecting any more specific per-band PSF override.
-    let reference = if matches!(req.psf, Some(PsfSpec::Build(super::psf::BuildRequest::Reference(_)))) {
-        req.psf.take()
-    } else { None };
+    let reference = if matches!(req.psf, Some(PsfSpec::Build(super::psf::BuildRequest::Reference(_)))) { req.psf.take() } else { None };
     for (i, obs) in req.observations.iter_mut().enumerate() {
-        if obs.psf.is_none() && let Some(PsfSpec::Build(super::psf::BuildRequest::Reference(template))) = &reference {
+        if obs.psf.is_none()
+            && let Some(PsfSpec::Build(super::psf::BuildRequest::Reference(template))) = &reference
+        {
             obs.psf = Some(PsfSpec::Build(super::psf::BuildRequest::Reference(template.clone())));
         }
-        super::psf::bind_reference(&mut obs.psf, &obs.bandpass)
-            .map_err(|e| e.under(&format!("/observations/{i}/psf")))?;
+        super::psf::bind_reference(&mut obs.psf, &obs.bandpass).map_err(|e| e.under(&format!("/observations/{i}/psf")))?;
     }
     Ok(telescope_stage)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Plane { Image, Source, Raw, Variance, CalibratedVariance }
+enum Plane {
+    Image,
+    Source,
+    Raw,
+    Variance,
+    CalibratedVariance,
+}
 
 impl Plane {
     fn name(self) -> &'static str {
         match self {
-            Self::Image => "image", Self::Source => "source_counts", Self::Raw => "raw_counts",
-            Self::Variance => "expected_variance_counts", Self::CalibratedVariance => "expected_variance_calibrated",
+            Self::Image => "image",
+            Self::Source => "source_counts",
+            Self::Raw => "raw_counts",
+            Self::Variance => "expected_variance_counts",
+            Self::CalibratedVariance => "expected_variance_calibrated",
         }
     }
 
-    fn filename(self, band: &str) -> String { format!("{band}_{}.fits", self.name()) }
+    fn filename(self, band: &str) -> String {
+        format!("{band}_{}.fits", self.name())
+    }
 }
 
-fn preview_name(band: &str) -> String { format!("{band}_preview.png") }
+fn preview_name(band: &str) -> String {
+    format!("{band}_preview.png")
+}
 
 struct ExportPlan {
     directory: Option<(String, PathBuf)>,
@@ -574,7 +600,9 @@ impl ExportPlan {
         let out = &req.outputs;
         let ideal = req.render.kind == RenderKind::Ideal;
         let mut planes = vec![Plane::Image];
-        if !ideal { planes.extend([Plane::Source, Plane::Raw, Plane::Variance, Plane::CalibratedVariance]); }
+        if !ideal {
+            planes.extend([Plane::Source, Plane::Raw, Plane::Variance, Plane::CalibratedVariance]);
+        }
         if let Some(names) = &out.fits_planes {
             if names.is_empty() {
                 return Err(Error::invalid("/outputs/fits_planes", "Select at least one available FITS plane."));
@@ -590,8 +618,9 @@ impl ExportPlan {
             planes.truncate(3);
         }
         if let Some(rgb) = &out.rgb
-            && (rgb.filename.contains(['/', '\\', ':', '\0']) || rgb.filename.contains("..")
-            || !std::path::Path::new(&rgb.filename).extension().is_some_and(|x| x.eq_ignore_ascii_case("png")))
+            && (rgb.filename.contains(['/', '\\', ':', '\0'])
+                || rgb.filename.contains("..")
+                || !std::path::Path::new(&rgb.filename).extension().is_some_and(|x| x.eq_ignore_ascii_case("png")))
         {
             return Err(Error::invalid("/outputs/rgb/filename", "Use a plain PNG filename ending in .png."));
         }
@@ -599,7 +628,9 @@ impl ExportPlan {
             return Ok(Self { directory: None, planes: vec![], preview: false });
         };
         let dir = ctx.read_path(raw, "/outputs/directory")?;
-        if !out.export_formats.contains(&ExportKind::Fits) { planes.clear(); }
+        if !out.export_formats.contains(&ExportKind::Fits) {
+            planes.clear();
+        }
         let preview = out.export_formats.contains(&ExportKind::Png);
         let mut seen = std::collections::HashSet::new();
         let mut reserve = |name: String| -> Result<()> {
@@ -613,11 +644,19 @@ impl ExportPlan {
             Ok(())
         };
         for obs in &req.observations {
-            for p in &planes { reserve(p.filename(&obs.bandpass))?; }
-            if preview { reserve(preview_name(&obs.bandpass))?; }
+            for p in &planes {
+                reserve(p.filename(&obs.bandpass))?;
+            }
+            if preview {
+                reserve(preview_name(&obs.bandpass))?;
+            }
         }
-        if let Some(rgb) = &out.rgb { reserve(rgb.filename.clone())?; }
-        if out.export_formats.contains(&ExportKind::Csv) { reserve("population.csv".into())?; }
+        if let Some(rgb) = &out.rgb {
+            reserve(rgb.filename.clone())?;
+        }
+        if out.export_formats.contains(&ExportKind::Csv) {
+            reserve("population.csv".into())?;
+        }
         Ok(Self { directory: Some((raw.clone(), dir)), planes, preview })
     }
 }
@@ -651,7 +690,10 @@ fn resolve_rgb(req: &Plan, geometry: &Geometry) -> Result<Option<ResolvedRgb>> {
         };
         if let Some(ref sc) = rgb.scales {
             if sc.len() != indices.len() {
-                return Err(Error::invalid("/outputs/rgb/scales", format!("outputs.rgb.scales length ({}) must match band count ({}).", sc.len(), indices.len())));
+                return Err(Error::invalid(
+                    "/outputs/rgb/scales",
+                    format!("outputs.rgb.scales length ({}) must match band count ({}).", sc.len(), indices.len()),
+                ));
             }
             for (si, &v) in sc.iter().enumerate() {
                 if !(v > 0.0 && v.is_finite()) {
@@ -659,18 +701,9 @@ fn resolve_rgb(req: &Plan, geometry: &Geometry) -> Result<Option<ResolvedRgb>> {
                 }
             }
         }
-        let (q, stretch, adv) = resolve_rgb_options(
-            Some(rgb.preset),
-            &rgb.options,
-        );
-        artpop_io::preview::validate_multiband_rgb_options(
-            q,
-            stretch,
-            rgb.options.minimum,
-            Some((geometry.width, geometry.height)),
-            &adv,
-        )
-        .map_err(|e| e.under("/outputs/rgb"))?;
+        let (q, stretch, adv) = resolve_rgb_options(Some(rgb.preset), &rgb.options);
+        artpop_io::preview::validate_multiband_rgb_options(q, stretch, rgb.options.minimum, Some((geometry.width, geometry.height)), &adv)
+            .map_err(|e| e.under("/outputs/rgb"))?;
         Some((indices, q, stretch, adv))
     } else {
         None
@@ -678,18 +711,18 @@ fn resolve_rgb(req: &Plan, geometry: &Geometry) -> Result<Option<ResolvedRgb>> {
     Ok(rgb_resolved)
 }
 
-    struct PreparedInline {
-        xs: Vec<f64>,
-        ys: Vec<f64>,
-        inside: Vec<bool>,
-        band_mags: Vec<Vec<f64>>,
-        total: usize,
-        outside_marked: u64,
-        outside_dropped: u64,
-        magnitude_system: Option<String>,
-        digest: String,
-    }
-fn prepare_inline(ctx:&Ctx,req:&Plan,geometry:&Geometry,source_spec:Option<&SourceSpec>)->Result<Option<PreparedInline>> {
+struct PreparedInline {
+    xs: Vec<f64>,
+    ys: Vec<f64>,
+    inside: Vec<bool>,
+    band_mags: Vec<Vec<f64>>,
+    total: usize,
+    outside_marked: u64,
+    outside_dropped: u64,
+    magnitude_system: Option<String>,
+    digest: String,
+}
+fn prepare_inline(ctx: &Ctx, req: &Plan, geometry: &Geometry, source_spec: Option<&SourceSpec>) -> Result<Option<PreparedInline>> {
     #[derive(Deserialize)]
     struct Overlay {
         inline_stars: super::source::InlineStarsInput,
@@ -700,11 +733,14 @@ fn prepare_inline(ctx:&Ctx,req:&Plan,geometry:&Geometry,source_spec:Option<&Sour
         Input::Stored(l) if l.manifest.metadata.get("render_overlay").is_some() => Some(l.meta("render_overlay")?),
         _ => None,
     };
-    let overlay = source_spec.and_then(|s| s.inline_stars.as_ref().map(|v| (v,s.offset_pixels,s.outside)))
-        .or_else(|| replay.as_ref().map(|s| (&s.inline_stars,s.offset_pixels,s.outside)));
-    let prepared_inline: Option<PreparedInline> = if let Some((inl,offset,outside)) = overlay {
+    let overlay = source_spec
+        .and_then(|s| s.inline_stars.as_ref().map(|v| (v, s.offset_pixels, s.outside)))
+        .or_else(|| replay.as_ref().map(|s| (&s.inline_stars, s.offset_pixels, s.outside)));
+    let prepared_inline: Option<PreparedInline> = if let Some((inl, offset, outside)) = overlay {
         if inl.stars.len() > ctx.config().limits.max_inline_values {
-            return Err(Error::new(artpop_core::ErrorCode::ResourceLimit, "Inline stars exceed max_inline_values; use a CSV catalog.").at("/source/inline_stars"));
+            return Err(
+                Error::new(artpop_core::ErrorCode::ResourceLimit, "Inline stars exceed max_inline_values; use a CSV catalog.").at("/source/inline_stars")
+            );
         }
         let mut xs = Vec::with_capacity(inl.stars.len());
         let mut ys = Vec::with_capacity(inl.stars.len());
@@ -722,7 +758,9 @@ fn prepare_inline(ctx:&Ctx,req:&Plan,geometry:&Geometry,source_spec:Option<&Sour
             let ins = g.coordinates.inside(x, y, g.width, g.height);
             if !ins {
                 match outside {
-                    OutsidePolicy::Error => return Err(Error::new(artpop_core::ErrorCode::OutOfDomain, format!("Inline star {r} lies outside the frame.")).at("/source/outside")),
+                    OutsidePolicy::Error => {
+                        return Err(Error::new(artpop_core::ErrorCode::OutOfDomain, format!("Inline star {r} lies outside the frame.")).at("/source/outside"));
+                    }
                     OutsidePolicy::Drop => {
                         outside_dropped += 1;
                         continue;
@@ -739,10 +777,7 @@ fn prepare_inline(ctx:&Ctx,req:&Plan,geometry:&Geometry,source_spec:Option<&Sour
                     .or_else(|| star.mags.iter().find(|(k, _)| artpop_core::filters::bands_match(k, &obs.bandpass)).map(|(_, v)| v))
                     .copied()
                     .ok_or_else(|| {
-                        Error::invalid(
-                            &format!("{sp}/mags"),
-                            format!("Inline star {r} is missing magnitude for observed bandpass '{}'.", obs.bandpass),
-                        )
+                        Error::invalid(&format!("{sp}/mags"), format!("Inline star {r} is missing magnitude for observed bandpass '{}'.", obs.bandpass))
                     })?;
                 if !m.is_finite() {
                     return Err(Error::nonfinite(&format!("{sp}/mags/{}", obs.bandpass), "Inline star magnitude must be finite."));
@@ -753,7 +788,7 @@ fn prepare_inline(ctx:&Ctx,req:&Plan,geometry:&Geometry,source_spec:Option<&Sour
             ys.push(y);
             inside.push(ins);
         }
-        let digest = format!("sha256:{}",crate::store::sha256_hex(&serde_json::to_vec(&inl.stars).map_err(|e| Error::internal(e.to_string()))?));
+        let digest = format!("sha256:{}", crate::store::sha256_hex(&serde_json::to_vec(&inl.stars).map_err(|e| Error::internal(e.to_string()))?));
         Some(PreparedInline {
             xs,
             ys,
@@ -772,38 +807,45 @@ fn prepare_inline(ctx:&Ctx,req:&Plan,geometry:&Geometry,source_spec:Option<&Sour
     Ok(prepared_inline)
 }
 
-fn resolve_units(req:&Plan,geometry:&Geometry,photometry:&Photometry)->Result<(f64,String)> {
+fn resolve_units(req: &Plan, geometry: &Geometry, photometry: &Photometry) -> Result<(f64, String)> {
     let sampling = req.render.point_sampling;
     if sampling == artpop_core::image::PointSampling::Linear && geometry.coordinates != artpop_core::spatial::Coordinates::PixelCentersV1 {
-        return Err(Error::invalid("/render/point_sampling","Linear deposition requires pixel-centers-v1."));
+        return Err(Error::invalid("/render/point_sampling", "Linear deposition requires pixel-centers-v1."));
     }
-    let (output_zpt,unit) = match (req.render.output_zpt,req.render.output_unit) {
-        (Some(_),Some(_))=>return Err(Error::invalid("/render/output_unit","Choose output_unit or output_zpt.")),
-        (_,Some(OutputUnit::MjySr))=>{
-            if photometry.system.as_ref().is_some_and(|s|!s.eq_ignore_ascii_case("AB")) {
-                return Err(Error::new(artpop_core::ErrorCode::UnitMismatch,"MJy/sr requires AB magnitudes.").at("/render/output_unit"));
+    let (output_zpt, unit) = match (req.render.output_zpt, req.render.output_unit) {
+        (Some(_), Some(_)) => return Err(Error::invalid("/render/output_unit", "Choose output_unit or output_zpt.")),
+        (_, Some(OutputUnit::MjySr)) => {
+            if photometry.system.as_ref().is_some_and(|s| !s.eq_ignore_ascii_case("AB")) {
+                return Err(Error::new(artpop_core::ErrorCode::UnitMismatch, "MJy/sr requires AB magnitudes.").at("/render/output_unit"));
             }
-            let omega=(geometry.pixel_scale("/source/geometry")?/3600.).to_radians().powi(2);
-            (2.5*(3631./(1e6*omega)).log10(),String::from("MJy/sr"))
+            let omega = (geometry.pixel_scale("/source/geometry")? / 3600.).to_radians().powi(2);
+            (2.5 * (3631. / (1e6 * omega)).log10(), String::from("MJy/sr"))
         }
-        (z,None)=>{let z=z.unwrap_or(27.);(z,format!("flux (zpt={z})"))}
+        (z, None) => {
+            let z = z.unwrap_or(27.);
+            (z, format!("flux (zpt={z})"))
+        }
     };
-    if !output_zpt.is_finite() || !(10f64.powf(0.4*output_zpt).is_normal()) {
-        return Err(Error::invalid("/render/output_zpt","Use a finite zero point with a representable flux scale."));
+    if !output_zpt.is_finite() || !(10f64.powf(0.4 * output_zpt).is_normal()) {
+        return Err(Error::invalid("/render/output_zpt", "Use a finite zero point with a representable flux scale."));
     }
-    Ok((output_zpt,unit))
+    Ok((output_zpt, unit))
 }
 
 fn check_systems(source: Option<&str>, instrument: Option<&imager::Instrument>, overlay: Option<&PreparedInline>) -> Result<()> {
-    let detector=instrument.map(|v|v.magnitude_system.as_str());
-    if let (Some(system),Some(expected))=(source,detector)
-        && system!="unspecified" && !expected.eq_ignore_ascii_case(system) {
-        return Err(Error::new(artpop_core::ErrorCode::UnitMismatch,
-            format!("Source magnitudes are {system} but the instrument expects {expected}.")).at("/instrument/magnitude_system"));
+    let detector = instrument.map(|v| v.magnitude_system.as_str());
+    if let (Some(system), Some(expected)) = (source, detector)
+        && system != "unspecified"
+        && !expected.eq_ignore_ascii_case(system)
+    {
+        return Err(Error::new(artpop_core::ErrorCode::UnitMismatch, format!("Source magnitudes are {system} but the instrument expects {expected}."))
+            .at("/instrument/magnitude_system"));
     }
-    if let Some(system)=overlay.and_then(|v|v.magnitude_system.as_deref())
-        && [source,detector].into_iter().flatten().any(|other|other!="unspecified" && !other.eq_ignore_ascii_case(system)) {
-        return Err(Error::new(artpop_core::ErrorCode::UnitMismatch,"Inline star magnitude system differs from the scene.").at("/source/inline_stars/magnitude_system"));
+    if let Some(system) = overlay.and_then(|v| v.magnitude_system.as_deref())
+        && [source, detector].into_iter().flatten().any(|other| other != "unspecified" && !other.eq_ignore_ascii_case(system))
+    {
+        return Err(Error::new(artpop_core::ErrorCode::UnitMismatch, "Inline star magnitude system differs from the scene.")
+            .at("/source/inline_stars/magnitude_system"));
     }
     Ok(())
 }
@@ -841,7 +883,7 @@ fn render_plan(ctx: &Ctx, mut req: Plan, action: Action) -> Result<OpOutput> {
     if let Some(stage) = telescope_stage.as_mut() {
         stage["pixel_scale_arcsec"] = json!(geometry.pixel_scale("/source/geometry")?);
     }
-    let (output_zpt,unit)=resolve_units(&req,geometry,&photometry)?;
+    let (output_zpt, unit) = resolve_units(&req, geometry, &photometry)?;
     if req.observations.is_empty() {
         return Err(Error::invalid("/observations", "Give at least one observation."));
     }
@@ -896,30 +938,33 @@ fn render_plan(ctx: &Ctx, mut req: Plan, action: Action) -> Result<OpOutput> {
         let bytes = kernel_bytes(&obs.psf).map_err(|e| e.under(&format!("/observations/{i}/psf")))?;
         psf_bytes = psf_bytes.saturating_add(bytes);
     }
-    let available = (ctx.exec.max_memory_bytes - working_image_bytes).checked_sub(psf_bytes)
-        .ok_or_else(|| Error::new(artpop_core::ErrorCode::ResourceLimit,
-            "Band images and PSFs together exceed execution.max_memory_bytes.").at("/observations"))?;
+    let available = (ctx.exec.max_memory_bytes - working_image_bytes).checked_sub(psf_bytes).ok_or_else(|| {
+        Error::new(artpop_core::ErrorCode::ResourceLimit, "Band images and PSFs together exceed execution.max_memory_bytes.").at("/observations")
+    })?;
     let calibrated = telescope_stage.is_some() && req.render.kind == RenderKind::Artificial;
     if let Some(system) = &photometry.system {
         check_photometry(system, req.field.is_some(), calibrated)?;
     }
-    let field = req.field.take().map(|f| {
-        f.prepare(ctx, geometry, &req.observations, telescope_stage.as_ref(), validate_only, available)
-    }).transpose()?;
+    let field = req.field.take().map(|f| f.prepare(ctx, geometry, &req.observations, telescope_stage.as_ref(), validate_only, available)).transpose()?;
     let prepared_inline = prepare_inline(ctx, &req, geometry, source_spec)?;
-    let field_bytes = field.as_ref().and_then(|f|f.info["working_bytes_estimate"].as_u64()).unwrap_or(0);
+    let field_bytes = field.as_ref().and_then(|f| f.info["working_bytes_estimate"].as_u64()).unwrap_or(0);
     let catalog_budget = available.saturating_sub(field_bytes);
 
-    let inst_built = if req.render.kind == RenderKind::Artificial {
-        Some(req.instrument.as_ref().unwrap().build(ctx, "/instrument")?)
-    } else { None };
-    check_systems(photometry.system.as_deref(),inst_built.as_ref(),prepared_inline.as_ref())?;
-    let scales = req.observations.iter().enumerate().map(|(i,o)| match &inst_built {
-        Some(inst) => inst.mag_count_scale(&o.bandpass,o.exposure_s.unwrap()).map_err(|e|e.under(&format!("/observations/{i}"))),
-        None => Ok(10f64.powf(0.4*output_zpt)),
-    }).collect::<Result<Vec<_>>>()?;
+    let inst_built = if req.render.kind == RenderKind::Artificial { Some(req.instrument.as_ref().unwrap().build(ctx, "/instrument")?) } else { None };
+    check_systems(photometry.system.as_deref(), inst_built.as_ref(), prepared_inline.as_ref())?;
+    let scales = req
+        .observations
+        .iter()
+        .enumerate()
+        .map(|(i, o)| match &inst_built {
+            Some(inst) => inst.mag_count_scale(&o.bandpass, o.exposure_s.unwrap()).map_err(|e| e.under(&format!("/observations/{i}"))),
+            None => Ok(10f64.powf(0.4 * output_zpt)),
+        })
+        .collect::<Result<Vec<_>>>()?;
     let obs_seed = if inst_built.is_some() { Some(ctx.seed()?) } else { None };
-    if matches!(&req.input, Input::Population(p) if p.0.resolved) { ctx.seed()?; }
+    if matches!(&req.input, Input::Population(p) if p.0.resolved) {
+        ctx.seed()?;
+    }
     let boundary = req.render.boundary.unwrap_or(if req.telescope.is_some() { Boundary::Fill } else { Boundary::Wrap });
     let effective = json!({"observations":req.observations,"render":req.render, "boundary": boundary, "output_zpt":output_zpt,"unit":unit,
         "geometry":geometry,"instrument":req.instrument,"psf":req.psf,"seed":ctx.exec.seed, "telescope":telescope_stage});
@@ -931,41 +976,47 @@ fn render_plan(ctx: &Ctx, mut req: Plan, action: Action) -> Result<OpOutput> {
             "rgb_plane_bytes":if want_rgb {pixels*8*num_bands} else {0},
             "fits_pixels":pixels.saturating_mul(num_bands).saturating_mul(exports.planes.len() as u64),
         });
-        let mut assets=Vec::new();
-        for spec in req.observations.iter().map(|o|&o.psf).chain([&req.psf]) {
-            if let Some(PsfSpec::Build(super::psf::BuildRequest::Reference(r)))=spec
-                && let Some(asset)=r.requirement(ctx,geometry.pixel_scale_arcsec)? && !assets.contains(&asset) {
+        let mut assets = Vec::new();
+        for spec in req.observations.iter().map(|o| &o.psf).chain([&req.psf]) {
+            if let Some(PsfSpec::Build(super::psf::BuildRequest::Reference(r))) = spec
+                && let Some(asset) = r.requirement(ctx, geometry.pixel_scale_arcsec)?
+                && !assets.contains(&asset)
+            {
                 assets.push(asset);
             }
         }
-        estimate["reference_assets"]=json!(assets);
-        estimate["field_size_arcsec"]=json!(geometry.pixel_scale_arcsec.map(|scale|[scale*geometry.width as f64,scale*geometry.height as f64]));
+        estimate["reference_assets"] = json!(assets);
+        estimate["field_size_arcsec"] = json!(geometry.pixel_scale_arcsec.map(|scale| [scale * geometry.width as f64, scale * geometry.height as f64]));
         match req.input {
             Input::Population(build) => {
                 let (pop, source) = *build;
                 if let super::population::IsochroneInput::Mist(m) = &pop.isochrone {
-                    estimate["mist"]=super::isochrone::requirements(ctx,&m.into()).map_err(|e|e.under("/population/isochrone"))?;
+                    estimate["mist"] = super::isochrone::requirements(ctx, &m.into()).map_err(|e| e.under("/population/isochrone"))?;
                 }
-                let model=super::source::preflight_spatial(ctx,&source.spatial_model, &source.geometry, source.offset_pixels, source.outside, &pop)
+                let model = super::source::preflight_spatial(ctx, &source.spatial_model, &source.geometry, source.offset_pixels, source.outside, &pop)
                     .map_err(|e| if e.path.as_deref().is_some_and(|p| p.starts_with("/population")) { e } else { e.under("/source") })?;
                 if action == Action::Estimate {
-                    let characteristic=["r_eff_pixels","core_radius_pixels","scale_radius_pixels","scale_height_pixels"].iter().filter_map(|&k|model[k].as_f64()).reduce(f64::min);
-                    let (cx,cy)=source.geometry.coordinates.model_center(source.geometry.width,source.geometry.height);
-                    let (x,y)=(cx+source.offset_pixels[0],cy+source.offset_pixels[1]);
-                    let clearance=(x+0.5).min(y+0.5).min(source.geometry.width as f64-x-0.5).min(source.geometry.height as f64-y-0.5);
-                    estimate["framing"]=json!({"center_pixels":[x,y],"nearest_edge_pixels":clearance,
+                    let characteristic = ["r_eff_pixels", "core_radius_pixels", "scale_radius_pixels", "scale_height_pixels"]
+                        .iter()
+                        .filter_map(|&k| model[k].as_f64())
+                        .reduce(f64::min);
+                    let (cx, cy) = source.geometry.coordinates.model_center(source.geometry.width, source.geometry.height);
+                    let (x, y) = (cx + source.offset_pixels[0], cy + source.offset_pixels[1]);
+                    let clearance = (x + 0.5).min(y + 0.5).min(source.geometry.width as f64 - x - 0.5).min(source.geometry.height as f64 - y - 0.5);
+                    estimate["framing"] = json!({"center_pixels":[x,y],"nearest_edge_pixels":clearance,
                         "subpixel_scale":characteristic.map(|r|r<1.),
                         "scale_crosses_edge": (["r_eff_pixels","tidal_radius_pixels","scale_radius_pixels","scale_height_pixels"].iter()
                             .filter_map(|&k|model[k].as_f64()).reduce(f64::max).map(|r|r>clearance))});
-                    estimate["working_grid_bytes"]=json!(model["grid_side"].as_u64().map(|s|s.saturating_mul(s).saturating_mul(8)));
-                    estimate["spatial_model"]=model;
+                    estimate["working_grid_bytes"] = json!(model["grid_side"].as_u64().map(|s| s.saturating_mul(s).saturating_mul(8)));
+                    estimate["spatial_model"] = model;
                     super::system::estimate_simulation_stars(ctx, &pop, &mut estimate);
                 }
             }
             Input::Catalog(c) => {
-                let (_,cost) = c.scan(ctx, ctx.exec.max_stars,catalog_budget,true,req.outputs.retains(RetainKind::Source)).map_err(|e| e.under("/source"))?;
+                let (_, cost) =
+                    c.scan(ctx, ctx.exec.max_stars, catalog_budget, true, req.outputs.retains(RetainKind::Source)).map_err(|e| e.under("/source"))?;
                 estimate["catalog_rows_retained"] = json!(cost.rows);
-                estimate["working_catalog_bytes"]=json!(cost.bytes);
+                estimate["working_catalog_bytes"] = json!(cost.bytes);
             }
             Input::Stored(_) => estimate["catalog_rows_retained"] = Value::Null,
         }
@@ -983,39 +1034,92 @@ fn render_plan(ctx: &Ctx, mut req: Plan, action: Action) -> Result<OpOutput> {
         return Ok(OpOutput::new(estimate));
     }
 
-    execute_plan(ctx,req,Camera {inst_built,scales,obs_seed,boundary,output_zpt,unit,catalog_budget,rgb_resolved,exports,field,prepared_inline,telescope_stage,effective})
+    execute_plan(
+        ctx,
+        req,
+        Camera {
+            inst_built,
+            scales,
+            obs_seed,
+            boundary,
+            output_zpt,
+            unit,
+            catalog_budget,
+            rgb_resolved,
+            exports,
+            field,
+            prepared_inline,
+            telescope_stage,
+            effective,
+        },
+    )
 }
 
 impl OutputsSpec {
-    fn retains(&self,k:RetainKind)->bool {
-        self.retain.as_ref().is_none_or(|v|v.contains(&k))
+    fn retains(&self, k: RetainKind) -> bool {
+        self.retain.as_ref().is_none_or(|v| v.contains(&k))
     }
 }
 
 impl PreparedSource {
-    fn deposit(&self,ctx:&Ctx,geometry:&Geometry,band_specs:&[(usize,f64)],sampling:artpop_core::image::PointSampling)
-        ->Result<Vec<(Image,artpop_core::image::DepositStats,usize)>> {
-    match self {
-        PreparedSource::Recipe(rs, prep) => rs.deposit_multi_band_streaming(
-            band_specs, geometry.coordinates, geometry.width, geometry.height,
-            Some(prep), ctx.exec.max_grid_pixels, InvalidPolicy::Error, sampling,
-        ),
-        PreparedSource::Catalog(s) => {
-            let outside = s.inside.iter().filter(|&&v| !v).count();
-            band_specs.par_iter().map(|&(b, scale)| {
-                let weights: Vec<f64> = s.mags[b].iter().map(|m| scale * 10f64.powf(-0.4 * m)).collect();
-                let (image, stats) = sampling.deposit(
-                    geometry.coordinates, geometry.width, geometry.height, &s.x, &s.y, Some(&weights), Some(&s.inside), InvalidPolicy::Error,
-                )?;
-                Ok((image, stats, outside))
-            }).collect()
+    fn deposit(
+        &self,
+        ctx: &Ctx,
+        geometry: &Geometry,
+        band_specs: &[(usize, f64)],
+        sampling: artpop_core::image::PointSampling,
+    ) -> Result<Vec<(Image, artpop_core::image::DepositStats, usize)>> {
+        match self {
+            PreparedSource::Recipe(rs, prep) => rs.deposit_multi_band_streaming(
+                band_specs,
+                geometry.coordinates,
+                geometry.width,
+                geometry.height,
+                Some(prep),
+                ctx.exec.max_grid_pixels,
+                InvalidPolicy::Error,
+                sampling,
+            ),
+            PreparedSource::Catalog(s) => {
+                let outside = s.inside.iter().filter(|&&v| !v).count();
+                band_specs
+                    .par_iter()
+                    .map(|&(b, scale)| {
+                        let weights: Vec<f64> = s.mags[b].iter().map(|m| scale * 10f64.powf(-0.4 * m)).collect();
+                        let (image, stats) = sampling.deposit(
+                            geometry.coordinates,
+                            geometry.width,
+                            geometry.height,
+                            &s.x,
+                            &s.y,
+                            Some(&weights),
+                            Some(&s.inside),
+                            InvalidPolicy::Error,
+                        )?;
+                        Ok((image, stats, outside))
+                    })
+                    .collect()
+            }
         }
-    }
     }
 }
 
-fn execute_plan(ctx:&Ctx,mut req:Plan,camera:Camera)->Result<OpOutput> {
-    let Camera {inst_built,scales,obs_seed,boundary,output_zpt,unit,catalog_budget,rgb_resolved,exports,field,prepared_inline,telescope_stage,effective}=camera;
+fn execute_plan(ctx: &Ctx, mut req: Plan, camera: Camera) -> Result<OpOutput> {
+    let Camera {
+        inst_built,
+        scales,
+        obs_seed,
+        boundary,
+        output_zpt,
+        unit,
+        catalog_budget,
+        rgb_resolved,
+        exports,
+        field,
+        prepared_inline,
+        telescope_stage,
+        effective,
+    } = camera;
     let retains = |k| req.outputs.retains(k);
     let sampling = req.render.point_sampling;
     let out_dir_path = exports.directory;
@@ -1025,7 +1129,7 @@ fn execute_plan(ctx:&Ctx,mut req:Plan,camera:Camera)->Result<OpOutput> {
     let calibrated = telescope_stage.is_some() && inst_built.is_some();
     let mut artifacts = Vec::new();
     let mut stages = serde_json::Map::new();
-    stages.insert("effective".into(),effective);
+    stages.insert("effective".into(), effective);
 
     if let Some(stage) = telescope_stage {
         stages.insert("telescope".into(), stage);
@@ -1038,7 +1142,7 @@ fn execute_plan(ctx:&Ctx,mut req:Plan,camera:Camera)->Result<OpOutput> {
             (prepared, id, Some((rp, pop_id)))
         }
         Input::Catalog(c) => {
-            let (s,_) = c.scan(ctx,ctx.exec.max_stars,catalog_budget,false,retains(RetainKind::Source)).map_err(|e| e.under("/source"))?;
+            let (s, _) = c.scan(ctx, ctx.exec.max_stars, catalog_budget, false, retains(RetainKind::Source)).map_err(|e| e.under("/source"))?;
             let mut summary = catalog::summary(&s);
             let id = if retains(RetainKind::Source) {
                 let a = super::source::put_source(ctx, s.clone(), vec![])?;
@@ -1094,7 +1198,8 @@ fn execute_plan(ctx:&Ctx,mut req:Plan,camera:Camera)->Result<OpOutput> {
     for (i, obs) in req.observations.iter_mut().enumerate() {
         let band_psf = match obs.psf.take() {
             Some(spec) => {
-                let (resolved, stage) = resolve_psf_spec(ctx, spec, geometry.pixel_scale_arcsec, retains(RetainKind::Psf), &format!("/observations/{i}/psf"), &mut artifacts)?;
+                let (resolved, stage) =
+                    resolve_psf_spec(ctx, spec, geometry.pixel_scale_arcsec, retains(RetainKind::Psf), &format!("/observations/{i}/psf"), &mut artifacts)?;
                 if stage["kind"] == "reference" {
                     reference_stages.push(json!({"bandpass":obs.bandpass,"psf":stage}));
                 }
@@ -1114,23 +1219,22 @@ fn execute_plan(ctx:&Ctx,mut req:Plan,camera:Camera)->Result<OpOutput> {
     //    brackets ONCE across all requested bands!) followed by parallel
     //    per-band smooth + convolve + noise + store + direct in-memory exports.
     if req.render.output_unit.is_some() && !magnitude_system.eq_ignore_ascii_case("AB") {
-        return Err(Error::new(artpop_core::ErrorCode::UnitMismatch,"MJy/sr requires AB magnitudes.").at("/render/output_unit"));
+        return Err(Error::new(artpop_core::ErrorCode::UnitMismatch, "MJy/sr requires AB magnitudes.").at("/render/output_unit"));
     }
-    check_systems(Some(magnitude_system),inst_built.as_ref(),prepared_inline.as_ref())?;
+    check_systems(Some(magnitude_system), inst_built.as_ref(), prepared_inline.as_ref())?;
     let mut band_specs: Vec<(usize, f64)> = Vec::with_capacity(req.observations.len());
     for (i, obs) in req.observations.iter().enumerate() {
         let p = format!("/observations/{i}");
-        let bi = artpop_core::filters::find_band(bands, &obs.bandpass)
-            .ok_or_else(|| Error::unknown_filter(&format!("{p}/bandpass"), &obs.bandpass, bands))?;
+        let bi = artpop_core::filters::find_band(bands, &obs.bandpass).ok_or_else(|| Error::unknown_filter(&format!("{p}/bandpass"), &obs.bandpass, bands))?;
         let scale = scales[i];
         band_specs.push((bi, scale));
     }
 
     let t_dep = std::time::Instant::now();
-    let mut deposited = prepared.deposit(ctx,geometry,&band_specs,sampling)?;
+    let mut deposited = prepared.deposit(ctx, geometry, &band_specs, sampling)?;
     // Optional foreground/field inline stars deposited directly on top of every band before PSF convolution.
     let mut inline_meta: Option<Value> = None;
-    let mut inline_flux = vec![(0.,0.); band_specs.len()];
+    let mut inline_flux = vec![(0., 0.); band_specs.len()];
     if let Some(ref inl) = prepared_inline {
         let mut deposited_count = 0u64;
         if !inl.xs.is_empty() {
@@ -1483,10 +1587,13 @@ fn execute_plan(ctx:&Ctx,mut req:Plan,camera:Camera)->Result<OpOutput> {
     }
 
     if field.is_some() {
-        let dominant: Vec<_> = observations.iter().filter_map(|obs| {
-            let fraction = obs["summary"]["field_flux_fraction_before_dust"].as_f64()?;
-            (fraction > 0.8).then(|| format!("{} ({:.1}%)", obs["bandpass"].as_str().unwrap(), 100. * fraction))
-        }).collect();
+        let dominant: Vec<_> = observations
+            .iter()
+            .filter_map(|obs| {
+                let fraction = obs["summary"]["field_flux_fraction_before_dust"].as_f64()?;
+                (fraction > 0.8).then(|| format!("{} ({:.1}%)", obs["bandpass"].as_str().unwrap(), 100. * fraction))
+            })
+            .collect();
         if !dominant.is_empty() {
             ctx.warn("FIELD_DOMINATES", format!(
                 "The field supplies over 80% of the in-frame light before foreground extinction and convolution in {}. Check the target luminosity, bright-star counts and field magnitude limits.",
@@ -1512,8 +1619,17 @@ fn execute_plan(ctx:&Ctx,mut req:Plan,camera:Camera)->Result<OpOutput> {
             });
         }
         let identity_3band = matches!(rgb_spec.preset, RgbPreset::Lupton) && band_inputs.len() == 3 && adv.hue_range.is_none();
-        let (png, diag) = artpop_io::preview::render_multiband_rgb(&band_inputs, identity_3band, *q, *stretch, rgb_spec.options.minimum, rgb_spec.origin, rgb_spec.max_size.clamp(16, 8192), adv)
-            .map_err(|e| e.under("/outputs/rgb"))?;
+        let (png, diag) = artpop_io::preview::render_multiband_rgb(
+            &band_inputs,
+            identity_3band,
+            *q,
+            *stretch,
+            rgb_spec.options.minimum,
+            rgb_spec.origin,
+            rgb_spec.max_size.clamp(16, 8192),
+            adv,
+        )
+        .map_err(|e| e.under("/outputs/rgb"))?;
         let rgb_scales: Vec<f64> = band_inputs.iter().map(|b| b.scale).collect();
         for (code, msg) in collect_rgb_warnings(&[], &rgb_scales, adv, &diag) {
             ctx.warn(code, msg);
@@ -1525,10 +1641,7 @@ fn execute_plan(ctx:&Ctx,mut req:Plan,camera:Camera)->Result<OpOutput> {
             rgb_path_out = Some(format!("{dir_raw}/{}", rgb_spec.filename));
         }
         if retain_obs || out_dir_path.is_none() {
-            let obs_inputs: Vec<String> = indices
-                .iter()
-                .filter_map(|&idx| observations[idx]["observation_artifact_id"].as_str().map(String::from))
-                .collect();
+            let obs_inputs: Vec<String> = indices.iter().filter_map(|&idx| observations[idx]["observation_artifact_id"].as_str().map(String::from)).collect();
             let pmeta = json!({
                 "bands": band_names,
                 "preset": rgb_spec.preset,
@@ -1540,7 +1653,13 @@ fn execute_plan(ctx:&Ctx,mut req:Plan,camera:Camera)->Result<OpOutput> {
                 "diagnostics": diag,
                 "media_type": "image/png"
             });
-            let (pr, _) = store.put(Bundle { kind: "preview", created_by: "image.rgb".into(), inputs: obs_inputs, metadata: pmeta, members: vec![Member::file("png", png, "image/png")] })?;
+            let (pr, _) = store.put(Bundle {
+                kind: "preview",
+                created_by: "image.rgb".into(),
+                inputs: obs_inputs,
+                metadata: pmeta,
+                members: vec![Member::file("png", png, "image/png")],
+            })?;
             rgb_preview_id = Some(pr.artifact_id.clone());
             artifacts.push(pr);
         }

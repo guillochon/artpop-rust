@@ -144,8 +144,7 @@ impl Catalog {
             }
         }
         let stripped = strip_nircam(name);
-        if self.by_name.get(stripped).is_some_and(|&i| self.filters[i].system == "JWST")
-        {
+        if self.by_name.get(stripped).is_some_and(|&i| self.filters[i].system == "JWST") {
             return stripped;
         }
         name
@@ -265,7 +264,10 @@ impl FilterCurve {
     pub fn validate(&self) -> Result<()> {
         let n = self.wavelength_angstrom.len();
         if n < 2 || n != self.transmission.len() {
-            return Err(Error::new(ErrorCode::ShapeMismatch, format!("Filter curve '{}' needs at least two wavelength/transmission pairs of equal length.", self.name)));
+            return Err(Error::new(
+                ErrorCode::ShapeMismatch,
+                format!("Filter curve '{}' needs at least two wavelength/transmission pairs of equal length.", self.name),
+            ));
         }
         crate::error::require_finite(&self.wavelength_angstrom, "/wavelength", "wavelength")?;
         crate::error::require_finite(&self.transmission, "/transmission", "transmission")?;

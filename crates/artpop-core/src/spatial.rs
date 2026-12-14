@@ -266,7 +266,15 @@ impl Model {
                 crate::error::require_positive(*scale_radius, &format!("{path}/scale_radius"), "Scale radius")?;
             }
             Model::King { x0, y0, amplitude, core_radius, tidal_radius, ellip, theta } => {
-                finite(&[("x0", *x0), ("y0", *y0), ("amplitude", *amplitude), ("core_radius", *core_radius), ("tidal_radius", *tidal_radius), ("ellip", *ellip), ("theta", *theta)])?;
+                finite(&[
+                    ("x0", *x0),
+                    ("y0", *y0),
+                    ("amplitude", *amplitude),
+                    ("core_radius", *core_radius),
+                    ("tidal_radius", *tidal_radius),
+                    ("ellip", *ellip),
+                    ("theta", *theta),
+                ])?;
                 crate::error::require_positive(*core_radius, &format!("{path}/core_radius"), "King core radius")?;
                 crate::error::require_positive(*tidal_radius, &format!("{path}/tidal_radius"), "King tidal radius")?;
                 if *tidal_radius <= *core_radius {
@@ -302,7 +310,22 @@ impl Model {
                 finite(&[("x0", *x0), ("y0", *y0), ("amplitude", *amplitude)])?;
                 crate::error::require_positive(*sigma, &format!("{path}/sigma"), "Gaussian sigma")?;
             }
-            Model::Spiral { x0, y0, amplitude, scale_radius, arms, pitch_deg, arm_contrast, ellip, theta, inner_taper, clumpiness, outer_radius, arm_start_radius, flocculence } => {
+            Model::Spiral {
+                x0,
+                y0,
+                amplitude,
+                scale_radius,
+                arms,
+                pitch_deg,
+                arm_contrast,
+                ellip,
+                theta,
+                inner_taper,
+                clumpiness,
+                outer_radius,
+                arm_start_radius,
+                flocculence,
+            } => {
                 finite(&[
                     ("x0", *x0),
                     ("y0", *y0),
@@ -396,7 +419,19 @@ impl Model {
                     (f64::INFINITY, f64::INFINITY)
                 };
                 (
-                    PreparedKind::Sersic { x0, y0, amplitude, neg_bn: -bn, c_r: c * inv_r, s_r: s * inv_r, neg_s_b: -s * inv_b, c_b: c * inv_b, pow, half_x, half_y },
+                    PreparedKind::Sersic {
+                        x0,
+                        y0,
+                        amplitude,
+                        neg_bn: -bn,
+                        c_r: c * inv_r,
+                        s_r: s * inv_r,
+                        neg_s_b: -s * inv_b,
+                        c_b: c * inv_b,
+                        pow,
+                        half_x,
+                        half_y,
+                    },
                     Vec::new(),
                 )
             }
@@ -416,7 +451,19 @@ impl Model {
                 let half_x = tidal_radius * (c * c + q * q * s * s).sqrt();
                 let half_y = tidal_radius * (s * s + q * q * c * c).sqrt();
                 (
-                    PreparedKind::King { x0, y0, scale, inv_sqrt_1_xt, xt, c_r: c * inv_r, s_r: s * inv_r, neg_s_b: -s * inv_b, c_b: c * inv_b, half_x, half_y },
+                    PreparedKind::King {
+                        x0,
+                        y0,
+                        scale,
+                        inv_sqrt_1_xt,
+                        xt,
+                        c_r: c * inv_r,
+                        s_r: s * inv_r,
+                        neg_s_b: -s * inv_b,
+                        c_b: c * inv_b,
+                        half_x,
+                        half_y,
+                    },
                     Vec::new(),
                 )
             }
@@ -432,7 +479,11 @@ impl Model {
                     if scale_height * tan_i <= 1.5 * scale_radius {
                         DiskProjection::InclinedLow { inv_cos: 1.0 / cos_i, shift: scale_height * tan_i, norm: amplitude / (2.0 * cos_i) }
                     } else {
-                        DiskProjection::InclinedHigh { inv_sin: 1.0 / sin_i, z_slope: scale_radius / (scale_height * tan_i), norm: amplitude * scale_radius / (2.0 * scale_height * sin_i) }
+                        DiskProjection::InclinedHigh {
+                            inv_sin: 1.0 / sin_i,
+                            z_slope: scale_radius / (scale_height * tan_i),
+                            norm: amplitude * scale_radius / (2.0 * scale_height * sin_i),
+                        }
                     }
                 };
                 let z_max = match vertical_profile {
@@ -469,7 +520,22 @@ impl Model {
             Model::Gaussian { x0, y0, amplitude, sigma } => {
                 (PreparedKind::Gaussian { x0, y0, amplitude, sigma, neg_inv_2s2: -0.5 / (sigma * sigma) }, Vec::new())
             }
-            Model::Spiral { x0, y0, amplitude, scale_radius, arms, pitch_deg, arm_contrast, ellip, theta, inner_taper, clumpiness, outer_radius, arm_start_radius, flocculence } => {
+            Model::Spiral {
+                x0,
+                y0,
+                amplitude,
+                scale_radius,
+                arms,
+                pitch_deg,
+                arm_contrast,
+                ellip,
+                theta,
+                inner_taper,
+                clumpiness,
+                outer_radius,
+                arm_start_radius,
+                flocculence,
+            } => {
                 let (s, c) = theta.sin_cos();
                 let q = 1.0 - ellip;
                 let inv_r = 1.0 / scale_radius;
@@ -621,16 +687,7 @@ fn gl16_panels(lo: f64, hi: f64, cuts: &[f64], f: &impl Fn(f64) -> f64) -> f64 {
 
 #[inline]
 #[allow(clippy::too_many_arguments)]
-fn eval_disk_local(
-    xm: f64,
-    ym: f64,
-    amplitude: f64,
-    scale_radius: f64,
-    inv_hr: f64,
-    inv_hz: f64,
-    vp: VerticalProfile,
-    proj: DiskProjection,
-) -> f64 {
+fn eval_disk_local(xm: f64, ym: f64, amplitude: f64, scale_radius: f64, inv_hr: f64, inv_hz: f64, vp: VerticalProfile, proj: DiskProjection) -> f64 {
     match proj {
         DiskProjection::FaceOn => amplitude * fastmath::exp_f64(-xm.hypot(ym) * inv_hr),
         DiskProjection::EdgeOn => {
@@ -795,7 +852,11 @@ impl PreparedModel {
                 clip_bbox(x0, y0, r, r, width, height)
             }
             PreparedKind::Constant { .. } => {
-                if width > 0 && height > 0 { Some((0, width, 0, height)) } else { None }
+                if width > 0 && height > 0 {
+                    Some((0, width, 0, height))
+                } else {
+                    None
+                }
             }
             PreparedKind::Sum => {
                 let mut acc: Option<(usize, usize, usize, usize)> = None;
@@ -861,7 +922,24 @@ impl PreparedModel {
                 let dy = y - y0;
                 amplitude * fastmath::exp_f64((dx * dx + dy * dy) * neg_inv_2s2)
             }
-            PreparedKind::Spiral { x0, y0, amplitude, arms, winding, arm_contrast, inv_taper2, clumpiness, outer_radius, inv_arm_start2, flocculence, c_r, s_r, neg_s_b, c_b, .. } => {
+            PreparedKind::Spiral {
+                x0,
+                y0,
+                amplitude,
+                arms,
+                winding,
+                arm_contrast,
+                inv_taper2,
+                clumpiness,
+                outer_radius,
+                inv_arm_start2,
+                flocculence,
+                c_r,
+                s_r,
+                neg_s_b,
+                c_b,
+                ..
+            } => {
                 let dx = x - x0;
                 let dy = y - y0;
                 let u = dx.mul_add(c_r, dy * s_r);
@@ -954,50 +1032,54 @@ impl PreparedModel {
     // pixel, then integrate along the major axis. A thin ridge can otherwise
     // fall between quadrature nodes far from the center.
     fn edge_on_pixel(&self, dx: f64, dy: f64) -> f64 {
-        let PreparedKind::Disk {cos_t:c, sin_t:s, vertical_profile, amplitude, scale_radius:r, inv_hz, ..} = self.kind else {unreachable!()};
-        let mid = dx*c+dy*s;
-        let half = 0.5*(s.abs()+c.abs());
-        let lo=(mid-half).max(-32.*r);
-        let hi=(mid+half).min(32.*r);
-        if lo>=hi || ((dy*c-dx*s).abs()-half)*inv_hz>32. { return 0.; }
-        let integral=|z:f64| match vertical_profile {
-            VerticalProfile::Exponential => -z.signum()*(-z.abs()).exp_m1(),
+        let PreparedKind::Disk { cos_t: c, sin_t: s, vertical_profile, amplitude, scale_radius: r, inv_hz, .. } = self.kind else { unreachable!() };
+        let mid = dx * c + dy * s;
+        let half = 0.5 * (s.abs() + c.abs());
+        let lo = (mid - half).max(-32. * r);
+        let hi = (mid + half).min(32. * r);
+        if lo >= hi || ((dy * c - dx * s).abs() - half) * inv_hz > 32. {
+            return 0.;
+        }
+        let integral = |z: f64| match vertical_profile {
+            VerticalProfile::Exponential => -z.signum() * (-z.abs()).exp_m1(),
             VerticalProfile::Sech2 => z.tanh(),
         };
         // Intersect x and y bounds at fixed major coordinate. If a bound
         // is parallel to the chord it was already handled by lo/hi.
-        let bounds=|offset:f64, slope:f64| {
-            if slope.abs()<1e-15 { return (f64::NEG_INFINITY,f64::INFINITY); }
-            let a=(offset-0.5)/slope;
-            let b=(offset+0.5)/slope;
-            (a.min(b),a.max(b))
+        let bounds = |offset: f64, slope: f64| {
+            if slope.abs() < 1e-15 {
+                return (f64::NEG_INFINITY, f64::INFINITY);
+            }
+            let a = (offset - 0.5) / slope;
+            let b = (offset + 0.5) / slope;
+            (a.min(b), a.max(b))
         };
-        let chord=|u:f64| {
-            let (a,b)=bounds(dx-u*c,-s);
-            let (d,e)=bounds(dy-u*s,c);
-            let width=integral(b.min(e)*inv_hz)-integral(a.max(d)*inv_hz);
-            amplitude*r*crate::special::x_bessel_k1(u.abs()/r)*width.max(0.)
+        let chord = |u: f64| {
+            let (a, b) = bounds(dx - u * c, -s);
+            let (d, e) = bounds(dy - u * s, c);
+            let width = integral(b.min(e) * inv_hz) - integral(a.max(d) * inv_hz);
+            amplitude * r * crate::special::x_bessel_k1(u.abs() / r) * width.max(0.)
         };
         // Break at projected corners, the mid-plane crossings and the cusp.
-        let diff=0.5*(c.abs()-s.abs());
-        let cuts=[mid-diff, mid+diff,(dx-0.5)/c,(dx+0.5)/c,(dy-0.5)/s,(dy+0.5)/s,0.];
-        gl16_panels(lo,hi,&cuts,&chord)
+        let diff = 0.5 * (c.abs() - s.abs());
+        let cuts = [mid - diff, mid + diff, (dx - 0.5) / c, (dx + 0.5) / c, (dy - 0.5) / s, (dy + 0.5) / s, 0.];
+        gl16_panels(lo, hi, &cuts, &chord)
     }
 
     fn add_compact_row(&self, y: f64, start: usize, out: &mut [f64]) -> f64 {
-        if let PreparedKind::Disk {x0,y0,scale_radius,inv_hz,proj:DiskProjection::EdgeOn,..}=self.kind
-            && scale_radius.min(1./inv_hz)<=6. {
-            let mut sum=0.;
-            for (i,dst) in out.iter_mut().enumerate() {
-                let value=self.edge_on_pixel((start+i) as f64-x0,y-y0);
-                *dst+=value;
-                sum+=value;
+        if let PreparedKind::Disk { x0, y0, scale_radius, inv_hz, proj: DiskProjection::EdgeOn, .. } = self.kind
+            && scale_radius.min(1. / inv_hz) <= 6.
+        {
+            let mut sum = 0.;
+            for (i, dst) in out.iter_mut().enumerate() {
+                let value = self.edge_on_pixel((start + i) as f64 - x0, y - y0);
+                *dst += value;
+                sum += value;
             }
             return sum;
         }
         let (x0, y0, minor, metric, radius) = match self.kind {
-            PreparedKind::Plummer { x0, y0, scale_radius, .. } =>
-                (x0, y0, scale_radius, [0.5, 0., 0., 0.5], 12.),
+            PreparedKind::Plummer { x0, y0, scale_radius, .. } => (x0, y0, scale_radius, [0.5, 0., 0., 0.5], 12.),
             PreparedKind::King { x0, y0, c_r, s_r, neg_s_b, c_b, .. } => {
                 let minor = 1. / neg_s_b.hypot(c_b);
                 let q = minor * c_r.hypot(s_r);
@@ -1013,18 +1095,17 @@ impl PreparedModel {
                 let minor = height.min(scale_radius);
                 let a = 0.5 * minor / scale_radius;
                 let b = 0.5 * minor / height;
-                (x0, y0, minor, [a*cos_t, a*sin_t, -b*sin_t, b*cos_t], (12. * height.max(scale_radius) / minor).min(256.))
+                (x0, y0, minor, [a * cos_t, a * sin_t, -b * sin_t, b * cos_t], (12. * height.max(scale_radius) / minor).min(256.))
             }
             _ => return self.add_row_range(y, start, out),
         };
-        if minor > 6.0 || (y-y0).abs() > radius {
+        if minor > 6.0 || (y - y0).abs() > radius {
             return self.add_row_range(y, start, out);
         }
-        let left = ((x0-radius).ceil() as usize).saturating_sub(start).min(out.len());
-        let right = ((x0+radius+1.).floor() as usize).saturating_sub(start).min(out.len());
-        let mut total = self.add_row_range(y, start, &mut out[..left])
-            + self.add_row_range(y, start+right, &mut out[right..]);
-        let eval = |dx, dy| self.eval(x0+dx,y0+dy);
+        let left = ((x0 - radius).ceil() as usize).saturating_sub(start).min(out.len());
+        let right = ((x0 + radius + 1.).floor() as usize).saturating_sub(start).min(out.len());
+        let mut total = self.add_row_range(y, start, &mut out[..left]) + self.add_row_range(y, start + right, &mut out[right..]);
+        let eval = |dx, dy| self.eval(x0 + dx, y0 + dy);
         for (j, dst) in out[left..right].iter_mut().enumerate() {
             let dx = (start + left + j) as f64 - x0;
             let dy = y - y0;
@@ -1050,8 +1131,7 @@ impl PreparedModel {
         }
         let left = ((x0 - radius).ceil() as usize).saturating_sub(x_start).min(out.len());
         let right = ((x0 + radius + 1.0).floor() as usize).saturating_sub(x_start).min(out.len());
-        let mut total = self.add_row_range(y, x_start, &mut out[..left])
-            + self.add_row_range(y, x_start + right, &mut out[right..]);
+        let mut total = self.add_row_range(y, x_start, &mut out[..left]) + self.add_row_range(y, x_start + right, &mut out[right..]);
         // Distances in the circularized profile, scaled to minor-axis
         // pixels. Bound the refinement work for nearly singular ellipses.
         let metric = [c_r * minor, s_r * minor, neg_s_b * minor, c_b * minor];
@@ -1075,9 +1155,7 @@ impl PreparedModel {
     // Tensor-product two-point Gauss quadrature, recursively refining only
     // cells near the cusp. A fixed supersampling factor misses tiny profiles
     // between nodes and can overcount by orders of magnitude at integer centers.
-    fn integrate_core(
-        dx: f64, dy: f64, side: f64, min_side: f64, metric: [f64; 4], eval: &impl Fn(f64, f64) -> f64,
-    ) -> f64 {
+    fn integrate_core(dx: f64, dy: f64, side: f64, min_side: f64, metric: [f64; 4], eval: &impl Fn(f64, f64) -> f64) -> f64 {
         let [a, b, c, d] = metric;
         let u = a * dx + b * dy;
         let v = c * dx + d * dy;
@@ -1092,7 +1170,7 @@ impl PreparedModel {
             integral
         } else {
             let h = side * (0.5 / 3.0_f64.sqrt());
-            0.25 * side * side * (eval(dx-h, dy-h) + eval(dx+h, dy-h) + eval(dx-h, dy+h) + eval(dx+h, dy+h))
+            0.25 * side * side * (eval(dx - h, dy - h) + eval(dx + h, dy - h) + eval(dx - h, dy + h) + eval(dx + h, dy + h))
         }
     }
 
@@ -1250,7 +1328,24 @@ impl PreparedModel {
                     sum += val;
                 }
             }
-            PreparedKind::Spiral { x0, y0, amplitude, arms, winding, arm_contrast, inv_taper2, clumpiness, outer_radius, inv_arm_start2, flocculence, c_r, s_r, neg_s_b, c_b, .. } => {
+            PreparedKind::Spiral {
+                x0,
+                y0,
+                amplitude,
+                arms,
+                winding,
+                arm_contrast,
+                inv_taper2,
+                clumpiness,
+                outer_radius,
+                inv_arm_start2,
+                flocculence,
+                c_r,
+                s_r,
+                neg_s_b,
+                c_b,
+                ..
+            } => {
                 let dy = y - y0;
                 let u0 = dy * s_r + (x0_f - x0) * c_r;
                 let v0 = dy * c_b + (x0_f - x0) * neg_s_b;
@@ -1418,11 +1513,8 @@ impl Categorical {
                 let total = cdf[n - 1];
                 let guide_bins = n.clamp(1, 1 << 17); // up to 512 KiB guide table in L2/L3
                 let inv_g = total / guide_bins as f64;
-                let mut guide: Vec<u32> = (0..guide_bins + 1)
-                    .into_par_iter()
-                    .with_min_len(1024)
-                    .map(|k| cdf.partition_point(|c| *c <= k as f64 * inv_g) as u32)
-                    .collect();
+                let mut guide: Vec<u32> =
+                    (0..guide_bins + 1).into_par_iter().with_min_len(1024).map(|k| cdf.partition_point(|c| *c <= k as f64 * inv_g) as u32).collect();
                 guide[guide_bins] = n as u32;
                 Categorical::Cdf { cdf, total, guide, guide_bins, last_positive }
             }
@@ -1538,9 +1630,11 @@ pub fn apply_outside(xs: Vec<f64>, ys: Vec<f64>, coords: Coordinates, width: usi
     let inside: Vec<bool> = xs.par_iter().zip(ys.par_iter()).with_min_len(mem::PAR_CHUNK).map(|(x, y)| coords.inside(*x, *y, width, height)).collect();
     let outside = inside.par_iter().filter(|v| !**v).count();
     match policy {
-        OutsidePolicy::Error if outside > 0 => Err(Error::new(ErrorCode::OutOfDomain, format!("{outside} of {n} sampled positions fall outside the {width}x{height} frame."))
-            .at("/outside")
-            .with_details(serde_json::json!({ "outside": outside, "generated": n, "alternatives": ["drop", "retain_marked"] }))),
+        OutsidePolicy::Error if outside > 0 => {
+            Err(Error::new(ErrorCode::OutOfDomain, format!("{outside} of {n} sampled positions fall outside the {width}x{height} frame."))
+                .at("/outside")
+                .with_details(serde_json::json!({ "outside": outside, "generated": n, "alternatives": ["drop", "retain_marked"] })))
+        }
         OutsidePolicy::Drop => {
             let mut p = Positions { generated: n as u64, ..Default::default() };
             let mut index = Vec::new();
@@ -1578,7 +1672,16 @@ pub struct Draws<'a> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn sample_grid(grid: &WeightGrid, method: CategoricalMethod, count: usize, image: (usize, usize), offset: (f64, f64), coords: Coordinates, policy: OutsidePolicy, draws: Draws) -> Result<Positions> {
+pub fn sample_grid(
+    grid: &WeightGrid,
+    method: CategoricalMethod,
+    count: usize,
+    image: (usize, usize),
+    offset: (f64, f64),
+    coords: Coordinates,
+    policy: OutsidePolicy,
+    draws: Draws,
+) -> Result<Positions> {
     let cat = Categorical::new(grid, method);
     sample_categorical(&cat, (grid.width, grid.height), count, image, offset, coords, policy, draws)
 }
@@ -1586,7 +1689,16 @@ pub fn sample_grid(grid: &WeightGrid, method: CategoricalMethod, count: usize, i
 /// Sample positions from a prebuilt [`Categorical`] table, computing `(x, y)`
 /// directly without an intermediate `cells` array.
 #[allow(clippy::too_many_arguments)]
-pub fn sample_categorical(cat: &Categorical, grid_shape: (usize, usize), count: usize, image: (usize, usize), offset: (f64, f64), coords: Coordinates, policy: OutsidePolicy, draws: Draws) -> Result<Positions> {
+pub fn sample_categorical(
+    cat: &Categorical,
+    grid_shape: (usize, usize),
+    count: usize,
+    image: (usize, usize),
+    offset: (f64, f64),
+    coords: Coordinates,
+    policy: OutsidePolicy,
+    draws: Draws,
+) -> Result<Positions> {
     let sx = grid_shift(coords, grid_shape.0, image.0) - offset.0;
     let sy = grid_shift(coords, grid_shape.1, image.1) - offset.1;
     let gw = grid_shape.0;
@@ -1603,7 +1715,17 @@ pub fn sample_categorical(cat: &Categorical, grid_shape: (usize, usize), count: 
 
 /// Draw one logical block `block_idx` of categorical grid positions into `xs`/`ys`.
 #[allow(clippy::too_many_arguments)]
-pub fn sample_categorical_block(cat: &Categorical, grid_shape: (usize, usize), image: (usize, usize), offset: (f64, f64), coords: Coordinates, draws: Draws, block_idx: usize, xs: &mut [f64], ys: &mut [f64]) {
+pub fn sample_categorical_block(
+    cat: &Categorical,
+    grid_shape: (usize, usize),
+    image: (usize, usize),
+    offset: (f64, f64),
+    coords: Coordinates,
+    draws: Draws,
+    block_idx: usize,
+    xs: &mut [f64],
+    ys: &mut [f64],
+) {
     let sx = grid_shift(coords, grid_shape.0, image.0) - offset.0;
     let sy = grid_shift(coords, grid_shape.1, image.1) - offset.1;
     let gw = grid_shape.0;
@@ -1621,7 +1743,15 @@ pub fn sample_categorical_block(cat: &Categorical, grid_shape: (usize, usize), i
 
 /// Projected Plummer positions from the 3D radius `a / sqrt(u^(-2/3) - 1)`
 /// with isotropic directions (ArtPop `plummer_xy`).
-pub fn sample_plummer(count: usize, scale_radius_pix: f64, image: (usize, usize), offset: (f64, f64), coords: Coordinates, policy: OutsidePolicy, draws: Draws) -> Result<Positions> {
+pub fn sample_plummer(
+    count: usize,
+    scale_radius_pix: f64,
+    image: (usize, usize),
+    offset: (f64, f64),
+    coords: Coordinates,
+    policy: OutsidePolicy,
+    draws: Draws,
+) -> Result<Positions> {
     crate::error::require_positive(scale_radius_pix, "/scale_radius", "Plummer scale radius")?;
     let (cx, cy) = match coords {
         Coordinates::PixelCentersV1 => coords.model_center(image.0, image.1),
@@ -1653,7 +1783,16 @@ fn fill_plummer(st: &mut crate::rng::Stream, scale_radius_pix: f64, ox: f64, oy:
 
 /// Draw one logical block `block_idx` of Plummer positions into `xs`/`ys`.
 #[allow(clippy::too_many_arguments)]
-pub fn sample_plummer_block(scale_radius_pix: f64, image: (usize, usize), offset: (f64, f64), coords: Coordinates, draws: Draws, block_idx: usize, xs: &mut [f64], ys: &mut [f64]) {
+pub fn sample_plummer_block(
+    scale_radius_pix: f64,
+    image: (usize, usize),
+    offset: (f64, f64),
+    coords: Coordinates,
+    draws: Draws,
+    block_idx: usize,
+    xs: &mut [f64],
+    ys: &mut [f64],
+) {
     let (cx, cy) = match coords {
         Coordinates::PixelCentersV1 => coords.model_center(image.0, image.1),
         Coordinates::ArtPop012 => (image.0 as f64 / 2.0, image.1 as f64 / 2.0),
@@ -1750,7 +1889,18 @@ fn fill_king(st: &mut crate::rng::Stream, rc: f64, rt: f64, ellip: f64, theta_ra
 
 /// Exact continuous 2D empirical King (1962) sampling with optional ellipticity and rotation.
 #[allow(clippy::too_many_arguments)]
-pub fn sample_king(count: usize, core_radius_pix: f64, tidal_radius_pix: f64, ellip: f64, theta_rad: f64, image: (usize, usize), offset: (f64, f64), coords: Coordinates, policy: OutsidePolicy, draws: Draws) -> Result<Positions> {
+pub fn sample_king(
+    count: usize,
+    core_radius_pix: f64,
+    tidal_radius_pix: f64,
+    ellip: f64,
+    theta_rad: f64,
+    image: (usize, usize),
+    offset: (f64, f64),
+    coords: Coordinates,
+    policy: OutsidePolicy,
+    draws: Draws,
+) -> Result<Positions> {
     crate::error::require_positive(core_radius_pix, "/core_radius", "King core radius")?;
     crate::error::require_positive(tidal_radius_pix, "/tidal_radius", "King tidal radius")?;
     if tidal_radius_pix <= core_radius_pix {
@@ -1770,7 +1920,19 @@ pub fn sample_king(count: usize, core_radius_pix: f64, tidal_radius_pix: f64, el
 
 /// Draw one logical block `block_idx` of King positions into `xs`/`ys`.
 #[allow(clippy::too_many_arguments)]
-pub fn sample_king_block(core_radius_pix: f64, tidal_radius_pix: f64, ellip: f64, theta_rad: f64, image: (usize, usize), offset: (f64, f64), coords: Coordinates, draws: Draws, block_idx: usize, xs: &mut [f64], ys: &mut [f64]) {
+pub fn sample_king_block(
+    core_radius_pix: f64,
+    tidal_radius_pix: f64,
+    ellip: f64,
+    theta_rad: f64,
+    image: (usize, usize),
+    offset: (f64, f64),
+    coords: Coordinates,
+    draws: Draws,
+    block_idx: usize,
+    xs: &mut [f64],
+    ys: &mut [f64],
+) {
     let (cx, cy) = coords.model_center(image.0, image.1);
     let block = format!("block{block_idx}");
     let mut all: Vec<&str> = Vec::with_capacity(draws.keys.len() + 1);
@@ -1932,7 +2094,17 @@ mod tests {
         w[3 * 4 + 1] = 2.0;
         let g = WeightGrid::from_weights(4, 5, w).unwrap();
         for method in [CategoricalMethod::Cdf, CategoricalMethod::Alias] {
-            let p = sample_grid(&g, method, 50, (4, 5), (0.0, 0.0), Coordinates::PixelCentersV1, OutsidePolicy::Error, Draws { seed: Seed(1), stage: "p", keys: &[] }).unwrap();
+            let p = sample_grid(
+                &g,
+                method,
+                50,
+                (4, 5),
+                (0.0, 0.0),
+                Coordinates::PixelCentersV1,
+                OutsidePolicy::Error,
+                Draws { seed: Seed(1), stage: "p", keys: &[] },
+            )
+            .unwrap();
             assert!(p.x.iter().all(|x| *x == 1.0) && p.y.iter().all(|y| *y == 3.0));
         }
     }
@@ -1947,13 +2119,45 @@ mod tests {
     #[test]
     fn fractional_offsets_and_outside_policy() {
         let g = WeightGrid::from_weights(5, 5, vec![1.0; 25]).unwrap();
-        let p = sample_grid(&g, CategoricalMethod::Cdf, 1000, (5, 5), (0.5, 0.0), Coordinates::PixelCentersV1, OutsidePolicy::RetainMarked, Draws { seed: Seed(2), stage: "p", keys: &[] }).unwrap();
+        let p = sample_grid(
+            &g,
+            CategoricalMethod::Cdf,
+            1000,
+            (5, 5),
+            (0.5, 0.0),
+            Coordinates::PixelCentersV1,
+            OutsidePolicy::RetainMarked,
+            Draws { seed: Seed(2), stage: "p", keys: &[] },
+        )
+        .unwrap();
         assert!(p.x.iter().all(|x| x.fract() == 0.5));
         // Column x = 4.5 is outside [-0.5, 4.5).
         let outside = p.x.iter().filter(|x| **x >= 4.5).count() as u64;
         assert_eq!(outside, p.outside_count());
-        assert!(sample_grid(&g, CategoricalMethod::Cdf, 1000, (5, 5), (0.5, 0.0), Coordinates::PixelCentersV1, OutsidePolicy::Error, Draws { seed: Seed(2), stage: "p", keys: &[] }).is_err());
-        let d = sample_grid(&g, CategoricalMethod::Cdf, 1000, (5, 5), (0.5, 0.0), Coordinates::PixelCentersV1, OutsidePolicy::Drop, Draws { seed: Seed(2), stage: "p", keys: &[] }).unwrap();
+        assert!(
+            sample_grid(
+                &g,
+                CategoricalMethod::Cdf,
+                1000,
+                (5, 5),
+                (0.5, 0.0),
+                Coordinates::PixelCentersV1,
+                OutsidePolicy::Error,
+                Draws { seed: Seed(2), stage: "p", keys: &[] }
+            )
+            .is_err()
+        );
+        let d = sample_grid(
+            &g,
+            CategoricalMethod::Cdf,
+            1000,
+            (5, 5),
+            (0.5, 0.0),
+            Coordinates::PixelCentersV1,
+            OutsidePolicy::Drop,
+            Draws { seed: Seed(2), stage: "p", keys: &[] },
+        )
+        .unwrap();
         assert_eq!(d.x.len() as u64 + outside, 1000);
     }
 
@@ -2017,27 +2221,52 @@ mod tests {
         use std::f64::consts::PI;
         let sum = |m: Model| {
             let p = m.prepare().unwrap();
-            (0..65).map(|y| p.add_smooth_row_range(y as f64, 0, &mut [0.;65])).sum::<f64>()
+            (0..65).map(|y| p.add_smooth_row_range(y as f64, 0, &mut [0.; 65])).sum::<f64>()
         };
-        for theta in [0.,0.15,0.7,PI/2.] {
-            let flux=sum(Model::Disk {x0:32.4,y0:32.49,amplitude:1./(8.*PI),scale_radius:2.,scale_height:0.0001,
-                inclination_deg:90.,theta,vertical_profile:VerticalProfile::Exponential});
-            assert!((flux-1.).abs()<0.001,"thin disk {theta} {flux}");
+        for theta in [0., 0.15, 0.7, PI / 2.] {
+            let flux = sum(Model::Disk {
+                x0: 32.4,
+                y0: 32.49,
+                amplitude: 1. / (8. * PI),
+                scale_radius: 2.,
+                scale_height: 0.0001,
+                inclination_deg: 90.,
+                theta,
+                vertical_profile: VerticalProfile::Exponential,
+            });
+            assert!((flux - 1.).abs() < 0.001, "thin disk {theta} {flux}");
         }
-        for (dx,dy) in [(0.,0.),(0.25,-0.33),(0.5,0.5)] {
-            let (x0,y0)=(32.+dx,32.+dy);
+        for (dx, dy) in [(0., 0.), (0.25, -0.33), (0.5, 0.5)] {
+            let (x0, y0) = (32. + dx, 32. + dy);
             for a in [0.01, 0.1, 0.326, 1.] {
-                let plummer = |x0| Model::Plummer {x0,y0,amplitude:1./(PI*a*a),scale_radius:a};
-                for (m,expected) in [(plummer(x0),1.),(plummer(-0.5),0.5)] {
-                    let flux=sum(m);
-                    assert!((flux-expected).abs()<0.002, "Plummer {a} {dx} {dy} {flux}");
+                let plummer = |x0| Model::Plummer { x0, y0, amplitude: 1. / (PI * a * a), scale_radius: a };
+                for (m, expected) in [(plummer(x0), 1.), (plummer(-0.5), 0.5)] {
+                    let flux = sum(m);
+                    assert!((flux - expected).abs() < 0.002, "Plummer {a} {dx} {dy} {flux}");
                 }
-                for theta in [0.,0.7] {
-                    let flux=sum(Model::King {x0,y0,amplitude:1./king_effective_area(a,25.*a,0.4),core_radius:a,tidal_radius:25.*a,ellip:0.4,theta});
-                    assert!((flux-1.).abs()<0.005, "King {a} {theta} {dx} {dy} {flux}");
+                for theta in [0., 0.7] {
+                    let flux = sum(Model::King {
+                        x0,
+                        y0,
+                        amplitude: 1. / king_effective_area(a, 25. * a, 0.4),
+                        core_radius: a,
+                        tidal_radius: 25. * a,
+                        ellip: 0.4,
+                        theta,
+                    });
+                    assert!((flux - 1.).abs() < 0.005, "King {a} {theta} {dx} {dy} {flux}");
                     for vertical_profile in [VerticalProfile::Sech2, VerticalProfile::Exponential] {
-                        let flux=sum(Model::Disk {x0,y0,amplitude:1./(2.*PI*a*a),scale_radius:a,scale_height:a/5.,inclination_deg:90.,theta,vertical_profile});
-                        assert!((flux-1.).abs()<0.005, "disk {a} {theta} {dx} {dy} {vertical_profile:?} {flux}");
+                        let flux = sum(Model::Disk {
+                            x0,
+                            y0,
+                            amplitude: 1. / (2. * PI * a * a),
+                            scale_radius: a,
+                            scale_height: a / 5.,
+                            inclination_deg: 90.,
+                            theta,
+                            vertical_profile,
+                        });
+                        assert!((flux - 1.).abs() < 0.005, "disk {a} {theta} {dx} {dy} {vertical_profile:?} {flux}");
                     }
                 }
             }
@@ -2062,7 +2291,19 @@ mod tests {
         let analytic = 3.0 * king_effective_area(rc, rt, ellip);
         assert!(((g.total - analytic) / analytic).abs() < 5e-3, "num={} analytic={}", g.total, analytic);
         // Continuous sampling respects tidal cutoff and recovers radial distribution.
-        let pos = sample_king(50_000, rc, rt, 0.0, 0.0, (121, 121), (0.0, 0.0), Coordinates::PixelCentersV1, OutsidePolicy::RetainMarked, Draws { seed: Seed(13), stage: "k", keys: &[] }).unwrap();
+        let pos = sample_king(
+            50_000,
+            rc,
+            rt,
+            0.0,
+            0.0,
+            (121, 121),
+            (0.0, 0.0),
+            Coordinates::PixelCentersV1,
+            OutsidePolicy::RetainMarked,
+            Draws { seed: Seed(13), stage: "k", keys: &[] },
+        )
+        .unwrap();
         let mut rs: Vec<f64> = pos.x.iter().zip(&pos.y).map(|(x, y)| (*x - 60.0).hypot(*y - 60.0)).collect();
         assert!(rs.iter().all(|&r| r <= rt + 1e-9));
         rs.sort_by(f64::total_cmp);
@@ -2091,11 +2332,7 @@ mod tests {
                     vertical_profile: vp,
                 };
                 let g = WeightGrid::from_model(&m, 301, 301, 1_000_000).unwrap();
-                assert!(
-                    ((g.total - analytic_total) / analytic_total).abs() < 5e-3,
-                    "vp={vp:?} inc={inc}: num={} analytic={analytic_total}",
-                    g.total
-                );
+                assert!(((g.total - analytic_total) / analytic_total).abs() < 5e-3, "vp={vp:?} inc={inc}: num={} analytic={analytic_total}", g.total);
             }
         }
         // Check exact edge-on profile matches (|x|/h_R) K_1(|x|/h_R) * sech^2(y/h_z) and has constant vertical FWHM along major axis.
@@ -2150,7 +2387,16 @@ mod tests {
             (15.0, 4.0, 80.0, VerticalProfile::Sech2),
             (15.0, 4.0, 80.0, VerticalProfile::Exponential),
         ] {
-            let m = Model::Disk { x0: 0.0, y0: 0.0, amplitude: 1.0, scale_radius: hr_t, scale_height: hz_t, inclination_deg: inc_t, theta: 0.0, vertical_profile: vp };
+            let m = Model::Disk {
+                x0: 0.0,
+                y0: 0.0,
+                amplitude: 1.0,
+                scale_radius: hr_t,
+                scale_height: hz_t,
+                inclination_deg: inc_t,
+                theta: 0.0,
+                vertical_profile: vp,
+            };
             let pm = m.prepare().unwrap();
             let (sin_i, cos_i) = inc_t.to_radians().sin_cos();
             let i0 = pm.eval(0.0, 0.0);
@@ -2226,10 +2472,12 @@ mod tests {
         let v_b = sp.eval(50.0, 51.0);
         assert!(((v_a - v_b) / v_a.max(v_b)).abs() < 0.02, "v_a={v_a} v_b={v_b}");
         // At r = 2.0 * scale_radius (40 px), arm contrast should be strong.
-        let vals: Vec<f64> = (0..36).map(|k| {
-            let a = (k as f64) * std::f64::consts::TAU / 36.0;
-            sp.eval(50.0 + 40.0 * a.cos(), 50.0 + 40.0 * a.sin())
-        }).collect();
+        let vals: Vec<f64> = (0..36)
+            .map(|k| {
+                let a = (k as f64) * std::f64::consts::TAU / 36.0;
+                sp.eval(50.0 + 40.0 * a.cos(), 50.0 + 40.0 * a.sin())
+            })
+            .collect();
         let mn = vals.iter().copied().fold(f64::INFINITY, f64::min);
         let mx = vals.iter().copied().fold(0.0f64, f64::max);
         assert!(mx > 2.0 * mn, "expected strong arm contrast at r=2 h_R: min={mn} max={mx}");
