@@ -252,13 +252,9 @@ impl Reference {
         }
         meta["width"] = json!(k.width);
         meta["height"] = json!(k.height);
-        // A zero from the core fitter means insufficient samples. Do not
-        // report it as a measured zero-width PSF or invent subpixel detail.
-        meta["measured_fwhm_pixels"] = json!((fwhm > 0.).then_some(fwhm));
-        meta["measured_fwhm_arcsec"] = json!((fwhm > 0.).then_some(fwhm * scale));
-        if fwhm == 0. {
-            ctx.warn("PSF_UNDERSAMPLED", format!("{} has too few samples across the reference PSF core for a Gaussian FWHM fit. The measured width is unavailable.", band.filter.filter));
-        }
+        let width = super::super::psf::measured_width(ctx, fwhm);
+        meta["measured_fwhm_pixels"] = json!(width);
+        meta["measured_fwhm_arcsec"] = json!(width.map(|w| w * scale));
         Ok((k, meta.clone(), meta))
     }
 }

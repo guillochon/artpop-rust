@@ -405,42 +405,58 @@ pub fn measure_gaussian_fwhm_pix(img: &Image) -> f64 {
     (8.0 * std::f64::consts::LN_2).sqrt() * lo
 }
 
-/// Solve for the input-pixel Gaussian blur sigma so that after blurring and
-/// `bin_factor` block-sum binning, the PSF reaches `target_fwhm_out_pix`.
-pub fn solve_blur_sigma_for_fwhm(img: &Image, target_fwhm_out_pix: f64, bin_factor: usize) -> Result<(f64, Image)> {
-    crate::error::require_positive(target_fwhm_out_pix, "/target_fwhm", "Target FWHM")?;
-    let base = block_sum_bin(img, bin_factor)?;
-    let base_fwhm = measure_gaussian_fwhm_pix(&base);
-    if base_fwhm >= target_fwhm_out_pix {
-        return Ok((0.0, base));
-    }
-    let mut lo = 0.0f64;
-    let mut hi = (target_fwhm_out_pix * bin_factor as f64).max(1.0);
-    while hi < 200.0 {
-        let b = block_sum_bin(&gaussian_blur(img, hi)?, bin_factor)?;
-        if measure_gaussian_fwhm_pix(&b) >= target_fwhm_out_pix {
-            break;
-        }
-        hi *= 2.0;
-    }
-    let mut best = base;
-    let mut best_sig = 0.0;
-    for _ in 0..24 {
-        let mid = 0.5 * (lo + hi);
-        let b = block_sum_bin(&gaussian_blur(img, mid)?, bin_factor)?;
-        let f = measure_gaussian_fwhm_pix(&b);
-        best = b;
-        best_sig = mid;
-        if (f - target_fwhm_out_pix).abs() < 1e-3 {
-            break;
-        }
-        if f < target_fwhm_out_pix {
-            lo = mid;
+pub const BLUR_FIT_ITERATIONS: u64 = 20;
+pub const BLUR_FIT_TOLERANCE_PIXELS: f64 = 0.001;
+
+/// Fit in output pixels, returning the sigma in input pixels. Callers with
+/// large wings may pass a centered crop containing the fit and blur support.
+pub fn fit_blur_sigma(img: &Image, target: f64, bin_factor: usize) -> Result<f64> {
+    crate::error::require_positive(target, "/target_fwhm", "Target FWHM")?;
+    let measure = |image: &Image| -> Result<f64> {
+        if bin_factor == 1 {
+            Ok(measure_gaussian_fwhm_pix(image))
         } else {
-            hi = mid;
+            Ok(measure_gaussian_fwhm_pix(&block_sum_bin(image, bin_factor)?))
+        }
+    };
+    let native = measure(img)?;
+    if native >= target {
+        return Ok(0.);
+    }
+    // The fit threshold changes the sample set as sigma changes. Keep the
+    // closest measurable trial, including the unmodified PSF, across jumps.
+    let (mut lo, mut hi) = (0., (target * bin_factor as f64).max(1.));
+    let mut best = 0.;
+    let mut error = if native > 0. { target - native } else { f64::INFINITY };
+    for _ in 0..BLUR_FIT_ITERATIONS {
+        let sigma = (lo + hi) * 0.5;
+        let width = measure(&gaussian_blur(img, sigma)?)?;
+        if width > 0. && (width - target).abs() < error {
+            best = sigma;
+            error = (width - target).abs();
+            if error <= BLUR_FIT_TOLERANCE_PIXELS {
+                break;
+            }
+        }
+        if width < target {
+            lo = sigma;
+        } else {
+            hi = sigma;
         }
     }
-    Ok((best_sig, best))
+    // An undersampled input gives no baseline for claiming an improvement.
+    if native == 0. && error > BLUR_FIT_TOLERANCE_PIXELS {
+        return Ok(0.);
+    }
+    Ok(best)
+}
+
+/// Apply the fitted Gaussian blur and bin the result once at full size.
+pub fn solve_blur_sigma_for_fwhm(img: &Image, target_fwhm_out_pix: f64, bin_factor: usize) -> Result<(f64, Image)> {
+    let sigma = fit_blur_sigma(img, target_fwhm_out_pix, bin_factor)?;
+    let blurred = gaussian_blur(img, sigma)?;
+    let output = if bin_factor == 1 { blurred } else { block_sum_bin(&blurred, bin_factor)? };
+    Ok((sigma, output))
 }
 
 #[cfg(test)]

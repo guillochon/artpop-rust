@@ -642,21 +642,23 @@ pub(super) fn transform_input(ctx: &Ctx, req: &TransformRequest) -> Result<crate
     Ok(l)
 }
 
+// A zero from the Gaussian fitter means insufficient samples.
+pub(super) fn measured_width(ctx: &Ctx, width: f64) -> Option<f64> {
+    if width > 0. && width.is_finite() {
+        Some(width)
+    } else {
+        ctx.warn("PSF_UNDERSAMPLED", "Too few samples across the PSF core for a Gaussian FWHM fit. The measured width is unavailable.");
+        None
+    }
+}
+
 pub fn transform(ctx: &Ctx, req: TransformRequest) -> Result<OpOutput> {
     let l = transform_input(ctx, &req)?;
     let src = read_image(&l, "kernel")?;
     let src_ps = l.manifest.metadata.get("pixel_scale_arcsec").and_then(Value::as_f64);
     let out_ps = src_ps.map(|ps| ps * req.bin_factor as f64);
     let (applied_sigma, mut k) = if let Some(target) = req.target_fwhm_pixels {
-        let (sig, binned) = artpop_core::psf::solve_blur_sigma_for_fwhm(&src, target, req.bin_factor)?;
-        if sig == 0.0 {
-            let native = artpop_core::psf::measure_gaussian_fwhm_pix(&binned);
-            ctx.warn(
-                "TARGET_UNREACHABLE",
-                format!("Input PSF native post-bin FWHM ({native:.3} px) already meets or exceeds target_fwhm_pixels ({target:.3} px); applied blur sigma = 0."),
-            );
-        }
-        (sig, binned)
+        artpop_core::psf::solve_blur_sigma_for_fwhm(&src, target, req.bin_factor)?
     } else {
         let sig = req.gaussian_blur_sigma_pixels.unwrap_or(0.0);
         let blurred = artpop_core::psf::gaussian_blur(&src, sig)?;
@@ -682,7 +684,12 @@ pub fn transform(ctx: &Ctx, req: TransformRequest) -> Result<OpOutput> {
             *v /= sum;
         }
     }
-    let measured_fwhm = artpop_core::psf::measure_gaussian_fwhm_pix(&k);
+    let measured_fwhm = measured_width(ctx, artpop_core::psf::measure_gaussian_fwhm_pix(&k));
+    if let Some(target) = req.target_fwhm_pixels
+        && measured_fwhm.is_none_or(|width| (width - target).abs() > artpop_core::psf::BLUR_FIT_TOLERANCE_PIXELS)
+    {
+        ctx.warn("TARGET_UNREACHABLE", format!("Could not match target_fwhm_pixels ({target:.3} px). Blur cannot sharpen the PSF. Inspect measured_fwhm_pixels."));
+    }
     if k.width.is_multiple_of(2) || k.height.is_multiple_of(2) {
         ctx.warn(
             "EVEN_KERNEL",

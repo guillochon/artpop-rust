@@ -218,3 +218,15 @@ fn analytic_work_and_spider_options_are_checked_before_rendering() {
         assert_eq!(e.err("psf.build", req)["path"], expected);
     }
 }
+
+#[test]
+fn unresolved_transform_width_is_unavailable_and_subnormal_blur_is_a_noop() {
+    let e = Env::new("unresolved-kernel");
+    let point = e.ok("psf.build", json!({"kind":"gaussian","fwhm":{"value":0.1,"unit":"pixel"}}));
+    let result = e.ok("psf.transform", json!({
+        "psf":id(&point,"psf_artifact_id"),"gaussian_blur_sigma_pixels":1e-200
+    }));
+    assert_eq!(result["result"]["prenormalization_sum"], 1.);
+    assert!(result["result"]["measured_fwhm_pixels"].is_null());
+    assert!(warned(&result, "PSF_UNDERSAMPLED"));
+}
