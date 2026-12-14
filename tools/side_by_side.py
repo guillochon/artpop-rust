@@ -69,7 +69,7 @@ class Rust:
         self.n += 1
         p = self.work / f"{self.n:02}-{op}.json"
         p.write_text(json.dumps({"schema_version": "1", **req}))
-        r = subprocess.run([self.binary, "invoke", op, "--input", str(p), "--output-dir", str(self.work / "artifacts")], capture_output=True, text=True, check=True)
+        r = subprocess.run([self.binary, "invoke", op, "--input", str(p), "--artifact-dir", str(self.work / "artifacts")], capture_output=True, text=True, check=True)
         env = json.loads(r.stdout)
         if env["status"] != "completed":
             raise RuntimeError(env)
@@ -84,7 +84,7 @@ def rust_rgb_images(np, binary, work):
     cli = Rust(binary, work)
     iso = cli.artifact(cli.invoke("isochrone.import", format="csv", path=str(FIXTURE), magnitude_columns={b: b for b in BANDS}, magnitude_system="AB"), "isochrone")
     pop = cli.artifact(cli.invoke("population.build", isochrone={"artifact_id": iso}, normalization={"kind": "count", "value": N_STARS}, distance={"value": DISTANCE_MPC, "unit": "Mpc"}, execution={"seed": "0000000000000b0b"}), "population")
-    src = cli.artifact(cli.invoke("source.build", population={"artifact_id": pop}, spatial_model={"kind": "sersic", "effective_radius": {"value": R_EFF_PC, "unit": "pc"}, "n": 1.0, "ellipticity": 0.4, "theta": {"value": 40, "unit": "deg"}}, geometry={"width": DIM, "height": DIM, "pixel_scale_arcsec": PIXEL_SCALE}, execution={"seed": "0000000000000b0c"}), "source")
+    src = cli.artifact(cli.invoke("source.build", population={"artifact_id": pop}, spatial_model={"kind": "sersic", "effective_radius": {"value": R_EFF_PC, "unit": "pc"}, "sersic_index": 1.0, "ellipticity": 0.4, "position_angle": {"value": 40, "unit": "deg"}}, geometry={"width": DIM, "height": DIM, "pixel_scale_arcsec": PIXEL_SCALE}, execution={"seed": "0000000000000b0c"}), "source")
     psf = cli.artifact(cli.invoke("psf.build", kind="moffat", fwhm={"value": 0.7, "unit": "arcsec"}, pixel_scale_arcsec=PIXEL_SCALE, width=41, height=41), "psf")
     images = {}
     for k, b in enumerate(BANDS):

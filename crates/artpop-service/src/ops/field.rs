@@ -1,13 +1,13 @@
-//! Optional sky context for either simulation entry point. The retained target
+//! Optional sky context for a simulation. The retained target
 //! stays reusable. The observation records the field recipe and any CSV digest.
-use super::catalog::{CatalogRequest, CatalogRow, SceneCsv};
+use super::catalog::{CatalogRequest, CatalogSource, SceneCsv};
 use super::image::{SmoothUnits, render_smooth_components};
 use super::simulate::ObservationSpec;
 use crate::{Ctx, codec::SourceData, store::Store, types::Geometry};
 use artpop_core::{
     error::{Error, ErrorCode, Result},
     filters::find_band,
-    image::{Image, InvalidPolicy, deposit},
+    image::{Image, InvalidPolicy},
     rng::{Seed, Stream},
     spatial::OutsidePolicy,
 };
@@ -77,25 +77,16 @@ impl FieldSpec {
         };
         let sr = self.star_mag_range.unwrap_or(stellar_range);
         let gr = self.galaxy_mag_range.unwrap_or([20., 28.]);
-        for (path, [bright, faint]) in [
-            ("/field/star_mag_range", sr),
-            ("/field/galaxy_mag_range", gr),
-        ] {
+        for (path, [bright, faint]) in [("/field/star_mag_range", sr), ("/field/galaxy_mag_range", gr)] {
             if !(-20. <= bright && bright < faint && faint <= 60.) {
-                return Err(Error::invalid(
-                    path,
-                    "Require -20 ≤ bright < faint ≤ 60 AB mag.",
-                ));
+                return Err(Error::invalid(path, "Require -20 ≤ bright < faint ≤ 60 AB mag."));
             }
         }
         let scale = g.pixel_scale("/source/geometry")?;
         let area = g.width as f64 * g.height as f64 * (scale / 60.).powi(2);
         let count = |value: f64, path: &str| -> Result<usize> {
             if !(value >= 0. && area.is_finite()) {
-                return Err(Error::invalid(
-                    path,
-                    "Require a finite field area and nonnegative surface density.",
-                ));
+                return Err(Error::invalid(path, "Require a finite field area and nonnegative surface density."));
             }
             Ok((area * value).round() as usize)
         };
@@ -105,48 +96,25 @@ impl FieldSpec {
         let galaxies = count(galaxy_density, "/field/galaxies_per_arcmin2")?;
         let total = (stars as u64).saturating_add(galaxies as u64);
         if total > ctx.exec.max_stars || galaxies > ctx.config().limits.max_inline_values {
-            return Err(limit(
-                "Field exceeds max_stars or the generated galaxy limit. Reduce the density or field area.",
-            ));
+            return Err(limit("Field exceeds max_stars or the generated galaxy limit. Reduce the density or field area."));
         }
         let av = self.dust_av.unwrap_or(extinction);
-        let cell = self
-            .dust_scale_arcsec
-            .map_or(g.width.min(g.height) as f64 / 3., |v| v / scale);
+        let cell = self.dust_scale_arcsec.map_or(g.width.min(g.height) as f64 / 3., |v| v / scale);
         if !(0.0..=30.).contains(&av) {
-            return Err(Error::invalid(
-                "/field/dust_av",
-                "Mean V extinction must be in [0,30] mag.",
-            ));
+            return Err(Error::invalid("/field/dust_av", "Mean V extinction must be in [0,30] mag."));
         }
-        if !(cell > 0. && cell.is_finite())
-            || (self.dust_scale_arcsec.is_some() && (av == 0. || cell < 1.))
-        {
-            return Err(Error::invalid(
-                "/field/dust_scale_arcsec",
-                "Use a positive dust_av and an angular scale of at least one pixel.",
-            ));
+        if !(cell > 0. && cell.is_finite()) || (self.dust_scale_arcsec.is_some() && (av == 0. || cell < 1.)) {
+            return Err(Error::invalid("/field/dust_scale_arcsec", "Use a positive dust_av and an angular scale of at least one pixel."));
         }
         let synthetic = stars_density > 0. || galaxy_density > 0. || av > 0.;
         if !synthetic && self.csv.is_none() {
-            return Err(Error::invalid(
-                "/field",
-                "Supply a preset, positive object density, dust_av or an observed CSV.",
-            ));
+            return Err(Error::invalid("/field", "Supply a preset, positive object density, dust_av or an observed CSV."));
         }
         let pixels = (g.width * g.height) as u64;
-        let dust_bytes = if av > 0. {
-            4 * pixels + 16 * (g.width as u64 + 2)
-        } else {
-            0
-        };
-        let galaxy_bytes = (galaxies as u64).saturating_mul(1024 + 2048 * obs.len() as u64);
-        if dust_bytes.saturating_add(galaxy_bytes) > available_bytes
-            || (av > 0. && pixels > ctx.exec.max_grid_pixels)
-        {
-            return Err(limit(
-                "Screen or generated galaxy storage exceeds max_memory_bytes or max_grid_pixels.",
-            ));
+        let dust_bytes = if av > 0. { 4 * pixels + 16 * (g.width as u64 + 2) } else { 0 };
+        let galaxy_bytes = (galaxies as u64).saturating_mul(super::catalog::CatalogCost::row_bytes(obs.len() as u64, true));
+        if dust_bytes.saturating_add(galaxy_bytes) > available_bytes || (av > 0. && pixels > ctx.exec.max_grid_pixels) {
+            return Err(limit("Screen or generated galaxy storage exceeds max_memory_bytes or max_grid_pixels."));
         }
         if galaxies > 0 {
             for (i, band) in obs.iter().enumerate() {
@@ -159,42 +127,38 @@ impl FieldSpec {
             }
         }
         let waves = if synthetic {
-            obs.iter().enumerate().map(|(i, o)| {
-                telescope.and_then(|t| t["bands"][i]["pivot_nm"].as_f64())
-                    .or_else(|| artpop_core::filters::catalog().get(&o.bandpass).map(|f| f.lam_eff_angstrom / 10.))
-                    .or_else(|| artpop_io::preview::filter_wavelength_um(&o.bandpass).map(|u| u * 1000.))
-                    .filter(|w| (100.0..=30000.).contains(w))
-                    .ok_or_else(|| Error::invalid(
-                        &format!("/observations/{i}/bandpass"),
-                        "Generated field colors require a known filter. Use field.csv for custom bands.",
-                    ))
-            }).collect::<Result<Vec<_>>>()?
+            obs.iter()
+                .enumerate()
+                .map(|(i, o)| {
+                    telescope
+                        .and_then(|t| t["bands"][i]["pivot_nm"].as_f64())
+                        .or_else(|| artpop_core::filters::catalog().get(&o.bandpass).map(|f| f.lam_eff_angstrom / 10.))
+                        .or_else(|| artpop_io::preview::filter_wavelength_um(&o.bandpass).map(|u| u * 1000.))
+                        .filter(|w| (100.0..=30000.).contains(w))
+                        .ok_or_else(|| {
+                            Error::invalid(
+                                &format!("/observations/{i}/bandpass"),
+                                "Generated field colors require a known filter. Use field.csv for custom bands.",
+                            )
+                        })
+                })
+                .collect::<Result<Vec<_>>>()?
         } else {
             vec![]
         };
         let mut catalogs = vec![];
         let mut storage = dust_bytes.saturating_add(galaxy_bytes);
         if let Some(csv) = self.csv.take() {
-            let c = catalog_request(g, None, Some(csv))
-                .prepare(ctx, ctx.exec.max_stars - total)
+            let (c, cost) = catalog_request(g, None, Some(csv))
+                .scan(ctx, ctx.exec.max_stars - total, available_bytes.saturating_sub(storage), validate_only, false)
                 .map_err(|e| e.under("/field"))?;
             for o in obs {
                 if find_band(&c.bands, &o.bandpass).is_none() {
-                    return Err(Error::unknown_filter(
-                        "/field/csv/magnitude_columns",
-                        &o.bandpass,
-                        &c.bands,
-                    ));
+                    return Err(Error::unknown_filter("/field/csv/magnitude_columns", &o.bandpass, &c.bands));
                 }
             }
-            let extra = if c.x.is_empty() {
-                0
-            } else {
-                8 * (pixels + c.x.len() as u64) * obs.len() as u64
-            };
-            storage = storage.saturating_add(extra).saturating_add(
-                (c.smooth.len() as u64).saturating_mul(1024 + 2048 * obs.len() as u64),
-            );
+            let extra = if cost.points == 0 { 0 } else { 8 * pixels * obs.len() as u64 };
+            storage = storage.saturating_add(extra).saturating_add(cost.bytes);
             if storage > available_bytes {
                 return Err(limit("Field CSV working planes exceed max_memory_bytes."));
             }
@@ -202,7 +166,7 @@ impl FieldSpec {
         }
         let seed = match self.seed {
             Some(s) => Seed(s),
-            None if !synthetic || validate_only => Seed(0),
+            None if !synthetic => Seed(0),
             None => ctx.seed()?,
         };
         let info = json!({
@@ -220,45 +184,17 @@ impl FieldSpec {
             );
             if galaxies > 0 {
                 let mut rng = seed.stream("field-galaxies-v1", &[]);
-                let rows = (0..galaxies)
-                    .map(|_| galaxy(&mut rng, g, obs, &waves, gr))
-                    .collect();
-                catalogs.push(
-                    catalog_request(g, Some(rows), None)
-                        .prepare(ctx, galaxies as u64)
-                        .map_err(|e| e.under("/field"))?,
-                );
+                let rows = (0..galaxies).map(|_| galaxy(&mut rng, g, obs, &waves, gr)).collect();
+                catalogs.push(catalog_request(g, Some(rows), None).scan(ctx, galaxies as u64, galaxy_bytes, false, false).map_err(|e| e.under("/field"))?.0);
             }
         }
-        let av = if !validate_only && av > 0. {
-            screen(g, seed, cell.max(1.), av)
-        } else {
-            vec![]
-        };
-        Ok(Field {
-            info,
-            seed,
-            stars,
-            star_range: sr,
-            waves,
-            catalogs,
-            av,
-        })
+        let av = if !validate_only && av > 0. { screen(g, seed, cell.max(1.), av) } else { vec![] };
+        Ok(Field { info, seed, stars, star_range: sr, waves, catalogs, av })
     }
 }
 
-fn catalog_request(
-    g: &Geometry,
-    rows: Option<Vec<CatalogRow>>,
-    csv: Option<SceneCsv>,
-) -> CatalogRequest {
-    CatalogRequest {
-        geometry: g.clone(),
-        rows,
-        csv,
-        magnitude_system: "AB".into(),
-        outside: OutsidePolicy::RetainMarked,
-    }
+fn catalog_request(g: &Geometry, rows: Option<Vec<CatalogSource>>, csv: Option<SceneCsv>) -> CatalogRequest {
+    CatalogRequest { geometry: g.clone(), sources: rows, csv, magnitude_system: "AB".into(), outside: OutsidePolicy::RetainMarked }
 }
 
 // Inverse CDF for dN/dm proportional to 10^(slope*m).
@@ -267,52 +203,34 @@ fn magnitude(rng: &mut Stream, [lo, hi]: [f64; 2], slope: f64) -> f64 {
     hi + (floor + (1. - floor) * rng.uniform()).log10() / slope
 }
 
-fn galaxy(
-    rng: &mut Stream,
-    g: &Geometry,
-    obs: &[ObservationSpec],
-    waves: &[f64],
-    range: [f64; 2],
-) -> CatalogRow {
+fn galaxy(rng: &mut Stream, g: &Geometry, obs: &[ObservationSpec], waves: &[f64], range: [f64; 2]) -> CatalogSource {
     let m = magnitude(rng, range, 0.32);
     let red = rng.uniform() < 0.32;
     let alpha = if red { 1.5 } else { 0.4 } + 0.45 * rng.normal();
     // Smooth proxy continua in f_nu with a turnover in the near infrared.
-    let color =
-        |nm: f64| alpha * (nm.min(1600.) / 750.).log10() - 1.4 * (nm.max(1600.) / 1600.).log10();
+    let color = |nm: f64| alpha * (nm.min(1600.) / 750.).log10() - 1.4 * (nm.max(1600.) / 1600.).log10();
     let (x0, x1) = g.coordinates.frame(g.width);
     let (y0, y1) = g.coordinates.frame(g.height);
-    CatalogRow {
-        x: rng.uniform_range(x0, x1),
-        y: rng.uniform_range(y0, y1),
-        mags: obs
-            .iter()
-            .zip(waves)
-            .map(|(o, &w)| (o.bandpass.clone(), m - 2.5 * color(w)))
-            .collect(),
-        r_eff_arcsec: (0.32 * 10f64.powf(-0.11 * (m - 24.) + 0.20 * rng.normal())).clamp(0.04, 2.5),
-        n: if red {
-            rng.uniform_range(2., 4.)
-        } else {
-            rng.uniform_range(0.7, 1.5)
-        },
-        q: rng.uniform_range(if red { 0.5 } else { 0.22 }, 1.),
-        theta_deg: rng.uniform_range(0., 180.),
+    CatalogSource::Sersic {
+        x_pixel: rng.uniform_range(x0, x1),
+        y_pixel: rng.uniform_range(y0, y1),
+        apparent_magnitudes: obs.iter().zip(waves).map(|(o, &w)| (o.bandpass.clone(), m - 2.5 * color(w))).collect(),
+        half_light_radius_arcsec: (0.32 * 10f64.powf(-0.11 * (m - 24.) + 0.20 * rng.normal())).clamp(0.04, 2.5),
+        sersic_index: if red { rng.uniform_range(2., 4.) } else { rng.uniform_range(0.7, 1.5) },
+        axis_ratio: rng.uniform_range(if red { 0.5 } else { 0.22 }, 1.),
+        position_angle_deg: rng.uniform_range(0., 180.),
     }
 }
 
 impl Field {
     // Replay the same independent stream per band. Memory remains constant even
     // for millions of stars, and adding a band never resamples the sky.
-    pub(super) fn points(
-        &self,
-        i: usize,
-        band: &str,
-        scale: f64,
-        image: &mut Image,
-    ) -> Result<f64> {
+    pub(super) fn points(&self, i: usize, band: &str, scale: f64, sampling: artpop_core::image::PointSampling, image: &mut Image) -> Result<f64> {
         let mut flux = 0.;
         let mut rng = self.seed.stream("field-stars-v1", &[]);
+        // A separate subpixel phase keeps the parent pixels, brightnesses
+        // and colors identical across bands and point-sampling choices.
+        let mut phase = self.seed.stream("field-star-phase-v1", &[]);
         for _ in 0..self.stars {
             let pixel = (rng.uniform() * image.data.len() as f64) as usize;
             let mag = magnitude(&mut rng, self.star_range, 0.19);
@@ -321,29 +239,26 @@ impl Field {
             let x = 1.438776877e7 / (750. * temp);
             let color = ratio.powi(3) * x.exp_m1() / (x * ratio).exp_m1();
             let signal = scale * 10f64.powf(-0.4 * mag) * color;
-            flux += signal;
-            image.data[pixel] += signal;
+            match sampling {
+                artpop_core::image::PointSampling::Nearest => {
+                    image.data[pixel] += signal;
+                    flux += signal;
+                }
+                artpop_core::image::PointSampling::Linear => {
+                    let x = (pixel % image.width) as f64 + phase.uniform() - 0.5;
+                    let y = (pixel / image.width) as f64 + phase.uniform() - 0.5;
+                    flux += image.add_linear_point(x, y, signal).0;
+                }
+            }
         }
         for c in &self.catalogs {
             if c.x.is_empty() {
                 continue;
             }
-            let b = find_band(&c.bands, band)
-                .ok_or_else(|| Error::unknown_filter("/field", band, &c.bands))?;
-            let weights: Vec<_> = c.mags[b]
-                .iter()
-                .map(|m| scale * 10f64.powf(-0.4 * m))
-                .collect();
-            let (extra, stats) = deposit(
-                c.geometry.coordinates,
-                image.width,
-                image.height,
-                &c.x,
-                &c.y,
-                Some(&weights),
-                Some(&c.inside),
-                InvalidPolicy::Error,
-            )?;
+            let b = find_band(&c.bands, band).ok_or_else(|| Error::unknown_filter("/field", band, &c.bands))?;
+            let weights: Vec<_> = c.mags[b].iter().map(|m| scale * 10f64.powf(-0.4 * m)).collect();
+            let (extra, stats) =
+                sampling.deposit(c.geometry.coordinates, image.width, image.height, &c.x, &c.y, Some(&weights), Some(&c.inside), InvalidPolicy::Error)?;
             flux += stats.deposited_signal;
             for (dst, src) in image.data.iter_mut().zip(extra.data) {
                 *dst += src;
@@ -363,23 +278,13 @@ impl Field {
             return None;
         }
         let k = self.screen_coefficient(i);
-        Some(image.data.iter().zip(&self.av).fold(0.0_f64, |peak, (&v, &av)| {
-            if v > peak { peak.max(v * (k * f64::from(av)).exp()) } else { peak }
-        }))
+        Some(image.data.iter().zip(&self.av).fold(0.0_f64, |peak, (&v, &av)| if v > peak { peak.max(v * (k * f64::from(av)).exp()) } else { peak }))
     }
 
-    pub(super) fn finish(
-        &self,
-        store: &Store,
-        i: usize,
-        band: &str,
-        units: &SmoothUnits,
-        image: &mut Image,
-    ) -> Result<f64> {
+    pub(super) fn finish(&self, store: &Store, i: usize, band: &str, units: &SmoothUnits, image: &mut Image) -> Result<f64> {
         let mut flux = 0.;
         for c in &self.catalogs {
-            let components =
-                render_smooth_components(store, &c.smooth, &c.geometry, band, None, units, image)?;
+            let components = render_smooth_components(store, &c.smooth, &c.geometry, band, None, units, image)?;
             flux += smooth_flux(&components);
         }
         if !self.av.is_empty() {
@@ -393,10 +298,7 @@ impl Field {
 }
 
 pub(super) fn smooth_flux(components: &[Value]) -> f64 {
-    components
-        .iter()
-        .filter_map(|v| v["captured_in_frame"].as_f64())
-        .sum()
+    components.iter().filter_map(|v| v["captured_in_frame"].as_f64()).sum()
 }
 
 // A correlated, positive extinction screen. Two lattice rows per octave avoid

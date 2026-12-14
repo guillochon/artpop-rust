@@ -1,7 +1,9 @@
 //! Image construction and manipulation: histograms, smooth light,
 //! convolution, embedding, arithmetic, previews, and plots.
 
-use crate::codec::{SmoothProfile, SourceData, SourceLoad, image_member, image_member_owned, load_isochrone, load_population, load_source, load_source_with, read_image};
+use crate::codec::{
+    SmoothProfile, SourceData, SourceLoad, image_member, image_member_owned, load_isochrone, load_population, load_source, load_source_with, read_image,
+};
 use crate::ops::population::{MagFrame, population_mask, population_numeric};
 use crate::ops::source::{smooth_amplitude, source_mask};
 use crate::store::Member;
@@ -97,7 +99,8 @@ pub fn load_image_ref(ctx: &Ctx, r: &ImageRef, pointer: &str) -> Result<LoadedIm
         _ => "image".into(),
     };
     if !l.has(&member) {
-        return Err(Error::invalid(&format!("{pointer}/plane"), format!("Artifact has no plane '{member}'.")).with_details(json!({ "available": l.manifest.members.iter().map(|m| &m.name).collect::<Vec<_>>() })));
+        return Err(Error::invalid(&format!("{pointer}/plane"), format!("Artifact has no plane '{member}'."))
+            .with_details(json!({ "available": l.manifest.members.iter().map(|m| &m.name).collect::<Vec<_>>() })));
     }
     let unit = l.info(&member)?.unit.clone();
     Ok(LoadedImage { image: read_image(&l, &member)?, meta: l.manifest.metadata.clone(), kind: l.manifest.kind.clone(), unit })
@@ -189,13 +192,25 @@ pub fn histogram(ctx: &Ctx, req: HistogramRequest) -> Result<OpOutput> {
         if let Some(rs) = crate::recipe::RecipeSource::try_load(&l)? {
             let (band_idx, weight_scale, unit) = match &req.weights {
                 WeightSpec::Unit => (None, None, "count".to_string()),
-                WeightSpec::MagnitudeFlux { band, zpt } => (Some(rs.band_index(band, "/weights/band")?), Some(10f64.powf(0.4 * zpt)), format!("flux (zpt={zpt})")),
+                WeightSpec::MagnitudeFlux { band, zpt } => {
+                    (Some(rs.band_index(band, "/weights/band")?), Some(10f64.powf(0.4 * zpt)), format!("flux (zpt={zpt})"))
+                }
                 WeightSpec::Column { .. } => return Err(Error::invalid("/weights", "Column weights apply to catalogs; use magnitude_flux for sources.")),
             };
             let geometry = req.geometry.clone().unwrap_or_else(|| rs.geometry.clone());
             geometry.validate("/geometry", ctx.config().limits.max_image_pixels)?;
             let conv = req.convention.unwrap_or(geometry.coordinates);
-            let (img, st, excluded) = rs.deposit_streaming(band_idx, weight_scale, conv, geometry.width, geometry.height, None, ctx.exec.max_grid_pixels, req.invalid)?;
+            let (img, st, excluded) = rs.deposit_streaming(
+                band_idx,
+                weight_scale,
+                conv,
+                geometry.width,
+                geometry.height,
+                None,
+                ctx.exec.max_grid_pixels,
+                req.invalid,
+                Default::default(),
+            )?;
             let mut diagnostics = stats_json(&st);
             diagnostics["excluded_by_mask"] = json!(excluded);
             let sum = img.sum();
@@ -209,13 +224,16 @@ pub fn histogram(ctx: &Ctx, req: HistogramRequest) -> Result<OpOutput> {
         let g = req.geometry.clone().ok_or_else(|| Error::invalid("/geometry", "A catalog histogram needs geometry."))?;
         let text = ctx.read_text(&cat.path, "/catalog/path")?;
         let t = artpop_io::csv::parse(&text, crate::types::delimiter(&cat.delimiter, "/catalog/delimiter")?).map_err(|e| e.under("/catalog"))?;
-        xs = t.require(&cat.x_column, "/catalog/x_column")?.to_vec();
-        ys = t.require(&cat.y_column, "/catalog/y_column")?.to_vec();
+        xs = t.require(&cat.x_pixel_column, "/catalog/x_pixel_column")?.to_vec();
+        ys = t.require(&cat.y_pixel_column, "/catalog/y_pixel_column")?.to_vec();
         let (w, u) = match &req.weights {
             WeightSpec::Unit => (None, "count".to_string()),
             WeightSpec::Column { column } => (Some(t.require(column, "/weights/column")?.to_vec()), column.clone()),
             WeightSpec::MagnitudeFlux { band, zpt } => {
-                let col = cat.magnitude_columns.get(band).ok_or_else(|| Error::unknown_filter("/weights/band", band, &cat.magnitude_columns.keys().cloned().collect::<Vec<_>>()))?;
+                let col = cat
+                    .magnitude_columns
+                    .get(band)
+                    .ok_or_else(|| Error::unknown_filter("/weights/band", band, &cat.magnitude_columns.keys().cloned().collect::<Vec<_>>()))?;
                 (Some(t.require(col, "/weights/band")?.iter().map(|m| 10f64.powf(0.4 * (zpt - m))).collect()), format!("flux (zpt={zpt})"))
             }
         };
@@ -274,7 +292,14 @@ pub enum SmoothUnits<'a> {
 }
 
 /// Add a source's smooth components in `band` to `image`; returns diagnostics.
-pub fn render_smooth(store: &crate::store::Store, s: &SourceData, band: &str, components: Option<&[u32]>, units: &SmoothUnits, image: &mut Image) -> Result<Vec<Value>> {
+pub fn render_smooth(
+    store: &crate::store::Store,
+    s: &SourceData,
+    band: &str,
+    components: Option<&[u32]>,
+    units: &SmoothUnits,
+    image: &mut Image,
+) -> Result<Vec<Value>> {
     render_smooth_components(store, &s.smooth, &s.geometry, band, components, units, image)
 }
 
@@ -285,7 +310,15 @@ pub fn render_smooth(store: &crate::store::Store, s: &SourceData, band: &str, co
 /// box and accumulates across parallel 64-row strips directly into `image.data`
 /// (zero full-frame temporary allocations, deterministic pixel addition order
 /// and deterministic `captured_in_frame` totals).
-pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::codec::SmoothComponent], geometry: &Geometry, band: &str, components: Option<&[u32]>, units: &SmoothUnits, image: &mut Image) -> Result<Vec<Value>> {
+pub fn render_smooth_components(
+    store: &crate::store::Store,
+    smooth: &[crate::codec::SmoothComponent],
+    geometry: &Geometry,
+    band: &str,
+    components: Option<&[u32]>,
+    units: &SmoothUnits,
+    image: &mut Image,
+) -> Result<Vec<Value>> {
     use rayon::prelude::*;
     let mut diag = Vec::new();
     if smooth.is_empty() {
@@ -299,7 +332,7 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
     };
 
     enum ItemKind {
-        Analytic { model: artpop_core::spatial::Model, integrate: bool },
+        Analytic { model: artpop_core::spatial::PreparedModel, integrate: bool },
         Grid { grid_idx: usize, scale: f64, dx_int: isize, dy_int: isize },
     }
     struct ActiveItem {
@@ -319,11 +352,8 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
         if components.is_some_and(|ids| !ids.contains(&c.component_id)) {
             continue;
         }
-        let Some(Some(m)) = c
-            .apparent_mag
-            .get(band)
-            .or_else(|| c.apparent_mag.iter().find(|(k, _)| artpop_core::filters::bands_match(k, band)).map(|(_, v)| v))
-            .copied()
+        let Some(Some(m)) =
+            c.apparent_mag.get(band).or_else(|| c.apparent_mag.iter().find(|(k, _)| artpop_core::filters::bands_match(k, band)).map(|(_, v)| v)).copied()
         else {
             diag.push(json!({ "component_id": c.component_id, "status": "no_flux_in_band" }));
             continue;
@@ -379,7 +409,9 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
         let (sb, amp_flux) = smooth_amplitude(&c.profile, m, zpt_val, ps, frame)?;
         let (amp, intrinsic) = match units {
             SmoothUnits::Flux { zpt } => (amp_flux, 10f64.powf(0.4 * (zpt - m))),
-            SmoothUnits::Counts { instrument, exposure_s, .. } => (instrument.sb_to_counts_per_pixel(sb, band, *exposure_s, ps)?, instrument.mag_to_counts(&[m], band, *exposure_s)?[0]),
+            SmoothUnits::Counts { instrument, exposure_s, .. } => {
+                (instrument.sb_to_counts_per_pixel(sb, band, *exposure_s, ps)?, instrument.mag_to_counts(&[m], band, *exposure_s)?[0])
+            }
         };
         let model = c.shape.scaled(amp);
         let prepared = model.prepare()?;
@@ -405,22 +437,13 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
         }));
         if let Some((x0, x1, y0, y1)) = bbox {
             let integrate = c.integrate_pixels || geometry.coordinates == Coordinates::PixelCentersV1;
-            items.push(ActiveItem { diag_idx, x0, x1, y0, y1, kind: ItemKind::Analytic { model, integrate } });
+            items.push(ActiveItem { diag_idx, x0, x1, y0, y1, kind: ItemKind::Analytic { model: prepared, integrate } });
         }
     }
 
     if items.is_empty() || width == 0 || height == 0 {
         return Ok(diag);
     }
-
-    // Prepare analytic models once (borrowing `items`), then render in parallel 64-row strips.
-    let prepared_models: Vec<Option<artpop_core::spatial::PreparedModel<'_>>> = items
-        .iter()
-        .map(|it| match &it.kind {
-            ItemKind::Analytic { model, .. } => model.prepare().map(Some),
-            ItemKind::Grid { .. } => Ok(None),
-        })
-        .collect::<Result<_>>()?;
 
     const STRIP_ROWS: usize = 64;
     let strip_sums: Vec<Vec<(usize, f64)>> = image
@@ -433,12 +456,7 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
             let sy1 = sy0 + n_rows;
             // Sparse partial sums avoid multiplying the full catalog size
             // by the number of strips for fields of compact sources.
-            let mut active: Vec<(usize, f64)> = items
-                .iter()
-                .enumerate()
-                .filter(|(_, it)| it.y0 < sy1 && it.y1 > sy0)
-                .map(|(idx, _)| (idx, 0.0))
-                .collect();
+            let mut active: Vec<(usize, f64)> = items.iter().enumerate().filter(|(_, it)| it.y0 < sy1 && it.y1 > sy0).map(|(idx, _)| (idx, 0.0)).collect();
             for (r_off, row) in strip_data.chunks_exact_mut(width).enumerate() {
                 let y = sy0 + r_off;
                 let yf = y as f64;
@@ -449,14 +467,9 @@ pub fn render_smooth_components(store: &crate::store::Store, smooth: &[crate::co
                         continue;
                     }
                     match it.kind {
-                        ItemKind::Analytic { integrate, .. } => {
-                            let pm = prepared_models[idx].as_ref().unwrap();
+                        ItemKind::Analytic { integrate, model: ref pm } => {
                             let dst = &mut row[it.x0..it.x1];
-                            *captured += if integrate {
-                                pm.add_smooth_row_range(yf, it.x0, dst)
-                            } else {
-                                pm.add_row_range(yf, it.x0, dst)
-                            };
+                            *captured += if integrate { pm.add_smooth_row_range(yf, it.x0, dst) } else { pm.add_row_range(yf, it.x0, dst) };
                         }
                         ItemKind::Grid { grid_idx, scale, dx_int, dy_int } => {
                             let wg = &loaded_grids[grid_idx];
@@ -517,7 +530,14 @@ pub fn smooth(ctx: &Ctx, req: SmoothRequest) -> Result<OpOutput> {
     let mut img = Image::zeros(s.geometry.width, s.geometry.height);
     let inst = req.instrument.as_ref().map(|i| i.build(ctx, "/instrument")).transpose()?;
     let (units, unit) = match &inst {
-        Some(i) => (SmoothUnits::Counts { instrument: i, exposure_s: req.exposure_s.ok_or_else(|| Error::invalid("/exposure_s", "Counts need exposure_s."))?, zpt: req.zpt }, "counts".to_string()),
+        Some(i) => (
+            SmoothUnits::Counts {
+                instrument: i,
+                exposure_s: req.exposure_s.ok_or_else(|| Error::invalid("/exposure_s", "Counts need exposure_s."))?,
+                zpt: req.zpt,
+            },
+            "counts".to_string(),
+        ),
         None => (SmoothUnits::Flux { zpt: req.zpt }, format!("flux (zpt={})", req.zpt)),
     };
     let diag = render_smooth(ctx.store(), &s, &req.bandpass, req.components.as_deref(), &units, &mut img)?;
@@ -773,7 +793,14 @@ pub struct PreviewRequest {
 
 pub fn preview(ctx: &Ctx, req: PreviewRequest) -> Result<OpOutput> {
     let im = load_image_ref(ctx, &req.image, "/image")?;
-    let opts = DisplayOptions { percentile_low: req.percentile_low, percentile_high: req.percentile_high, stretch: req.stretch, colormap: req.colormap, origin: req.origin, max_size: req.max_size.clamp(16, 8192) };
+    let opts = DisplayOptions {
+        percentile_low: req.percentile_low,
+        percentile_high: req.percentile_high,
+        stretch: req.stretch,
+        colormap: req.colormap,
+        origin: req.origin,
+        max_size: req.max_size.clamp(16, 8192),
+    };
     let (png, info) = artpop_io::preview::render_png(&im.image, &opts)?;
     let meta = json!({ "source": req.image, "display": opts, "info": info, "media_type": "image/png" });
     let r = ctx.put("preview", meta, vec![Member::file("png", png, "image/png")], vec![req.image.artifact_id.clone()])?;
@@ -797,15 +824,13 @@ pub enum RgbPreset {
     /// Mixed fields and wide wavelength baselines. Balance common bright apertures,
     /// preserve sharp luminance and soften extreme highlight colors.
     Balanced,
-    /// Resolved star cluster / globular cluster core (`hue_range=[218, 16]`, `auto_sky`,
-    /// `black_sigma=0.5`, PSF-matched chroma, `stars` WB `25..90%`, Malin diffuse HDR `0.5`, OKLab sat `1.12`, `tame_halos`).
+    /// Dense star clusters. Match color resolution and control bright stellar halos.
     Cluster,
-    /// Deep galaxy / LSB field (`q=4.5`, `hue_range=[218, 16]`, `auto_sky`, `black_sigma=-1.8` preserving two-sided sky grain,
-    /// `hdr_highlight_rolloff=0.80`, `desaturate_cores=0.90`, `white_balance=None` preserving intrinsic calibrated flux/AB colors, OKLab sat `1.15`).
+    /// Galaxies and low surface brightness fields. Preserve faint sky variations and band colors.
     Galaxy,
-    /// Wide multi-band mosaic overview (stronger Malin diffuse HDR `0.65` + bright-star halo taming).
+    /// Wide multi-band mosaics with diffuse detail and bright stars.
     WideMosaic,
-    /// Classic Astropy/Lupton asinh defaults (`q=8`, `stretch=5`, identity RGB).
+    /// Classic Lupton asinh stretch with identity RGB.
     Lupton,
 }
 
@@ -844,19 +869,41 @@ pub struct RgbRequest {
     /// Mutually exclusive with `red`/`green`/`blue`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bands: Option<Vec<RgbBandInput>>,
-    /// Optional named preset (`balanced`, `cluster`, `galaxy`, `wide_mosaic`, `lupton`); any explicit field below overrides it.
+    /// Named preset. Explicit display options override the preset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<RgbPreset>,
+    #[serde(default = "ones3")]
+    pub scales: [f64; 3],
+    #[serde(default = "lower")]
+    pub origin: Origin,
+    #[serde(default = "max1024")]
+    pub max_size: usize,
+    /// Optional output PNG file path written directly alongside the preview artifact (no extra `artifact.export` step needed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<String>,
+    /// Overwrite `destination` if it already exists.
+    #[serde(default)]
+    pub overwrite: bool,
+    #[serde(flatten)]
+    pub options: RgbOverrideFields,
+}
+
+/// Shared override resolution for `image.rgb` and `simulate.outputs.rgb`.
+///
+/// Guarantees identical disable semantics (`0.0` disables optional thresholds/strengths;
+/// `disable_white_balance` / `disable_tame_halos` disable preset defaults) and prevents a
+/// preset's implicit negative `black_sigma` from double-lifting an explicit negative `minimum`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
+pub struct RgbOverrideFields {
     /// Hue endpoints `[blue_deg, red_deg]` for chromatic blending (e.g. `[240.0, 15.0]` so red giants render
     /// warm amber-orange; defaults to `[240.0, 15.0]` for `bands` and identity RGB for 3-band mode).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hue_range: Option<[f64; 2]>,
-    #[serde(default = "ones3")]
-    pub scales: [f64; 3],
     /// Lupton et al. (2004) asinh softening `Q` (Astropy default `8`). Stretch maps luminance
     /// `x = max(0, L - black_sigma * sigma_L)` where `L = sum_k w_k * (I_k * eff_scale_k - minimum)` via
     /// `lum = asinh(x * Q / stretch) / Q`, then optional soft highlight roll-off (`knee + (1 - knee) * tanh((lum - knee)/(1 - knee))` for `lum > knee`), clamped to `[0, 1]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "asinh_softening")]
     pub q: Option<f64>,
     /// Asinh linear stretch scale (default 5; presets enable `auto_stretch` when omitted). Smaller `stretch` brightens faint emission (`display_sky_rms_dn ~= 255 / (stretch / sigma_L)`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -880,14 +927,10 @@ pub struct RgbRequest {
     /// (e.g. `-1.8`, default in `galaxy` preset) lift luminance before clamping to preserve natural two-sided sky grain.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub black_sigma: Option<f64>,
-    #[serde(default = "lower")]
-    pub origin: Origin,
-    #[serde(default = "max1024")]
-    pub max_size: usize,
     /// PSF-match narrower bands to the broadest band for chroma ONLY (luminance keeps full sharpness).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub psf_match_chroma: Option<bool>,
-    /// Optional white-balance strategy (`none`, `color` with per-band neutral `mags` map or array, `region` with optional `median_size`, `stars`, or `percentile`).
+    /// For color white balance, supply `reference_magnitudes` in band order or keyed by band name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub white_balance: Option<artpop_io::preview::WhiteBalance>,
     /// Set `true` to disable white balancing from a preset (equivalent to `white_balance: {"kind": "none"}`).
@@ -932,48 +975,9 @@ pub struct RgbRequest {
     /// Output PNG channel bit depth: `8` (default) or `16` (48-bit RGB for downstream processing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bit_depth: Option<u8>,
-    /// Optional output PNG file path written directly alongside the preview artifact (no extra `artifact.export` step needed).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub destination: Option<String>,
-    /// Overwrite `destination` if it already exists.
-    #[serde(default)]
-    pub overwrite: bool,
 }
 
-/// Shared override resolution for `image.rgb` and `simulate.run.outputs.rgb`.
-///
-/// Guarantees identical disable semantics (`0.0` disables optional thresholds/strengths;
-/// `disable_white_balance` / `disable_tame_halos` disable preset defaults) and prevents a
-/// preset's implicit negative `black_sigma` from double-lifting an explicit negative `minimum`.
-pub struct RgbOverrideFields<'a> {
-    pub q: Option<f64>,
-    pub stretch: Option<f64>,
-    pub minimum: f64,
-    pub hue_range: Option<[f64; 2]>,
-    pub auto_sky: Option<bool>,
-    pub auto_stretch: Option<bool>,
-    pub auto_dynamic_range: Option<bool>,
-    pub black_sigma: Option<f64>,
-    pub psf_match_chroma: Option<bool>,
-    pub white_balance: Option<&'a artpop_io::preview::WhiteBalance>,
-    pub disable_white_balance: bool,
-    pub hdr_diffuse_strength: Option<f64>,
-    pub hdr_diffuse_scale: Option<f64>,
-    pub hdr_diffuse_ref_percentile: Option<f64>,
-    pub hdr_highlight_rolloff: Option<f64>,
-    pub chroma_sigma: Option<f64>,
-    pub saturation: Option<f64>,
-    pub gamma: Option<f64>,
-    pub neutral_shadows: Option<f64>,
-    pub desaturate_cores: Option<f64>,
-    pub tame_halos: Option<&'a artpop_io::preview::HaloTaming>,
-    pub disable_tame_halos: bool,
-    pub crop: Option<artpop_io::preview::CropRegion>,
-    pub bit_depth: Option<u8>,
-}
-
-/// Merge an optional `RgbPreset` with explicit overrides consistently across `image.rgb` and `simulate.run`.
-pub fn resolve_rgb_options(preset: Option<RgbPreset>, ov: &RgbOverrideFields<'_>) -> (f64, f64, artpop_io::preview::RgbAdvancedOptions) {
+pub fn resolve_rgb_options(preset: Option<RgbPreset>, ov: &RgbOverrideFields) -> (f64, f64, artpop_io::preview::RgbAdvancedOptions) {
     let (def_q, def_stretch, base_adv) = resolve_rgb_preset(preset);
     let q = ov.q.unwrap_or(def_q);
     let stretch = ov.stretch.unwrap_or(def_stretch);
@@ -990,7 +994,7 @@ pub fn resolve_rgb_options(preset: Option<RgbPreset>, ov: &RgbOverrideFields<'_>
     let resolved_wb = if ov.disable_white_balance {
         None
     } else {
-        match ov.white_balance {
+        match &ov.white_balance {
             Some(artpop_io::preview::WhiteBalance::None) => None,
             Some(wb) => Some(wb.clone()),
             None => base_adv.white_balance,
@@ -1000,7 +1004,7 @@ pub fn resolve_rgb_options(preset: Option<RgbPreset>, ov: &RgbOverrideFields<'_>
     let resolved_tame = if ov.disable_tame_halos {
         None
     } else {
-        match ov.tame_halos {
+        match &ov.tame_halos {
             Some(th) if th.strength == 0.0 => None,
             Some(th) => Some(th.clone()),
             None => base_adv.tame_halos,
@@ -1152,9 +1156,7 @@ fn infer_wavelength_um(explicit: Option<f64>, bandpass: Option<&str>, meta: &Val
     {
         return Some(wl);
     }
-    meta.get("bandpass")
-        .and_then(|v| v.as_str())
-        .and_then(artpop_io::preview::filter_wavelength_um)
+    meta.get("bandpass").and_then(|v| v.as_str()).and_then(artpop_io::preview::filter_wavelength_um)
 }
 
 /// Exact native-pixel empty-sky 1σ noise from an artificial observation's metadata
@@ -1182,7 +1184,7 @@ fn infer_known_sky_sigma(loaded: &LoadedImage, plane: Option<&str>) -> Option<f6
 }
 
 /// Lightweight per-band photometric calibration descriptor shared across `image.rgb`,
-/// `simulate.run`, and the direct `artpop-rust rgb` CLI.
+/// `simulate`, and the direct `artpop-rust rgb` CLI.
 #[derive(Debug, Clone, Default)]
 pub struct RgbBandCalibration {
     pub plane: Option<String>,
@@ -1215,9 +1217,7 @@ impl RgbBandCalibration {
     pub fn from_fits_cards(cards: &[String]) -> Self {
         let plane = parse_fits_card_value(cards, "PLANE").filter(|s| !s.is_empty()).map(String::from);
         let unit = parse_fits_card_value(cards, "BUNIT").filter(|s| !s.is_empty()).map(String::from);
-        let zpt = parse_fits_card_value(cards, "ZPT")
-            .and_then(|s| s.replace(['D', 'd'], "e").parse::<f64>().ok())
-            .filter(|v| v.is_finite());
+        let zpt = parse_fits_card_value(cards, "ZPT").and_then(|s| s.replace(['D', 'd'], "e").parse::<f64>().ok()).filter(|v| v.is_finite());
         let magnitude_system = parse_fits_card_value(cards, "MAGSYS").filter(|s| !s.is_empty()).map(String::from);
         Self { plane, unit, zpt, magnitude_system }
     }
@@ -1225,21 +1225,14 @@ impl RgbBandCalibration {
     /// Extract calibration descriptors from an artifact's metadata (`observation`, processed `image`
     /// such as `image.convolve`, or imported FITS `image` carrying `fits_cards`).
     pub fn from_metadata(kind: &str, meta: &Value, requested_plane: Option<&str>, member_unit: Option<&str>) -> Self {
-        let fits_cards: Vec<String> = meta
-            .get("fits_cards")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
-            .unwrap_or_default();
+        let fits_cards: Vec<String> =
+            meta.get("fits_cards").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect()).unwrap_or_default();
         let from_cards = if fits_cards.is_empty() { Self::default() } else { Self::from_fits_cards(&fits_cards) };
 
         let plane = if kind == "observation" {
             Some(requested_plane.unwrap_or("image").to_string())
         } else {
-            meta.get("plane")
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .or(from_cards.plane)
+            meta.get("plane").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from).or(from_cards.plane)
         };
         let unit = member_unit
             .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown"))
@@ -1247,12 +1240,7 @@ impl RgbBandCalibration {
             .or_else(|| meta.get("unit").and_then(Value::as_str).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("unknown")).map(String::from))
             .or(from_cards.unit);
         let zpt = meta.get("zpt").and_then(Value::as_f64).filter(|v| v.is_finite()).or(from_cards.zpt);
-        let magnitude_system = meta
-            .get("magnitude_system")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .or(from_cards.magnitude_system);
+        let magnitude_system = meta.get("magnitude_system").and_then(Value::as_str).filter(|s| !s.is_empty()).map(String::from).or(from_cards.magnitude_system);
 
         Self { plane, unit, zpt, magnitude_system }
     }
@@ -1267,11 +1255,7 @@ impl RgbBandCalibration {
             let lower = u.trim().to_ascii_lowercase();
             // Match only explicit variance / squared-flux / squared-count units — NEVER valid
             // surface-brightness or flux-density units like `Jy/arcsec^2` or `erg/s/cm^2/Angstrom`.
-            if lower == "counts^2"
-                || lower.starts_with("counts^2 ")
-                || (lower.starts_with("(flux") && lower.ends_with(")^2"))
-                || lower.contains("variance")
-            {
+            if lower == "counts^2" || lower.starts_with("counts^2 ") || (lower.starts_with("(flux") && lower.ends_with(")^2")) || lower.contains("variance") {
                 return true;
             }
         }
@@ -1297,7 +1281,7 @@ impl RgbBandCalibration {
 }
 
 /// Collect post-render RGB warnings (skipped WB/PSF, variance inputs, and calibration mismatches)
-/// consistently across `image.rgb`, `simulate.run`, and `artpop-rust rgb`.
+/// consistently across `image.rgb`, `simulate`, and `artpop-rust rgb`.
 ///
 /// Calibration checks run after rendering using `diag.white_balance_applied` (so failed data-driven
 /// WB still surfaces calibration problems, and fixed physical-SED `WhiteBalance::Color` — which
@@ -1312,10 +1296,8 @@ pub fn collect_rgb_warnings(
 ) -> Vec<(&'static str, String)> {
     let mut warnings = Vec::new();
     if adv.white_balance.is_some() && !diag.white_balance_applied {
-        warnings.push((
-            "WHITE_BALANCE_SKIPPED",
-            "white_balance could not find enough positive reference flux in all bands; fell back to explicit scales.".into(),
-        ));
+        warnings
+            .push(("WHITE_BALANCE_SKIPPED", "white_balance could not find enough positive reference flux in all bands; fell back to explicit scales.".into()));
     }
     if adv.psf_match_chroma && !diag.psf_match_applied {
         warnings.push((
@@ -1438,36 +1420,8 @@ struct RenderedRgb {
 }
 
 fn render_rgb_request(ctx: &Ctx, req: &RgbRequest, max_size: usize) -> Result<RenderedRgb> {
-    let (q, stretch, adv) = resolve_rgb_options(
-        req.preset,
-        &RgbOverrideFields {
-            q: req.q,
-            stretch: req.stretch,
-            minimum: req.minimum,
-            hue_range: req.hue_range,
-            auto_sky: req.auto_sky,
-            auto_stretch: req.auto_stretch,
-            auto_dynamic_range: req.auto_dynamic_range,
-            black_sigma: req.black_sigma,
-            psf_match_chroma: req.psf_match_chroma,
-            white_balance: req.white_balance.as_ref(),
-            disable_white_balance: req.disable_white_balance,
-            hdr_diffuse_strength: req.hdr_diffuse_strength,
-            hdr_diffuse_scale: req.hdr_diffuse_scale,
-            hdr_diffuse_ref_percentile: req.hdr_diffuse_ref_percentile,
-            hdr_highlight_rolloff: req.hdr_highlight_rolloff,
-            chroma_sigma: req.chroma_sigma,
-            saturation: req.saturation,
-            gamma: req.gamma,
-            neutral_shadows: req.neutral_shadows,
-            desaturate_cores: req.desaturate_cores,
-            tame_halos: req.tame_halos.as_ref(),
-            disable_tame_halos: req.disable_tame_halos,
-            crop: req.crop,
-            bit_depth: req.bit_depth,
-        },
-    );
-    artpop_io::preview::validate_multiband_rgb_options(q, stretch, req.minimum, None, &adv)?;
+    let (q, stretch, adv) = resolve_rgb_options(req.preset, &req.options);
+    artpop_io::preview::validate_multiband_rgb_options(q, stretch, req.options.minimum, None, &adv)?;
     let has_rgb = req.red.is_some() || req.green.is_some() || req.blue.is_some();
     let (loaded, planes, scales, wavelengths, hues, known_sigs, band_labels, identity_3band, inputs, channels_meta) = match (&req.bands, has_rgb) {
         (Some(_), true) => {
@@ -1484,11 +1438,7 @@ fn render_rgb_request(ctx: &Ctx, req: &RgbRequest, max_size: usize) -> Result<Re
             let g = load_image_ref(ctx, g_ref, "/green")?;
             let b = load_image_ref(ctx, b_ref, "/blue")?;
             let planes = vec![r_ref.plane.as_deref(), g_ref.plane.as_deref(), b_ref.plane.as_deref()];
-            let wls = vec![
-                infer_wavelength_um(None, None, &r.meta),
-                infer_wavelength_um(None, None, &g.meta),
-                infer_wavelength_um(None, None, &b.meta),
-            ];
+            let wls = vec![infer_wavelength_um(None, None, &r.meta), infer_wavelength_um(None, None, &g.meta), infer_wavelength_um(None, None, &b.meta)];
             let ks = vec![
                 infer_known_sky_sigma(&r, r_ref.plane.as_deref()),
                 infer_known_sky_sigma(&g, g_ref.plane.as_deref()),
@@ -1535,11 +1485,8 @@ fn render_rgb_request(ctx: &Ctx, req: &RgbRequest, max_size: usize) -> Result<Re
         }
     };
 
-    let calibrations: Vec<RgbBandCalibration> = loaded
-        .iter()
-        .zip(planes.iter())
-        .map(|(im, &pl)| RgbBandCalibration::from_metadata(&im.kind, &im.meta, pl, im.unit.as_deref()))
-        .collect();
+    let calibrations: Vec<RgbBandCalibration> =
+        loaded.iter().zip(planes.iter()).map(|(im, &pl)| RgbBandCalibration::from_metadata(&im.kind, &im.meta, pl, im.unit.as_deref())).collect();
     let band_inputs: Vec<artpop_io::preview::BandInput<'_>> = loaded
         .iter()
         .enumerate()
@@ -1552,7 +1499,7 @@ fn render_rgb_request(ctx: &Ctx, req: &RgbRequest, max_size: usize) -> Result<Re
             label: band_labels[i].as_deref(),
         })
         .collect();
-    let (png, diag) = artpop_io::preview::render_multiband_rgb(&band_inputs, identity_3band, q, stretch, req.minimum, req.origin, max_size, &adv)?;
+    let (png, diag) = artpop_io::preview::render_multiband_rgb(&band_inputs, identity_3band, q, stretch, req.options.minimum, req.origin, max_size, &adv)?;
     let warnings = collect_rgb_warnings(&calibrations, &scales, &adv, &diag);
     Ok(RenderedRgb { png, diag, adv, inputs, channels_meta, warnings })
 }
@@ -1580,9 +1527,9 @@ pub fn rgb(ctx: &Ctx, req: RgbRequest) -> Result<OpOutput> {
         "channels": rendered.channels_meta,
         "preset": req.preset,
         "scales": req.scales,
-        "q": rendered.diag.resolved_q,
+        "asinh_softening": rendered.diag.resolved_q,
         "stretch": rendered.diag.resolved_stretch,
-        "minimum": req.minimum,
+        "minimum": req.options.minimum,
         "advanced": rendered.adv,
         "diagnostics": rendered.diag,
         "media_type": "image/png"
@@ -1613,6 +1560,7 @@ pub fn render_inline_png_ephemeral(svc: &crate::Service, op_id: &str, args: &Val
     let ctx = crate::Ctx {
         svc,
         exec: crate::Execution {
+            compact: true,
             algorithm_profile: artpop_core::ALGORITHM_PROFILE.into(),
             seed: None,
             max_stars: svc.config.limits.max_stars,
@@ -1701,16 +1649,34 @@ pub fn plot(ctx: &Ctx, req: PlotRequest) -> Result<OpOutput> {
             let imf = req.imf.build()?;
             let m: Vec<f64> = (0..400).map(|i| 10f64.powf(-2.0 + 4.1 * i as f64 / 399.0)).collect();
             let y: Vec<f64> = m.iter().map(|x| imf.raw(*x)).collect();
-            let s = artpop_io::preview::render_svg(&[Series { x: &m, y: &y, label: imf.name.clone(), color: "#1f77b4", line: true }], "initial mass [Msun]", "dN/dm (raw)", &title, false, true, true)?;
+            let s = artpop_io::preview::render_svg(
+                &[Series { x: &m, y: &y, label: imf.name.clone(), color: "#1f77b4", line: true }],
+                "initial mass [Msun]",
+                "dN/dm (raw)",
+                &title,
+                false,
+                true,
+                true,
+            )?;
             (s, Value::Null, "imf")
         }
         PlotKind::Spatial => {
             let id = need(&req.artifact_id, "/artifact_id")?;
             let s = load_source(ctx, &id, "/artifact_id")?;
             let mask = source_mask(ctx, &s, &req.selection, "/selection")?;
-            let pick = |v: &[f64]| -> Vec<f64> { thin(v.iter().enumerate().filter(|(i, _)| mask.as_ref().is_none_or(|m| m[*i])).map(|(_, x)| *x).collect(), req.max_points) };
+            let pick = |v: &[f64]| -> Vec<f64> {
+                thin(v.iter().enumerate().filter(|(i, _)| mask.as_ref().is_none_or(|m| m[*i])).map(|(_, x)| *x).collect(), req.max_points)
+            };
             let (x, y) = (pick(&s.x), pick(&s.y));
-            let svg = artpop_io::preview::render_svg(&[Series { x: &x, y: &y, label: "stars".into(), color: "#222222", line: false }], "x [pixel]", "y [pixel]", &title, false, false, false)?;
+            let svg = artpop_io::preview::render_svg(
+                &[Series { x: &x, y: &y, label: "stars".into(), color: "#222222", line: false }],
+                "x [pixel]",
+                "y [pixel]",
+                &title,
+                false,
+                false,
+                false,
+            )?;
             (svg, json!(id), "spatial")
         }
         PlotKind::Cmd | PlotKind::Hr => {
@@ -1719,7 +1685,9 @@ pub fn plot(ctx: &Ctx, req: PlotRequest) -> Result<OpOutput> {
             let (x, y, xl, yl, invert) = if kind == "population" {
                 let p = load_population(ctx, &id, "/artifact_id")?;
                 let mask = population_mask(ctx, &p, &req.selection, "/selection")?;
-                let keep = |v: Vec<f64>| -> Vec<f64> { thin(v.into_iter().enumerate().filter(|(i, _)| mask.as_ref().is_none_or(|m| m[*i])).map(|(_, x)| x).collect(), req.max_points) };
+                let keep = |v: Vec<f64>| -> Vec<f64> {
+                    thin(v.into_iter().enumerate().filter(|(i, _)| mask.as_ref().is_none_or(|m| m[*i])).map(|(_, x)| x).collect(), req.max_points)
+                };
                 if req.kind == PlotKind::Cmd {
                     let (b, r) = (need(&req.blue, "/blue")?, need(&req.red, "/red")?);
                     let band = req.band.clone().unwrap_or_else(|| r.clone());
@@ -1728,7 +1696,13 @@ pub fn plot(ctx: &Ctx, req: PlotRequest) -> Result<OpOutput> {
                     let mm = population_numeric(&p, &band, req.magnitude_frame, "/band")?;
                     (keep(bb.iter().zip(&rr).map(|(a, c)| a - c).collect()), keep(mm), format!("{b} - {r}"), band, true)
                 } else {
-                    (keep(population_numeric(&p, "log_Teff", req.magnitude_frame, "/artifact_id")?), keep(population_numeric(&p, "log_L", req.magnitude_frame, "/artifact_id")?), "log Teff".into(), "log L".into(), false)
+                    (
+                        keep(population_numeric(&p, "log_Teff", req.magnitude_frame, "/artifact_id")?),
+                        keep(population_numeric(&p, "log_L", req.magnitude_frame, "/artifact_id")?),
+                        "log Teff".into(),
+                        "log L".into(),
+                        false,
+                    )
                 }
             } else {
                 let iso = load_isochrone(ctx, &id, "/artifact_id")?;
@@ -1743,13 +1717,26 @@ pub fn plot(ctx: &Ctx, req: PlotRequest) -> Result<OpOutput> {
                 }
             };
             let line = kind == "isochrone";
-            let svg = artpop_io::preview::render_svg(&[Series { x: &x, y: &y, label: kind.clone(), color: "#1f77b4", line }], &xl, &yl, &title, invert, false, false)?;
+            let svg = artpop_io::preview::render_svg(
+                &[Series { x: &x, y: &y, label: kind.clone(), color: "#1f77b4", line }],
+                &xl,
+                &yl,
+                &title,
+                invert,
+                false,
+                false,
+            )?;
             // HR diagrams conventionally plot Teff decreasing to the right.
             let svg = if req.kind == PlotKind::Hr { svg.replacen("<svg ", "<svg data-x-axis=\"log Teff\" ", 1) } else { svg };
             (svg, json!(id), if req.kind == PlotKind::Cmd { "cmd" } else { "hr" })
         }
     };
     let meta = json!({ "kind": desc, "data": data_ref, "media_type": "image/svg+xml", "max_points": req.max_points });
-    let r = ctx.put("plot", meta, vec![Member::file("svg", svg.into_bytes(), "image/svg+xml")], data_ref.as_str().map(|s| vec![s.to_string()]).unwrap_or_default())?;
+    let r = ctx.put(
+        "plot",
+        meta,
+        vec![Member::file("svg", svg.into_bytes(), "image/svg+xml")],
+        data_ref.as_str().map(|s| vec![s.to_string()]).unwrap_or_default(),
+    )?;
     Ok(OpOutput::new(json!({ "plot_artifact_id": r.artifact_id, "kind": desc })).with(r))
 }

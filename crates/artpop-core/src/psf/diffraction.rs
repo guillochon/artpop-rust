@@ -48,10 +48,7 @@ impl Pupil {
             return Err(Error::invalid("/obscuration", "Central obscuration must be a diameter ratio in [0, 1)."));
         }
         if !(self.strut_width_fraction > 0.0 && self.strut_width_fraction < 1.0) {
-            return Err(Error::invalid(
-                "/strut_width_fraction",
-                "Strut width must be a fraction of the aperture diameter in (0, 1).",
-            ));
+            return Err(Error::invalid("/strut_width_fraction", "Strut width must be a fraction of the aperture diameter in (0, 1)."));
         }
         if self.strut_angles_deg.len() > 16 {
             return Err(Error::invalid("/strut_angles_deg", "Specify at most 16 radial supports."));
@@ -76,9 +73,7 @@ impl Pupil {
                         let u = x as f64 + (dx as f64 + 0.5) / 4.0 - side as f64 / 2.0;
                         let v = y as f64 + (dy as f64 + 0.5) / 4.0 - side as f64 / 2.0;
                         let r2 = u * u + v * v;
-                        if (inner_sq..=outer_sq).contains(&r2)
-                            && !struts.iter().any(|&(s, c)| u * c + v * s >= 0.0 && (v * c - u * s).abs() < half_width)
-                        {
+                        if (inner_sq..=outer_sq).contains(&r2) && !struts.iter().any(|&(s, c)| u * c + v * s >= 0.0 && (v * c - u * s).abs() < half_width) {
                             clear += 1;
                         }
                     }
@@ -94,13 +89,7 @@ impl Pupil {
     }
 
     /// Validate the pupil and calculate the two FFT sides without allocating or transforming a grid.
-    pub fn fft_sizes(
-        &self,
-        width: usize,
-        height: usize,
-        pixel_scale_arcsec: f64,
-        max_memory_bytes: u64,
-    ) -> Result<(usize, usize)> {
+    pub fn fft_sizes(&self, width: usize, height: usize, pixel_scale_arcsec: f64, max_memory_bytes: u64) -> Result<(usize, usize)> {
         self.validate()?;
         require_positive(pixel_scale_arcsec, "/pixel_scale_arcsec", "Detector pixel scale")?;
         for (size, path) in [(width, "/width"), (height, "/height")] {
@@ -145,9 +134,7 @@ impl Pupil {
         let plane_bytes = (n.max(m).pow(2) * size_of::<Complex<f64>>()) as u64;
         if 2 * plane_bytes > max_memory_bytes {
             return Err(Error::new(ErrorCode::ResourceLimit, "Diffraction FFT planes exceed max_memory_bytes.")
-                .with_details(
-                    serde_json::json!({"required_bytes": 2 * plane_bytes, "max_memory_bytes": max_memory_bytes}),
-                ));
+                .with_details(serde_json::json!({"required_bytes": 2 * plane_bytes, "max_memory_bytes": max_memory_bytes})));
         }
 
         Ok((n, m))
@@ -155,13 +142,7 @@ impl Pupil {
 
     /// Build an odd, centered, unit-sum detector kernel. The memory limit is
     /// checked against the two largest simultaneous complex FFT planes.
-    pub fn kernel(
-        &self,
-        width: usize,
-        height: usize,
-        pixel_scale_arcsec: f64,
-        max_memory_bytes: u64,
-    ) -> Result<(Image, DiffractionInfo)> {
+    pub fn kernel(&self, width: usize, height: usize, pixel_scale_arcsec: f64, max_memory_bytes: u64) -> Result<(Image, DiffractionInfo)> {
         let (n, m) = self.fft_sizes(width, height, pixel_scale_arcsec, max_memory_bytes)?;
         let scale = self.lambda_over_d_pixels(pixel_scale_arcsec);
         let sigma = self.jitter_sigma_arcsec / pixel_scale_arcsec;
@@ -230,14 +211,7 @@ mod tests {
     use super::*;
 
     fn pupil() -> Pupil {
-        Pupil {
-            diameter_m: 2.4,
-            wavelength_nm: 620.0,
-            obscuration: 0.0,
-            jitter_sigma_arcsec: 0.0,
-            strut_angles_deg: vec![],
-            strut_width_fraction: 0.01,
-        }
+        Pupil { diameter_m: 2.4, wavelength_nm: 620.0, obscuration: 0.0, jitter_sigma_arcsec: 0.0, strut_angles_deg: vec![], strut_width_fraction: 0.01 }
     }
 
     // Independent reference: integrate the normalized annular Airy profile
@@ -267,10 +241,7 @@ mod tests {
             for dx in [0, 1, 3, 4, 6, 10] {
                 let actual = k.get(20 + dx, 15) * info.prenormalization_sum;
                 let expected = airy_pixel(dx as f64, scale, eps);
-                assert!(
-                    (actual - expected).abs() < 0.015 * expected + 1e-5,
-                    "eps={eps} ps={ps} dx={dx}: {actual} vs {expected}"
-                );
+                assert!((actual - expected).abs() < 0.015 * expected + 1e-5, "eps={eps} ps={ps} dx={dx}: {actual} vs {expected}");
             }
         }
     }
@@ -304,12 +275,8 @@ mod tests {
 
     #[test]
     fn radial_support_produces_perpendicular_symmetric_spikes() {
-        let build = |angle| {
-            Pupil { obscuration: 0.3, strut_angles_deg: vec![angle], strut_width_fraction: 0.04, ..pupil() }
-                .kernel(41, 41, 0.05, u64::MAX)
-                .unwrap()
-                .0
-        };
+        let build =
+            |angle| Pupil { obscuration: 0.3, strut_angles_deg: vec![angle], strut_width_fraction: 0.04, ..pupil() }.kernel(41, 41, 0.05, u64::MAX).unwrap().0;
         let a = build(0.0);
         let b = build(90.0);
         assert!(a.get(20, 31) > 3.0 * a.get(31, 20));
@@ -333,9 +300,7 @@ mod tests {
         ] {
             assert_eq!(p.kernel(41, 41, 0.11, u64::MAX).unwrap_err().path.as_deref(), Some(path));
         }
-        for (width, scale, limit) in
-            [(usize::MAX, 0.1, u64::MAX), (41, 1e-300, u64::MAX), (41, 1e300, u64::MAX), (41, 0.1, 4096)]
-        {
+        for (width, scale, limit) in [(usize::MAX, 0.1, u64::MAX), (41, 1e-300, u64::MAX), (41, 1e300, u64::MAX), (41, 0.1, 4096)] {
             assert_eq!(pupil().kernel(width, 41, scale, limit).unwrap_err().code, ErrorCode::ResourceLimit);
         }
     }

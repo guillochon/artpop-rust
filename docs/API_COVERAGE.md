@@ -1,3 +1,5 @@
+> Historical record. See the [maintainer index](README.md) for current guidance.
+
 # API coverage ledger
 
 Pinned upstream: `38a886906ed175d0205bf48b6dc03f54aeb4a81a`. Every operation named below is implemented and tested as of 2026-10-12 ([IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) maps operations to tests).

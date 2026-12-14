@@ -312,10 +312,7 @@ fn faint_imf_weights(iso: &Isochrone, imf: &Imf, bright: &[(f64, f64)]) -> Vec<f
 #[derive(Clone)]
 pub enum MassSampler {
     Single(imf::Sampler),
-    Multi {
-        cum: Vec<f64>,
-        samplers: Vec<imf::Sampler>,
-    },
+    Multi { cum: Vec<f64>, samplers: Vec<imf::Sampler> },
 }
 
 impl MassSampler {
@@ -538,12 +535,7 @@ pub fn sample_fraction(iso: &Isochrone, imf: &Imf, limit: Option<&MagLimit>, dis
         // while faint post-AGB/WD tracks at higher mass still exceed `mag_limit`.
         // Keep `mass_limit = lo` so all bright main-sequence/giant stars are sampled
         // and only genuinely faint evolved stars transfer to the unresolved component.
-        return Ok(SampleFraction {
-            regime: SamplingRegime::Partial,
-            mass_limit: lo,
-            frac_num_sampled: 1.0,
-            frac_mass_sampled: 1.0,
-        });
+        return Ok(SampleFraction { regime: SamplingRegime::Partial, mass_limit: lo, frac_num_sampled: 1.0, frac_mass_sampled: 1.0 });
     }
     let roots = iso.mag_to_mass(limit.magnitude - shift, &limit.band)?;
     let m_lim = roots.iter().map(|c| c.initial_mass).fold(f64::INFINITY, f64::min);
@@ -603,14 +595,7 @@ pub fn brighter_than_limit_stats(iso: &Isochrone, imf: &Imf, limit: &MagLimit, d
 }
 
 #[allow(clippy::too_many_arguments)]
-fn mass_limit_resource_error(
-    spec: &BuildSpec,
-    drawn: u64,
-    target_mass: f64,
-    realized_mass: f64,
-    mean_mass: f64,
-    frac: &SampleFraction,
-) -> Error {
+fn mass_limit_resource_error(spec: &BuildSpec, drawn: u64, target_mass: f64, realized_mass: f64, mean_mass: f64, frac: &SampleFraction) -> Error {
     let expected_total_draws = (target_mass / mean_mass).ceil().min(u64::MAX as f64) as u64;
     let est = estimate_population(
         spec.isochrone,
@@ -628,11 +613,7 @@ fn mass_limit_resource_error(
     .ok();
     let expected_kept = est.as_ref().map_or(expected_total_draws, |e| e.expected_kept_stars);
     let bright_draws = est.as_ref().map_or(expected_total_draws, |e| e.bright_intervals_expected_draws);
-    let wasted_faint_fraction = if expected_total_draws > 0 {
-        (1.0 - expected_kept as f64 / expected_total_draws as f64).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
+    let wasted_faint_fraction = if expected_total_draws > 0 { (1.0 - expected_kept as f64 / expected_total_draws as f64).clamp(0.0, 1.0) } else { 0.0 };
     let mut suggestions: Vec<String> = Vec::new();
     if spec.mode == SamplingMode::ArtPop012 && wasted_faint_fraction > 0.15 {
         suggestions.push(format!(
@@ -643,27 +624,23 @@ fn mass_limit_resource_error(
     suggestions.push("Use a brighter mag_limit (fewer discrete stars, more smooth unresolved light) or set resolved = false for smooth-only light.".into());
     if expected_total_draws > spec.max_stars {
         let slices = expected_total_draws.div_ceil(spec.max_stars).max(2);
-        suggestions.push(format!(
-            "Or split the mass into ~{slices} independent sub-components and combine with population.compose / source.compose."
-        ));
+        suggestions.push(format!("Or split the mass into ~{slices} independent sub-components and combine with population.compose / source.compose."));
     }
     let hint = suggestions.first().cloned().unwrap_or_default();
-    Error::new(
-        ErrorCode::ResourceLimit,
-        format!("Reaching the target mass would exceed the configured star limit ({}). {hint}", spec.max_stars),
+    Error::new(ErrorCode::ResourceLimit, format!("Reaching the target mass would exceed the configured star limit ({}). {hint}", spec.max_stars)).with_details(
+        serde_json::json!({
+            "max_stars": spec.max_stars,
+            "drawn": drawn,
+            "target_mass": target_mass,
+            "realized_mass": realized_mass,
+            "expected_total_draws": expected_total_draws,
+            "expected_kept_stars": expected_kept,
+            "bright_intervals_expected_draws": bright_draws,
+            "wasted_faint_fraction": wasted_faint_fraction,
+            "frac_num_sampled": frac.frac_num_sampled,
+            "suggestions": suggestions,
+        }),
     )
-    .with_details(serde_json::json!({
-        "max_stars": spec.max_stars,
-        "drawn": drawn,
-        "target_mass": target_mass,
-        "realized_mass": realized_mass,
-        "expected_total_draws": expected_total_draws,
-        "expected_kept_stars": expected_kept,
-        "bright_intervals_expected_draws": bright_draws,
-        "wasted_faint_fraction": wasted_faint_fraction,
-        "frac_num_sampled": frac.frac_num_sampled,
-        "suggestions": suggestions,
-    }))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -851,11 +828,7 @@ pub fn build(spec: &BuildSpec, seed: Seed, key: &str) -> Result<Population> {
                 sampling["mass_tolerance"] = spec.mass_tolerance.into();
                 initial = out.masses;
                 let n = initial.len() as f64;
-                num_integrated = if frac.frac_num_sampled < 1.0 {
-                    (n * (1.0 - frac.frac_num_sampled) / frac.frac_num_sampled).trunc()
-                } else {
-                    0.0
-                };
+                num_integrated = if frac.frac_num_sampled < 1.0 { (n * (1.0 - frac.frac_num_sampled) / frac.frac_num_sampled).trunc() } else { 0.0 };
             }
         }
     }
@@ -1049,11 +1022,13 @@ impl Population {
         let offsets: Vec<f64> = (0..self.components.len()).map(|c| self.apparent_offset(c as u32, band)).collect();
         let (mags, comp) = (&self.catalog.abs_mags[band], &self.catalog.component);
         let mut out = crate::mem::zeroed_f64(mags.len());
-        out.par_chunks_mut(crate::mem::PAR_CHUNK).zip(mags.par_chunks(crate::mem::PAR_CHUNK)).zip(comp.par_chunks(crate::mem::PAR_CHUNK)).for_each(|((o, m), c)| {
-            for ((a, m), c) in o.iter_mut().zip(m).zip(c) {
-                *a = m + offsets[*c as usize];
-            }
-        });
+        out.par_chunks_mut(crate::mem::PAR_CHUNK).zip(mags.par_chunks(crate::mem::PAR_CHUNK)).zip(comp.par_chunks(crate::mem::PAR_CHUNK)).for_each(
+            |((o, m), c)| {
+                for ((a, m), c) in o.iter_mut().zip(m).zip(c) {
+                    *a = m + offsets[*c as usize];
+                }
+            },
+        );
         out
     }
 
@@ -1115,7 +1090,14 @@ impl Population {
 /// 0). Fluxes `10^(-0.4 (M + DM + A))` are evaluated in parallel register-accumulated
 /// chunks using [`crate::fastmath::pow10_neg04`] and reduced in deterministic
 /// chunk order (no temporary array allocation, thread-count independent).
-pub fn band_sums_from_columns(components: &[Component], band: usize, abs_mags: &[f64], component: Option<&[u32]>, selection: Option<&[bool]>, unresolved_components: &[u32]) -> BandSums {
+pub fn band_sums_from_columns(
+    components: &[Component],
+    band: usize,
+    abs_mags: &[f64],
+    component: Option<&[u32]>,
+    selection: Option<&[bool]>,
+    unresolved_components: &[u32],
+) -> BandSums {
     use rayon::prelude::*;
     let offsets: Vec<f64> = components.iter().map(|c| c.distance_modulus() + c.extinction[band]).collect();
     const CHUNK: usize = 1 << 14;
@@ -1551,7 +1533,8 @@ pub fn build_streaming(spec: &BuildSpec, seed: Seed, key: &str) -> Result<(Compo
         prep_cols.extend(iso.mags.iter().map(|c| c.as_slice()));
     }
     let prep = crate::isochrone::PreparedIsochrone::new(&iso.initial_mass, &prep_cols);
-    let flux_tables: Vec<crate::isochrone::FluxColumnTable> = iso.mags.iter().map(|col| crate::isochrone::FluxColumnTable::new(&iso.initial_mass, col)).collect();
+    let flux_tables: Vec<crate::isochrone::FluxColumnTable> =
+        iso.mags.iter().map(|col| crate::isochrone::FluxColumnTable::new(&iso.initial_mass, col)).collect();
 
     #[derive(Default)]
     struct BlockAcc {
@@ -1581,7 +1564,13 @@ pub fn build_streaming(spec: &BuildSpec, seed: Seed, key: &str) -> Result<(Compo
                     if let Some(ref ff) = faint_filter {
                         prep.eval_column_into(0, &ms[..len], &br[..len], &mut curr[..len]);
                         prep.eval_column_into(1 + ff.band_index, &ms[..len], &br[..len], &mut lmag[..len]);
-                        let mut acc = BlockAcc { kept_f1: vec![0.0; nf], kept_f2: vec![0.0; nf], evolved_f1: vec![0.0; nf], evolved_f2: vec![0.0; nf], ..Default::default() };
+                        let mut acc = BlockAcc {
+                            kept_f1: vec![0.0; nf],
+                            kept_f2: vec![0.0; nf],
+                            evolved_f1: vec![0.0; nf],
+                            evolved_f2: vec![0.0; nf],
+                            ..Default::default()
+                        };
                         let mut kept_ms = Vec::with_capacity(len);
                         let mut kept_br = Vec::with_capacity(len);
                         let mut faint_ms = Vec::new();
@@ -1793,11 +1782,7 @@ pub fn build_streaming(spec: &BuildSpec, seed: Seed, key: &str) -> Result<(Compo
                 sampling["stopping"] = serde_json::to_value(spec.stopping).unwrap();
                 sampling["mass_tolerance"] = spec.mass_tolerance.into();
                 let drawn_final = if batches == 0 { 0 } else { (batches - 1) * batch + final_batch_len } as f64;
-                num_integrated = if frac.frac_num_sampled < 1.0 {
-                    (drawn_final * (1.0 - frac.frac_num_sampled) / frac.frac_num_sampled).trunc()
-                } else {
-                    0.0
-                };
+                num_integrated = if frac.frac_num_sampled < 1.0 { (drawn_final * (1.0 - frac.frac_num_sampled) / frac.frac_num_sampled).trunc() } else { 0.0 };
                 recipe_sampling = RecipeSampling::Batches { batch_size: batch, batches, final_batch_len };
             }
         }
@@ -1902,14 +1887,18 @@ pub fn compose(parts: &[(&Population, Option<String>)], require_equal_distance: 
         if require_equal_distance {
             let d0 = first.components[0].distance_pc;
             if p.components.iter().any(|c| (c.distance_pc - d0).abs() > 1e-9 * d0) {
-                return Err(Error::invalid(&format!("/populations/{i}"), "Population composition requires equal distances; compose sources into a scene for different distances."));
+                return Err(Error::invalid(
+                    &format!("/populations/{i}"),
+                    "Population composition requires equal distances; compose sources into a scene for different distances.",
+                ));
             }
         }
     }
     let nf = first.filters.len();
     let has = |f: fn(&Catalog) -> &Option<Vec<f64>>| parts.iter().all(|(p, _)| f(&p.catalog).is_some() || p.catalog.is_empty());
     let (keep_eep, keep_l, keep_t) = (has(|c| &c.eep), has(|c| &c.log_l), has(|c| &c.log_teff));
-    let mut out = Population { filters: first.filters.clone(), magnitude_system: first.magnitude_system.clone(), components: Vec::new(), catalog: Catalog::default() };
+    let mut out =
+        Population { filters: first.filters.clone(), magnitude_system: first.magnitude_system.clone(), components: Vec::new(), catalog: Catalog::default() };
     out.catalog.abs_mags = vec![Vec::new(); nf];
     out.catalog.eep = keep_eep.then(Vec::new);
     out.catalog.log_l = keep_l.then(Vec::new);
@@ -2093,9 +2082,17 @@ mod tests {
         let iso = fixture();
         let cases = [
             (Normalization::Count { value: 150_000 }, None, StoppingPolicy::WholeBatch),
-            (Normalization::Count { value: 150_000 }, Some(MagLimit { magnitude: 29.0, band: "LSST_i".into(), frame: CutoffFrame::Observed }), StoppingPolicy::WholeBatch),
+            (
+                Normalization::Count { value: 150_000 },
+                Some(MagLimit { magnitude: 29.0, band: "LSST_i".into(), frame: CutoffFrame::Observed }),
+                StoppingPolicy::WholeBatch,
+            ),
             (Normalization::CurrentMass { value: 2.0e4 }, None, StoppingPolicy::WholeBatch),
-            (Normalization::CurrentMass { value: 2.0e4 }, Some(MagLimit { magnitude: 28.5, band: "LSST_i".into(), frame: CutoffFrame::Observed }), StoppingPolicy::NearestTarget),
+            (
+                Normalization::CurrentMass { value: 2.0e4 },
+                Some(MagLimit { magnitude: 28.5, band: "LSST_i".into(), frame: CutoffFrame::Observed }),
+                StoppingPolicy::NearestTarget,
+            ),
         ];
         for (idx, (norm, mag_limit, stopping)) in cases.into_iter().enumerate() {
             let mut s = spec(&iso, norm);
@@ -2111,10 +2108,12 @@ mod tests {
             assert!((comp.discrete_initial_mass / fc.discrete_initial_mass - 1.0).abs() < 1e-12, "case {idx}");
             // Exact star-by-star mass reproduction!
             let mut streamed = Vec::new();
-            recipe.stream_masses_ordered(&iso, |ch| {
-                streamed.extend_from_slice(ch);
-                Ok(())
-            }).unwrap();
+            recipe
+                .stream_masses_ordered(&iso, |ch| {
+                    streamed.extend_from_slice(ch);
+                    Ok(())
+                })
+                .unwrap();
             assert_eq!(streamed, full.catalog.initial_mass, "case {idx} masses differ");
             // Slice reproduction!
             if streamed.len() > 200 {
@@ -2186,7 +2185,8 @@ mod tests {
         let iso = fixture();
         let ext = vec![0.0; iso.filters.len()];
         let target_mag = 21.5;
-        let eq_mass = total_mag_to_current_mass(&iso, &Imf::kroupa(), "LSST_r", target_mag, CutoffFrame::Observed, 16.5e6, &ext, true, &RemnantModel::default()).unwrap();
+        let eq_mass =
+            total_mag_to_current_mass(&iso, &Imf::kroupa(), "LSST_r", target_mag, CutoffFrame::Observed, 16.5e6, &ext, true, &RemnantModel::default()).unwrap();
         let mut s = spec(&iso, Normalization::CurrentMass { value: eq_mass });
         s.distance_pc = 16.5e6;
         s.resolved = false;

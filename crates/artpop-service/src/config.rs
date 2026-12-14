@@ -1,10 +1,10 @@
 //! Service configuration shared by the CLI and MCP adapters.
 
 use artpop_core::error::{Error, ErrorCode, Result};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Limits {
     pub max_stars: u64,
     pub max_grid_pixels: u64,
@@ -28,7 +28,7 @@ impl Default for Limits {
 }
 
 /// Which local paths requests may read or write.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum FilePolicy {
     /// Any path the process can access (local CLI operator).
     Unrestricted,
@@ -36,7 +36,7 @@ pub enum FilePolicy {
     Roots(Vec<PathBuf>),
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServiceConfig {
     pub artifact_root: PathBuf,
     pub data_dir: Option<PathBuf>,

@@ -13,7 +13,7 @@ fn point_source(e: &Env) -> String {
     let src = e.ok(
         "source.build",
         json!({
-            "inline_stars": {"magnitude_system": "AB", "stars": [{"x": 32, "y": 32, "mags": {"LSST_i": 20.0}}]},
+            "inline_stars": {"magnitude_system": "AB", "stars": [{"x_pixel": 32, "y_pixel": 32, "apparent_magnitudes": {"LSST_i": 20.0}}]},
             "geometry": {"width": 65, "height": 65, "pixel_scale_arcsec": 0.11}
         }),
     );
@@ -51,10 +51,7 @@ fn diffraction_inline_inherits_detector_scale_and_matches_build() {
     let input = obs["result"]["histogram"]["deposited_signal"].as_f64().unwrap();
     assert!((obs["result"]["image_sum"].as_f64().unwrap() / input - 1.0).abs() < 1e-10);
     spec["obscuration"] = json!(1.0);
-    assert_eq!(
-        e.err("observe.ideal", json!({"source":source, "bandpass":"LSST_i", "psf":spec}))["path"],
-        "/psf/obscuration"
-    );
+    assert_eq!(e.err("observe.ideal", json!({"source":source, "bandpass":"LSST_i", "psf":spec}))["path"], "/psf/obscuration");
 }
 
 #[test]
@@ -134,10 +131,10 @@ fn preflight_checks_pupil_and_fft_bounds_without_writing_artifacts() {
     psf["filter"] = json!("F062");
     let result = e.ok("system.validate", request(&psf));
     assert!(result["artifacts"].as_array().unwrap().is_empty());
-    let scene = json!({"source":{"geometry":{"width":16,"height":16,"pixel_scale_arcsec":0.2},
-        "rows":[{"x":1,"y":2,"mags":{"F062":22}}]},"observations":[{"bandpass":"F062",
+    let scene = json!({"catalog":{"geometry":{"width":16,"height":16,"pixel_scale_arcsec":0.2},
+        "sources":[{"type":"point_source","x_pixel":1,"y_pixel":2,"apparent_magnitudes":{"F062":22}}]},"observations":[{"bandpass":"F062",
         "psf":{"kind":"diffraction","diameter_m":2.4,"filter":"F062","width":4001}}],"render":{"kind":"ideal"}});
-    let err = e.err("system.validate", json!({"operation":"simulate.scene","request":scene}));
+    let err = e.err("system.validate", json!({"operation":"simulate","request":scene}));
     assert_eq!(err["path"], "/request/observations/0/psf/width");
 }
 
@@ -189,7 +186,7 @@ fn transform_extends_after_bin_and_crop_and_records_fit() {
         ("extend", json!({"size":129,"spike_slope":-1}), "/extend/spike_slope"),
         ("extend", json!({"size":129,"spike_angles_deg":[360]}), "/extend/spike_angles_deg"),
         ("bin_factor", json!(0), "/bin_factor"),
-        ("gaussian_blur_sigma_pixels", json!(1e200), "/gaussian_blur_sigma_pixels"),
+        ("blur_sigma_pixels", json!(1e200), "/blur_sigma_pixels"),
         ("target_fwhm_pixels", json!(1e200), "/target_fwhm_pixels"),
         ("crop_size", json!([31, 35]), "/crop_size"),
         ("execution", json!({"max_memory_bytes":4096}), "/extend/size"),
@@ -223,9 +220,12 @@ fn analytic_work_and_spider_options_are_checked_before_rendering() {
 fn unresolved_transform_width_is_unavailable_and_subnormal_blur_is_a_noop() {
     let e = Env::new("unresolved-kernel");
     let point = e.ok("psf.build", json!({"kind":"gaussian","fwhm":{"value":0.1,"unit":"pixel"}}));
-    let result = e.ok("psf.transform", json!({
-        "psf":id(&point,"psf_artifact_id"),"gaussian_blur_sigma_pixels":1e-200
-    }));
+    let result = e.ok(
+        "psf.transform",
+        json!({
+            "psf":id(&point,"psf_artifact_id"),"blur_sigma_pixels":1e-200
+        }),
+    );
     assert_eq!(result["result"]["prenormalization_sum"], 1.);
     assert!(result["result"]["measured_fwhm_pixels"].is_null());
     assert!(warned(&result, "PSF_UNDERSAMPLED"));

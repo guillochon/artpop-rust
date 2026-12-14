@@ -1,16 +1,94 @@
 {
   "schema_version": "1",
-  "source": {
-    "geometry": {"width": 480, "height": 340},
-    "rows": [
-      {"x": 192, "y": 146, "r_eff_arcsec": 6, "n": 1, "q": 0.48, "theta_deg": 29, "mags": {"g": 17.5, "r": 17.2, "i": 17.1}},
-      {"x": 192, "y": 146, "r_eff_arcsec": 1.7, "n": 3.6, "q": 0.8, "theta_deg": 29, "mags": {"g": 18.9, "r": 18.1, "i": 17.7}},
-      {"x": 325.4, "y": 235.6, "r_eff_arcsec": 3.3, "n": 1.4, "q": 0.68, "theta_deg": -32, "mags": {"g": 19.3, "r": 18.8, "i": 18.6}},
-      {"x": 389, "y": 82, "mags": {"g": 17.6, "r": 17.7, "i": 17.9}},
-      {"x": 68, "y": 262, "mags": {"g": 20.3, "r": 19.2, "i": 18.6}}
+  "catalog": {
+    "geometry": {
+      "width": 480,
+      "height": 340
+    },
+    "sources": [
+      {
+        "type": "sersic",
+        "x_pixel": 192,
+        "y_pixel": 146,
+        "half_light_radius_arcsec": 6,
+        "sersic_index": 1,
+        "axis_ratio": 0.48,
+        "position_angle_deg": 29,
+        "apparent_magnitudes": {
+          "g": 17.5,
+          "r": 17.2,
+          "i": 17.1
+        }
+      },
+      {
+        "type": "sersic",
+        "x_pixel": 192,
+        "y_pixel": 146,
+        "half_light_radius_arcsec": 1.7,
+        "sersic_index": 3.6,
+        "axis_ratio": 0.8,
+        "position_angle_deg": 29,
+        "apparent_magnitudes": {
+          "g": 18.9,
+          "r": 18.1,
+          "i": 17.7
+        }
+      },
+      {
+        "type": "sersic",
+        "x_pixel": 325.4,
+        "y_pixel": 235.6,
+        "half_light_radius_arcsec": 3.3,
+        "sersic_index": 1.4,
+        "axis_ratio": 0.68,
+        "position_angle_deg": -32,
+        "apparent_magnitudes": {
+          "g": 19.3,
+          "r": 18.8,
+          "i": 18.6
+        }
+      },
+      {
+        "type": "point_source",
+        "x_pixel": 389,
+        "y_pixel": 82,
+        "apparent_magnitudes": {
+          "g": 17.6,
+          "r": 17.7,
+          "i": 17.9
+        }
+      },
+      {
+        "type": "point_source",
+        "x_pixel": 68,
+        "y_pixel": 262,
+        "apparent_magnitudes": {
+          "g": 20.3,
+          "r": 19.2,
+          "i": 18.6
+        }
+      }
     ]
   },
-  "telescope": {"instrument": "Rubin_LSST", "filters": ["g", "r", "i"], "exposure_s": 900},
-  "execution": {"seed": 42},
-  "outputs": {"directory": "./output", "retain": [], "rgb": {"filename": "rubin.png", "preset": "galaxy", "auto_dynamic_range": true}}
+  "telescope": {
+    "instrument": "Rubin_LSST",
+    "filters": [
+      "g",
+      "r",
+      "i"
+    ],
+    "exposure_s": 900
+  },
+  "execution": {
+    "seed": 42
+  },
+  "outputs": {
+    "directory": "./output",
+    "retain": [],
+    "rgb": {
+      "filename": "rubin.png",
+      "preset": "galaxy",
+      "auto_dynamic_range": true
+    }
+  }
 }

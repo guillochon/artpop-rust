@@ -1,3 +1,5 @@
+> Historical record. See the [maintainer index](README.md) for current guidance.
+
 # Implementation status
 
 Status date: 2026-10-12. Engine `artpop-rust 0.1.0`, algorithm profile `rust-v1`, reference ArtPop 0.1.2 at [`38a8869`](https://github.com/ArtificialStellarPopulations/ArtPop/commit/38a886906ed175d0205bf48b6dc03f54aeb4a81a).

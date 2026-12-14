@@ -74,8 +74,10 @@ pub fn convert(q: &Quantity, dim: Dimension, pointer: &str) -> Result<f64> {
         Some((_, d, _)) => Err(Error::new(ErrorCode::UnitMismatch, format!("Unit '{}' is a {}; expected a {}.", q.unit, d.name(), dim.name()))
             .at(&format!("{pointer}/unit"))
             .with_details(serde_json::json!({ "received": q.unit, "expected_dimension": dim.name(), "accepted": accepted(dim) }))),
-        None => Err(Error::invalid(&format!("{pointer}/unit"), format!("Unknown unit '{}'.", q.unit))
-            .with_details(serde_json::json!({ "accepted": accepted(dim) }))),
+        None => {
+            Err(Error::invalid(&format!("{pointer}/unit"), format!("Unknown unit '{}'.", q.unit))
+                .with_details(serde_json::json!({ "accepted": accepted(dim) })))
+        }
     }
 }
 

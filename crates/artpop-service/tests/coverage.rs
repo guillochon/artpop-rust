@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 fn discovery_schema_estimate_and_citations() {
     let e = Env::new("discovery");
     let caps = e.ok("system.capabilities", json!({}));
-    assert_eq!(caps["result"]["operation_count"], 73);
+    assert_eq!(caps["result"]["operation_count"], artpop_service::registry::all().len());
     assert_eq!(caps["result"]["filters"]["filter_count"], 164);
     assert!(caps["result"]["native_libraries"]["cfitsio"].as_str().unwrap().len() > 2);
     let only = e.ok("system.capabilities", json!({ "domain": "imf" }));
@@ -19,8 +19,11 @@ fn discovery_schema_estimate_and_citations() {
     assert_eq!(input["result"]["mcp_tool"], "artpop_population_build");
     let output = e.ok("system.schema", json!({ "operation": "population.build", "side": "output" }));
     assert_eq!(output["result"]["schema"]["title"], "ResultEnvelope");
-    let est = e.ok("system.estimate", json!({ "operation": "population.build", "request": { "schema_version": "1", "isochrone": { "artifact_id": "sha256:x" }, "normalization": { "kind": "count", "value": 1000000 } } }));
-    assert_eq!(est["result"]["stars"]["maximum"], 1000000);
+    let mut request = artpop_service::ops::system::example("system.estimate");
+    let est = e.ok("system.estimate", request.clone());
+    assert_eq!(est["result"]["stars"]["maximum"], request["request"]["normalization"]["value"]);
+    request["request"]["isochrone"] = json!({"artifact_id":"sha256:x"});
+    assert_eq!(e.err("system.estimate", request)["path"], "/request/isochrone/artifact_id");
     let iso = e.fixture_isochrone();
     let cit = e.ok("system.citations", json!({ "artifact_ids": [iso] }));
     assert!(cit["result"]["references"].as_array().unwrap().len() >= 10);
@@ -49,7 +52,8 @@ fn dataset_listing_and_filter_inspection() {
 #[test]
 fn imf_build_policies_and_nearest_masses() {
     let e = Env::new("imfbuild");
-    let whole = e.ok("imf.build", json!({ "target_initial_mass": { "value": 5000, "unit": "Msun" }, "batch_size": 1000, "execution": seed("0000000000000701") }));
+    let whole =
+        e.ok("imf.build", json!({ "target_initial_mass": { "value": 5000, "unit": "Msun" }, "batch_size": 1000, "execution": seed("0000000000000701") }));
     let r = &whole["result"];
     assert!(r["realized_initial_mass_msun"].as_f64().unwrap() >= 5000.0);
     assert_eq!(r["draws"].as_u64().unwrap() % 1000, 0, "whole batches are retained");
@@ -65,7 +69,7 @@ fn imf_build_policies_and_nearest_masses() {
 #[test]
 fn inspect_clone_and_bundle_round_trip() {
     let e = Env::new("bundle");
-    let cat = e.write("c.csv", "x,y,i,lab\n1,1,20,3\n2,3,21,4\n");
+    let cat = e.write("c.csv", "x_pixel,y_pixel,i,lab\n1,1,20,3\n2,3,21,4\n");
     let src = e.ok("source.build", json!({ "catalog": { "format": "csv", "path": cat, "magnitude_columns": { "i": "i" }, "label_column": "lab" }, "geometry": { "width": 7, "height": 5 } }));
     let sid = id(&src, "source_artifact_id");
     let si = e.ok("source.inspect", json!({ "artifact_id": sid, "fields": ["num_stars", "labels"] }));
@@ -89,7 +93,7 @@ fn smooth_light_and_combine_reproduce_ideal_observation() {
     let e = Env::new("smooth");
     let iso = e.fixture_isochrone();
     let pop = id(&e.ok("population.build", json!({ "isochrone": { "artifact_id": iso }, "normalization": { "kind": "current_mass", "value": 1e5 }, "distance": { "value": 4, "unit": "Mpc" }, "mag_limit": { "magnitude": 26.5, "band": "LSST_i" }, "execution": seed("0000000000000801") })), "population_artifact_id");
-    let src = e.ok("source.build", json!({ "population": { "artifact_id": pop }, "spatial_model": { "kind": "sersic", "effective_radius": { "value": 60, "unit": "pc" }, "n": 1.2, "ellipticity": 0.2, "theta": { "value": 20, "unit": "deg" } }, "geometry": { "width": 121, "height": 101, "pixel_scale_arcsec": 0.2 }, "execution": seed("0000000000000802") }));
+    let src = e.ok("source.build", json!({ "population": { "artifact_id": pop }, "spatial_model": { "kind": "sersic", "effective_radius": { "value": 60, "unit": "pc" }, "sersic_index": 1.2, "ellipticity": 0.2, "position_angle": { "value": 20, "unit": "deg" } }, "geometry": { "width": 121, "height": 101, "pixel_scale_arcsec": 0.2 }, "execution": seed("0000000000000802") }));
     let sid = id(&src, "source_artifact_id");
     let smooth = e.ok("image.smooth", json!({ "source": { "artifact_id": sid }, "bandpass": "LSST_i" }));
     let comp = &smooth["result"]["smooth_components"][0];
@@ -108,14 +112,26 @@ fn smooth_light_and_combine_reproduce_ideal_observation() {
         artpop_io::fits::read_image(std::path::Path::new(&p), None, None).unwrap().image.data
     };
     assert_eq!(read(&id(&combined, "image_artifact_id"), None), read(&id(&ideal, "observation_artifact_id"), Some("image")));
-    assert_eq!(e.err("image.combine", json!({ "images": [{ "artifact_id": id(&stars, "image_artifact_id") }, { "artifact_id": id(&ideal, "observation_artifact_id") }] }))["code"], "UNIT_MISMATCH");
+    assert_eq!(
+        e.err(
+            "image.combine",
+            json!({ "images": [{ "artifact_id": id(&stars, "image_artifact_id") }, { "artifact_id": id(&ideal, "observation_artifact_id") }] })
+        )["code"],
+        "UNIT_MISMATCH"
+    );
 }
 
 #[test]
 fn plots_render_as_svg() {
     let e = Env::new("plots");
     let iso = e.fixture_isochrone();
-    let pop = id(&e.ok("population.build", json!({ "isochrone": { "artifact_id": iso }, "normalization": { "kind": "count", "value": 3000 }, "execution": seed("0000000000000901") })), "population_artifact_id");
+    let pop = id(
+        &e.ok(
+            "population.build",
+            json!({ "isochrone": { "artifact_id": iso }, "normalization": { "kind": "count", "value": 3000 }, "execution": seed("0000000000000901") }),
+        ),
+        "population_artifact_id",
+    );
     let src = id(&e.ok("source.build", json!({ "population": { "artifact_id": pop }, "spatial_model": { "kind": "uniform" }, "geometry": { "width": 31, "height": 31 }, "execution": seed("0000000000000902") })), "source_artifact_id");
     for req in [
         json!({ "kind": "cmd", "artifact_id": pop, "blue": "LSST_g", "red": "LSST_i" }),
@@ -133,15 +149,15 @@ fn plots_render_as_svg() {
 }
 
 #[test]
-fn simulate_run_end_to_end() {
+fn simulate_population_end_to_end() {
     let e = Env::new("simulate");
     let iso = e.fixture_isochrone();
     let out = e.path("run");
     let r = e.ok(
-        "simulate.run",
+        "simulate",
         json!({
             "population": { "isochrone": { "artifact_id": iso }, "normalization": { "kind": "count", "value": 200000 }, "distance": { "value": 3, "unit": "Mpc" }, "mag_limit": { "magnitude": 27.5, "band": "LSST_i" } },
-            "source": { "spatial_model": { "kind": "sersic", "effective_radius": { "value": 80, "unit": "pc" }, "n": 0.8, "ellipticity": 0.3, "theta": { "value": 135, "unit": "deg" } }, "geometry": { "width": 151, "height": 151, "pixel_scale_arcsec": 0.2 } },
+            "source": { "spatial_model": { "kind": "sersic", "effective_radius": { "value": 80, "unit": "pc" }, "sersic_index": 0.8, "ellipticity": 0.3, "position_angle": { "value": 135, "unit": "deg" } }, "geometry": { "width": 151, "height": 151, "pixel_scale_arcsec": 0.2 } },
             "psf": { "kind": "moffat", "fwhm": { "value": 0.6, "unit": "arcsec" }, "width": 21, "height": 21 },
             "instrument": { "kind": "physical", "photometric_systems": ["LSST"], "diameter": { "value": 6.4, "unit": "m" }, "read_noise_electrons": 4 },
             "observations": [{ "bandpass": "LSST_g", "exposure_s": 900, "sky_sb_mag_arcsec2": 22 }, { "bandpass": "LSST_i", "exposure_s": 1800, "sky_sb_mag_arcsec2": 20 }],
@@ -162,6 +178,41 @@ fn simulate_run_end_to_end() {
     // Same request => same artifacts (deterministic replay, overwrite disabled for files).
     let kinds: Vec<Value> = r["artifacts"].as_array().unwrap().iter().map(|a| a["kind"].clone()).collect();
     assert!(kinds.contains(&json!("population")) && kinds.contains(&json!("observation")) && kinds.contains(&json!("preview")));
+}
+
+#[test]
+fn retention_changes_only_stored_products() {
+    let e = Env::new("simulate-retention");
+    let iso = e.fixture_isochrone();
+    let render = |name: &str, retain: Value| {
+        let out = e.path(name);
+        let r = e.ok(
+            "simulate",
+            json!({
+                "population": {"isochrone": {"artifact_id": iso}, "normalization": {"kind":"count", "value": 100}},
+                "source": {"spatial_model": {"kind":"uniform"}, "geometry": {"width":31, "height":31, "pixel_scale_arcsec":0.2}},
+                "psf": {"kind":"gaussian", "fwhm":{"value":1.4,"unit":"pixel"}, "width":7, "height":7},
+                "observations": [{"bandpass":"LSST_i"}], "render": {"kind":"ideal"},
+                "outputs": {"directory":out, "retain":retain},
+                "execution": seed("0000000000000a02"),
+            }),
+        );
+        let file = std::path::Path::new(&out).join("LSST_i_image.fits");
+        let pixels = artpop_io::fits::read_image(&file, None, None).unwrap().image.data;
+        (r, pixels)
+    };
+    let (all, expected) = render("all", Value::Null);
+    let (only_obs, actual) = render("only-obs", json!(["observations"]));
+    assert!(actual == expected, "retention changed the image");
+    assert!(only_obs["result"]["psf_artifact_id"].is_null());
+    assert!(only_obs["result"]["stages"]["source"]["provenance"]["population_artifact_id"].is_null());
+    assert_eq!(only_obs["result"]["stages"]["population"]["isochrone_artifact_id"], iso);
+    let inputs = |r: &Value| {
+        let obs = &r["result"]["stages"]["observations"][0]["observation_artifact_id"];
+        e.ok("artifact.inspect", json!({"artifact_id":obs}))["result"]["manifest"]["inputs"].clone()
+    };
+    assert_eq!(inputs(&only_obs), json!([]));
+    assert_eq!(inputs(&all), json!([id(&all, "source_artifact_id"), id(&all, "psf_artifact_id")]));
 }
 
 #[test]
@@ -187,17 +238,21 @@ fn king_psf_transform_effective_area_inline_stars_per_band_simulate_and_hdr_rgb(
     assert_eq!(insp["result"]["calibration_mode"], "instrumental_zero_point");
 
     // 2. Build sharp oversampled PSF and broaden/bin it via psf.transform to hit target FWHM.
-    let p_sharp = id(&e.ok("psf.build", json!({ "kind": "gaussian", "fwhm": { "value": 1.6, "unit": "pixel" }, "width": 65, "height": 65 })), "psf_artifact_id");
+    let p_sharp =
+        id(&e.ok("psf.build", json!({ "kind": "gaussian", "fwhm": { "value": 1.6, "unit": "pixel" }, "width": 65, "height": 65 })), "psf_artifact_id");
     let p_blue = e.ok("psf.transform", json!({ "psf": { "artifact_id": p_sharp }, "target_fwhm_pixels": 2.4, "bin_factor": 4, "crop_size": [15, 15] }));
     assert!((p_blue["result"]["measured_fwhm_pixels"].as_f64().unwrap() - 2.4).abs() < 0.05);
     let p_blue_id = id(&p_blue, "psf_artifact_id");
-    let p_red_id = id(&e.ok("psf.transform", json!({ "psf": { "artifact_id": p_sharp }, "target_fwhm_pixels": 1.8, "bin_factor": 4, "crop_size": [15, 15] })), "psf_artifact_id");
+    let p_red_id = id(
+        &e.ok("psf.transform", json!({ "psf": { "artifact_id": p_sharp }, "target_fwhm_pixels": 1.8, "bin_factor": 4, "crop_size": [15, 15] })),
+        "psf_artifact_id",
+    );
 
     // 3. Inline stars source (no CSV required) + ergonomic integer and "random" seeds.
     let fg = e.ok(
         "source.build",
         json!({
-            "inline_stars": { "stars": [{ "x": 30.0, "y": 40.0, "mags": { "LSST_g": 18.0, "LSST_r": 17.5, "LSST_i": 17.0 } }] },
+            "inline_stars": { "stars": [{ "x_pixel": 30.0, "y_pixel": 40.0, "apparent_magnitudes": { "LSST_g": 18.0, "LSST_r": 17.5, "LSST_i": 17.0 } }] },
             "geometry": { "width": 101, "height": 101, "pixel_scale_arcsec": 0.11 }
         }),
     );
@@ -213,14 +268,14 @@ fn king_psf_transform_effective_area_inline_stars_per_band_simulate_and_hdr_rgb(
     );
     assert_eq!(rnd_pop["provenance"]["seed"].as_str().unwrap().len(), 16);
 
-    // 4. simulate.run with native King profile, integer seed, filter_curves effective-area calibration,
+    // 4. simulate with native King profile, integer seed, filter_curves effective-area calibration,
     //    and per-band empirical PSF overrides!
     let sim = e.ok(
-        "simulate.run",
+        "simulate",
         json!({
             "population": { "isochrone": { "artifact_id": iso }, "normalization": { "kind": "count", "value": 5000 }, "distance": { "value": 10, "unit": "kpc" } },
             "source": {
-                "spatial_model": { "kind": "king", "core_radius": { "value": 2.0, "unit": "arcsec" }, "concentration": 1.2, "ellipticity": 0.1, "theta": { "value": 30, "unit": "deg" } },
+                "spatial_model": { "kind": "king", "core_radius": { "value": 2.0, "unit": "arcsec" }, "concentration": 1.2, "ellipticity": 0.1, "position_angle": { "value": 30, "unit": "deg" } },
                 "geometry": { "width": 101, "height": 101, "pixel_scale_arcsec": 0.11 }
             },
             "psf": { "artifact_id": p_blue_id },
@@ -247,9 +302,9 @@ fn king_psf_transform_effective_area_inline_stars_per_band_simulate_and_hdr_rgb(
             "green": { "artifact_id": obs[1]["observation_artifact_id"] },
             "blue": { "artifact_id": obs[0]["observation_artifact_id"] },
             "hue_range": [240.0, 15.0],
-            "q": 10.0,
+            "asinh_softening": 10.0,
             "stretch": 15.0,
-            "white_balance": { "kind": "region", "x": 50.0, "y": 50.0, "radius": 15.0, "median_size": 7 },
+            "white_balance": { "kind": "region", "x_pixel": 50.0, "y_pixel": 50.0, "radius_pixels": 15.0, "median_size": 7 },
             "hdr_diffuse_strength": 0.5,
             "hdr_diffuse_scale": 25.0,
             "hdr_highlight_rolloff": 0.70,
@@ -280,7 +335,8 @@ fn king_psf_transform_effective_area_inline_stars_per_band_simulate_and_hdr_rgb(
 
     // 6. Guardrails from code review:
     // - Effective-area FilterCurves reject Vega magnitude_system (H2) and mixed catalogs.
-    let vega_err = e.err("imager.inspect", json!({ "instrument": { "kind": "filter_curves", "catalog": { "artifact_id": fcat_id }, "magnitude_system": "Vega" } }));
+    let vega_err =
+        e.err("imager.inspect", json!({ "instrument": { "kind": "filter_curves", "catalog": { "artifact_id": fcat_id }, "magnitude_system": "Vega" } }));
     assert_eq!(vega_err["code"], "INVALID_PARAMETER");
     let mixed = e.ok(
         "filters.import",
@@ -292,13 +348,16 @@ fn king_psf_transform_effective_area_inline_stars_per_band_simulate_and_hdr_rgb(
             ]
         }),
     );
-    assert_eq!(e.err("imager.inspect", json!({ "instrument": { "kind": "filter_curves", "catalog": { "artifact_id": id(&mixed, "catalog_artifact_id") } } }))["code"], "INVALID_PARAMETER");
+    assert_eq!(
+        e.err("imager.inspect", json!({ "instrument": { "kind": "filter_curves", "catalog": { "artifact_id": id(&mixed, "catalog_artifact_id") } } }))["code"],
+        "INVALID_PARAMETER"
+    );
 
     // - Roman/WFIRST band aliases work across sources & instruments (M1): source has R062, instrument & observation use F062!
     let rsrc = e.ok(
         "source.build",
         json!({
-            "inline_stars": { "stars": [{ "x": 10.0, "y": 10.0, "mags": { "R062": 20.0 } }] },
+            "inline_stars": { "stars": [{ "x_pixel": 10.0, "y_pixel": 10.0, "apparent_magnitudes": { "R062": 20.0 } }] },
             "geometry": { "width": 21, "height": 21, "pixel_scale_arcsec": 0.11 }
         }),
     );
@@ -316,7 +375,7 @@ fn king_psf_transform_effective_area_inline_stars_per_band_simulate_and_hdr_rgb(
 
     // - Custom PsfSpec Deserialize preserves specific error details instead of opaque untagged enum error (M4).
     let bad_psf = e.err(
-        "simulate.run",
+        "simulate",
         json!({
             "population": { "isochrone": { "artifact_id": iso }, "normalization": { "kind": "count", "value": 10 } },
             "source": { "spatial_model": { "kind": "uniform" }, "geometry": { "width": 21, "height": 21, "pixel_scale_arcsec": 0.2 } },
@@ -333,11 +392,15 @@ fn king_psf_transform_effective_area_inline_stars_per_band_simulate_and_hdr_rgb(
     assert!(unreach["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "TARGET_UNREACHABLE"));
 
     // - PSF pixel-scale mismatch emits PSF_PIXEL_SCALE_MISMATCH warning (M5).
-    let psf_os = id(&e.ok("psf.build", json!({ "kind": "gaussian", "fwhm": { "value": 0.055, "unit": "arcsec" }, "pixel_scale_arcsec": 0.01375, "width": 15, "height": 15 })), "psf_artifact_id");
-    let mm = e.ok(
-        "observe.ideal",
-        json!({ "source": { "artifact_id": id(&rsrc, "source_artifact_id") }, "bandpass": "F062", "psf": { "artifact_id": psf_os } }),
+    let psf_os = id(
+        &e.ok(
+            "psf.build",
+            json!({ "kind": "gaussian", "fwhm": { "value": 0.055, "unit": "arcsec" }, "pixel_scale_arcsec": 0.01375, "width": 15, "height": 15 }),
+        ),
+        "psf_artifact_id",
     );
+    let mm =
+        e.ok("observe.ideal", json!({ "source": { "artifact_id": id(&rsrc, "source_artifact_id") }, "bandpass": "F062", "psf": { "artifact_id": psf_os } }));
     assert!(mm["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "PSF_PIXEL_SCALE_MISMATCH"));
 
     // - inline_stars rejects extra bands on later stars & image.rgb rejects negative chroma_sigma.
@@ -345,8 +408,8 @@ fn king_psf_transform_effective_area_inline_stars_per_band_simulate_and_hdr_rgb(
         "source.build",
         json!({
             "inline_stars": { "stars": [
-                { "x": 1.0, "y": 1.0, "mags": { "g": 20.0 } },
-                { "x": 2.0, "y": 2.0, "mags": { "g": 20.0, "extra": 19.0 } }
+                { "x_pixel": 1.0, "y_pixel": 1.0, "apparent_magnitudes": { "g": 20.0 } },
+                { "x_pixel": 2.0, "y_pixel": 2.0, "apparent_magnitudes": { "g": 20.0, "extra": 19.0 } }
             ] },
             "geometry": { "width": 11, "height": 11 }
         }),
@@ -385,19 +448,19 @@ fn king_psf_transform_effective_area_inline_stars_per_band_simulate_and_hdr_rgb(
     );
     assert_eq!(bad_nband_scales["code"], "INVALID_PARAMETER");
 
-    // - simulate.run with outputs.directory defaults export_formats to ["fits"], preflights overwrite=false,
+    // - simulate with outputs.directory defaults export_formats to ["fits"], preflights overwrite=false,
     //   accepts bare string artifact IDs (`isochrone`, `psf`, `image.rgb` planes), and injects `source.inline_stars`.
     let out_dir = e.dir.join("sim_default_fits");
     let sim_exp = e.ok(
-        "simulate.run",
+        "simulate",
         json!({
             "population": { "isochrone": iso, "normalization": { "kind": "count", "value": 50 } },
             "source": {
                 "spatial_model": { "kind": "uniform" },
                 "geometry": { "width": 21, "height": 21, "pixel_scale_arcsec": 0.2 },
                 "inline_stars": [
-                    { "x": 10.0, "y": 10.0, "mags": { "LSST_i": 12.0 } },
-                    { "x": 99.0, "y": 99.0, "mags": { "LSST_i": 12.0 } }
+                    { "x_pixel": 10.0, "y_pixel": 10.0, "apparent_magnitudes": { "LSST_i": 12.0 } },
+                    { "x_pixel": 99.0, "y_pixel": 99.0, "apparent_magnitudes": { "LSST_i": 12.0 } }
                 ]
             },
             "observations": [{ "bandpass": "LSST_i", "psf": p_red_id }],
@@ -416,13 +479,13 @@ fn king_psf_transform_effective_area_inline_stars_per_band_simulate_and_hdr_rgb(
     assert_eq!(obs_insp["result"]["inline_stars"]["deposited"], 1);
     // Mismatched inline_stars magnitude_system is rejected with UNIT_MISMATCH.
     let bad_ms = e.err(
-        "simulate.run",
+        "simulate",
         json!({
             "population": { "isochrone": iso, "normalization": { "kind": "count", "value": 50 } },
             "source": {
                 "spatial_model": { "kind": "uniform" },
                 "geometry": { "width": 21, "height": 21, "pixel_scale_arcsec": 0.2 },
-                "inline_stars": { "stars": [{ "x": 10.0, "y": 10.0, "mags": { "LSST_i": 12.0 } }], "magnitude_system": "Vega" }
+                "inline_stars": { "stars": [{ "x_pixel": 10.0, "y_pixel": 10.0, "apparent_magnitudes": { "LSST_i": 12.0 } }], "magnitude_system": "Vega" }
             },
             "observations": [{ "bandpass": "LSST_i" }],
             "render": { "kind": "ideal" },
@@ -436,34 +499,35 @@ fn king_psf_transform_effective_area_inline_stars_per_band_simulate_and_hdr_rgb(
     assert!(bad_art["message"].as_str().unwrap().contains("unknown field `plane`"), "{bad_art}");
     let bad_img = e.err("image.preview", json!({ "image": { "artifact_id": obs_id, "planes": "image" } }));
     assert!(bad_img["message"].as_str().unwrap().contains("unknown field `planes`"), "{bad_img}");
-    let bad_star = e.err("source.build", json!({ "inline_stars": [{ "x": 5.0, "y": 5.0, "mag": { "g": 15.0 } }], "geometry": { "width": 11, "height": 11 } }));
+    let bad_star =
+        e.err("source.build", json!({ "inline_stars": [{ "x_pixel": 5.0, "y_pixel": 5.0, "mag": { "g": 15.0 } }], "geometry": { "width": 11, "height": 11 } }));
     assert!(bad_star["message"].as_str().unwrap().contains("unknown field `mag`"), "{bad_star}");
-    // Bare array inline_stars reports exact `/inline_stars/1/mags` pointer (not `/inline_stars/stars/1/mags`).
+    // Bare array inline_stars reports exact `/inline_stars/1/apparent_magnitudes` pointer (not `/inline_stars/stars/1/apparent_magnitudes`).
     let bad_bare_band = e.err(
         "source.build",
         json!({
             "inline_stars": [
-                { "x": 1.0, "y": 1.0, "mags": { "g": 20.0 } },
-                { "x": 2.0, "y": 2.0, "mags": { "r": 19.0 } }
+                { "x_pixel": 1.0, "y_pixel": 1.0, "apparent_magnitudes": { "g": 20.0 } },
+                { "x_pixel": 2.0, "y_pixel": 2.0, "apparent_magnitudes": { "r": 19.0 } }
             ],
             "geometry": { "width": 11, "height": 11 }
         }),
     );
-    assert_eq!(bad_bare_band["path"], "/inline_stars/1/mags");
+    assert_eq!(bad_bare_band["path"], "/inline_stars/1/apparent_magnitudes");
     // Bare string ImageRef in image.rgb + bare array inline_stars in source.build.
     let bare_rgb = e.ok("image.rgb", json!({ "red": obs_id, "green": obs_id, "blue": obs_id, "preset": "lupton" }));
     assert_eq!(bare_rgb["result"]["width"], 21);
     let bare_inl = e.ok(
         "source.build",
         json!({
-            "inline_stars": [{ "x": 5.0, "y": 5.0, "mags": { "g": 15.0 } }],
+            "inline_stars": [{ "x_pixel": 5.0, "y_pixel": 5.0, "apparent_magnitudes": { "g": 15.0 } }],
             "geometry": { "width": 11, "height": 11 }
         }),
     );
     assert_eq!(bare_inl["result"]["num_stars"], 1);
 
     let dup = e.err(
-        "simulate.run",
+        "simulate",
         json!({
             "population": { "isochrone": iso, "normalization": { "kind": "count", "value": 50 } },
             "source": { "spatial_model": { "kind": "uniform" }, "geometry": { "width": 21, "height": 21, "pixel_scale_arcsec": 0.2 } },
@@ -481,14 +545,14 @@ fn king_psf_transform_effective_area_inline_stars_per_band_simulate_and_hdr_rgb(
         "source.build",
         json!({
             "population": { "isochrone": iso, "normalization": { "kind": "count", "value": 80 }, "distance": { "value": 5.0, "unit": "Mpc" } },
-            "spatial_model": { "kind": "sersic", "effective_radius": { "value": 0.8, "unit": "arcsec" }, "n": 1.5, "ellipticity": 0.2 },
+            "spatial_model": { "kind": "sersic", "effective_radius": { "value": 0.8, "unit": "arcsec" }, "sersic_index": 1.5, "ellipticity": 0.2 },
             "geometry": { "width": 41, "height": 41, "pixel_scale_arcsec": 0.1 },
             "smooth_light": true,
             "execution": { "seed": 19 }
         }),
     );
     let sersic_insp = e.ok("source.inspect", json!({ "artifact_id": sersic_ang["result"]["source_artifact_id"] }));
-    assert_eq!(sersic_insp["result"]["provenance"]["spatial_model"]["r_eff_pixels"], 8.0);
+    assert_eq!(sersic_insp["result"]["provenance"]["spatial_model"]["half_light_radius_pixels"], 8.0);
     let plummer_ang = e.ok(
         "source.build",
         json!({
@@ -516,10 +580,7 @@ fn king_psf_transform_effective_area_inline_stars_per_band_simulate_and_hdr_rgb(
     );
     assert!((spider_psf["result"]["sum"].as_f64().unwrap() - 1.0).abs() < 1e-9);
     assert_eq!(spider_psf["result"]["spider"]["vanes"], 4);
-    let bad_spider = e.err(
-        "psf.build",
-        json!({ "kind": "moffat", "fwhm": { "value": 2.0, "unit": "pixel" }, "spider_vanes": 1 }),
-    );
+    let bad_spider = e.err("psf.build", json!({ "kind": "moffat", "fwhm": { "value": 2.0, "unit": "pixel" }, "spider_vanes": 1 }));
     assert_eq!(bad_spider["code"], "INVALID_PARAMETER");
     assert_eq!(bad_spider["path"], "/spider_vanes");
 }

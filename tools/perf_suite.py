@@ -25,6 +25,7 @@ Subcommands:
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import io
 import json
@@ -54,6 +55,8 @@ ALL_CASES = (
     "simulate_run_2m_3band",
     "pop_10m_6band",
     "batch_artificial_2k",
+    "scene_field",
+    "scene_structured",
 )
 
 SUITES: dict[str, tuple[str, ...]] = {
@@ -67,14 +70,17 @@ SUITES: dict[str, tuple[str, ...]] = {
         "pop_10m_6band",
     ),
     "full": ALL_CASES,
+    "scenes": ("scene_field","scene_structured"),
 }
 
 CASE_LABELS = {
+    "scene_field": "HSC layered field → balanced RGB",
+    "scene_structured": "HSC seeded galaxy components → balanced RGB",
     "population_1m": "1M SSP → photometry + inspect (4 CLI calls)",
     "sersic_ideal_1m": "1M SSP → Sérsic 801² → Moffat 41² ideal → FITS (6 CLI calls)",
     "artificial_2k": "1M SSP → Plummer 2047² → detector noise → 3 FITS (8 CLI calls)",
     "uniform_hist_10m": "10M uniform positions → 2047² histogram → FITS (3 CLI calls)",
-    "simulate_run_2m_3band": "2M SSP → 3-band 1025² simulate.run → 15 FITS + 3 PNG",
+    "simulate_run_2m_3band": "2M SSP → 3-band 1025² simulation → 15 FITS + 3 PNG",
     "pop_10m_6band": "10M 6-band SSP (+EEP/L/Teff) → photometry (3 CLI calls)",
     "batch_artificial_2k": "1M Plummer 2047² + 3 FITS via streaming batch session",
 }
@@ -170,6 +176,36 @@ def rss_method_label() -> str:
 
 # ------------------------------------------------------------ process runners
 
+@functools.cache
+def unified_simulation(binary: str) -> bool:
+    # A/B runs benchmark the new executable against a pre-migration base.
+    ops = json.loads(subprocess.check_output([binary, "operations", "simulate", "--format", "json"]))
+    return any(op["id"] == "simulate" for op in ops["operations"])
+
+
+def baseline_request(op: str, req: dict[str, Any]) -> str:
+    """Translate only benchmark fixtures, outside the timed region."""
+    model = req.get("source", req).get("spatial_model", {})
+    if "sersic_index" in model:
+        model["n"] = model.pop("sersic_index")
+        model["theta"] = model.pop("position_angle")
+    if op != "simulate":
+        return op
+    if "catalog" not in req:
+        return "simulate.run"
+    catalog = req["source"] = req.pop("catalog")
+    columns = dict(x_pixel="x", y_pixel="y", apparent_magnitudes="mags", half_light_radius_arcsec="r_eff_arcsec",
+                   axis_ratio="q", position_angle_deg="theta_deg", sersic_index="n")
+    if "csv" in catalog:
+        path = Path(catalog["csv"]["path"])
+        header, *rows = path.read_text().splitlines()
+        names = [columns.get(k, k) for k in header.split(",")[1:]]
+        path.write_text(",".join(names) + "\n" + "".join(r.split(",", 1)[1] + "\n" for r in rows))
+    else:
+        catalog["rows"] = [{columns[k]: v for k, v in obj.items() if k != "type"} for obj in catalog.pop("sources")]
+    return "simulate.scene"
+
+
 class CliRunner:
     """Drives `artpop-rust invoke` subprocesses and collects timing + exact RSS."""
 
@@ -184,6 +220,8 @@ class CliRunner:
         self.steps: list[dict[str, Any]] = []
 
     def invoke(self, op: str, **req: Any) -> dict[str, Any]:
+        if op in ("source.build", "simulate") and not unified_simulation(self.binary):
+            op = baseline_request(op, req)
         payload = json.dumps({"schema_version": "1", **req}).encode()
         t0 = time.perf_counter()
         proc = subprocess.Popen(
@@ -211,7 +249,9 @@ class CliRunner:
         self.wall_ms += wall
         self.inproc_ms += inproc
         self.peak_rss_bytes = max(self.peak_rss_bytes, rss)
-        self.steps.append({"op": op, "wall_ms": round(wall, 3), "inproc_ms": round(inproc, 3), "rss_bytes": rss})
+        self.steps.append({"op": op, "wall_ms": round(wall, 3), "inproc_ms": round(inproc, 3), "rss_bytes": rss,
+                           "cpu_ms": round(1000 * (rusage.ru_utime + rusage.ru_stime), 3),
+                           "response_bytes": len(stdout.encode())})
         return env_out
 
 
@@ -379,7 +419,7 @@ def _execute_case_in_dir(case: str, binary: Path, work_dir: Path, env: dict[str,
     elif case == "sersic_ideal_1m":
         iso = {"artifact_id": cli.invoke("isochrone.import", format="csv", path=fixture, magnitude_columns={"LSST_g": "LSST_g", "LSST_i": "LSST_i"}, magnitude_system="AB")["result"]["isochrone_artifact_id"]}
         pop = {"artifact_id": cli.invoke("population.build", isochrone=iso, normalization={"kind": "count", "value": 1_000_000}, distance={"value": 5, "unit": "Mpc"}, execution={"seed": "0000000000000002"})["result"]["population_artifact_id"]}
-        src = {"artifact_id": cli.invoke("source.build", population=pop, spatial_model={"kind": "sersic", "effective_radius": {"value": 218, "unit": "pc"}, "n": 1.0, "ellipticity": 0.3, "theta": {"value": 30, "unit": "deg"}}, geometry={"width": 801, "height": 801, "pixel_scale_arcsec": 0.2}, execution={"seed": "0000000000000003"})["result"]["source_artifact_id"]}
+        src = {"artifact_id": cli.invoke("source.build", population=pop, spatial_model={"kind": "sersic", "effective_radius": {"value": 218, "unit": "pc"}, "sersic_index": 1.0, "ellipticity": 0.3, "position_angle": {"value": 30, "unit": "deg"}}, geometry={"width": 801, "height": 801, "pixel_scale_arcsec": 0.2}, execution={"seed": "0000000000000003"})["result"]["source_artifact_id"]}
         psf = {"artifact_id": cli.invoke("psf.build", kind="moffat", fwhm={"value": 0.7, "unit": "arcsec"}, pixel_scale_arcsec=0.2, width=41, height=41)["result"]["psf_artifact_id"]}
         obs = cli.invoke("observe.ideal", source=src, bandpass="LSST_i", psf=psf, output_zpt=27)["result"]
         dest = out_dir / "image.fits"
@@ -414,9 +454,9 @@ def _execute_case_in_dir(case: str, binary: Path, work_dir: Path, env: dict[str,
     elif case == "simulate_run_2m_3band":
         iso = {"artifact_id": cli.invoke("isochrone.import", format="csv", path=fixture, magnitude_columns={f"LSST_{b}": f"LSST_{b}" for b in "ugrizy"}, magnitude_system="AB")["result"]["isochrone_artifact_id"]}
         sim = cli.invoke(
-            "simulate.run",
+            "simulate",
             population={"isochrone": iso, "normalization": {"kind": "count", "value": 2_000_000}, "imf": {"kind": "kroupa"}, "distance": {"value": 5, "unit": "Mpc"}},
-            source={"spatial_model": {"kind": "sersic", "effective_radius": {"value": 250, "unit": "pc"}, "n": 0.8, "ellipticity": 0.3, "theta": {"value": 135, "unit": "deg"}}, "geometry": {"width": 1025, "height": 1025, "pixel_scale_arcsec": 0.2}},
+            source={"spatial_model": {"kind": "sersic", "effective_radius": {"value": 250, "unit": "pc"}, "sersic_index": 0.8, "ellipticity": 0.3, "position_angle": {"value": 135, "unit": "deg"}}, "geometry": {"width": 1025, "height": 1025, "pixel_scale_arcsec": 0.2}},
             psf={"kind": "moffat", "fwhm": {"value": 0.6, "unit": "arcsec"}, "width": 41, "height": 41},
             instrument={"kind": "physical", "photometric_systems": ["LSST"], "diameter": {"value": 6.4, "unit": "m"}, "read_noise_electrons": 4},
             observations=[
@@ -434,6 +474,22 @@ def _execute_case_in_dir(case: str, binary: Path, work_dir: Path, env: dict[str,
             assert (out_dir / f"{band}_preview.png").is_file()
         obs_list = sim["stages"]["observations"]
         checks = {f"{o['bandpass']}_src_counts": o["summary"]["expected_source_counts"] for o in obs_list}
+
+    elif case in ("scene_field", "scene_structured"):
+        root = Path(__file__).resolve().parents[1]
+        scene = json.loads((root / "examples/simulations/deep-field-with-background-galaxies.json").read_text())
+        scene["outputs"]["directory"] = str(out_dir)
+        if case == "scene_structured":
+            helper = root / "skills/astro-scene-modeling/scripts/galaxy_structure.py"
+            scene = json.loads(subprocess.check_output(
+                [sys.executable, str(helper), "--scene", "--pixel-scale", "0.168",
+                 "--out", str(work_dir / "components.csv")],
+                input=json.dumps(scene), text=True, stderr=subprocess.PIPE))
+        result = cli.invoke("simulate", **scene)["result"]
+        assert (out_dir / "field.png").read_bytes().startswith(b"\x89PNG")
+        checks = {obs["bandpass"]: obs["summary"]["expected_source_counts"]
+                  for obs in result["stages"]["observations"]}
+        assert len(checks) == 3 and all(v > 0 for v in checks.values())
 
     elif case == "pop_10m_6band":
         iso = {"artifact_id": cli.invoke("isochrone.import", format="csv", path=fixture, magnitude_columns={f"LSST_{b}": f"LSST_{b}" for b in "ugrizy"}, magnitude_system="AB", eep_column="EEP", log_l_column="log_L", log_teff_column="log_Teff")["result"]["isochrone_artifact_id"]}

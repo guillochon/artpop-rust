@@ -59,16 +59,12 @@ pub(super) struct Filter {
 
 pub(super) fn psfs() -> &'static Index<Psf> {
     static INDEX: OnceLock<Index<Psf>> = OnceLock::new();
-    INDEX.get_or_init(|| {
-        serde_json::from_str(include_str!("../../../../../data/psf-index.json")).expect("embedded PSF index")
-    })
+    INDEX.get_or_init(|| serde_json::from_str(include_str!("../../../../../data/psf-index.json")).expect("embedded PSF index"))
 }
 
 pub(super) fn filters() -> &'static Index<Filter> {
     static INDEX: OnceLock<Index<Filter>> = OnceLock::new();
-    INDEX.get_or_init(|| {
-        serde_json::from_str(include_str!("../../../../../data/filters-index.json")).expect("embedded filter index")
-    })
+    INDEX.get_or_init(|| serde_json::from_str(include_str!("../../../../../data/filters-index.json")).expect("embedded filter index"))
 }
 
 impl Asset {
@@ -76,9 +72,8 @@ impl Asset {
         self.wire_bytes
     }
     pub fn path(&self, ctx: &Ctx, release: &str) -> Result<PathBuf> {
-        let base = ctx.config().data_dir.as_ref().ok_or_else(|| {
-            Error::new(ErrorCode::DataMissing, "Configure --data-dir or ARTPOP_DATA_DIR for reference data.")
-        })?;
+        let base =
+            ctx.config().data_dir.as_ref().ok_or_else(|| Error::new(ErrorCode::DataMissing, "Configure --data-dir or ARTPOP_DATA_DIR for reference data."))?;
         Ok(base.join("references").join(release).join(self.asset.trim_end_matches(".zst")))
     }
 
@@ -114,10 +109,7 @@ impl Asset {
     pub fn check_budget(&self, ctx: &Ctx) -> Result<()> {
         let bytes = self.bytes + self.wire_bytes.max(self.bytes);
         if bytes as u64 > ctx.exec.max_memory_bytes {
-            return Err(Error::new(
-                ErrorCode::ResourceLimit,
-                format!("{} needs at least {bytes} bytes for reference data.", self.asset),
-            ));
+            return Err(Error::new(ErrorCode::ResourceLimit, format!("{} needs at least {bytes} bytes for reference data.", self.asset)));
         }
         Ok(())
     }
@@ -147,16 +139,11 @@ impl Asset {
             ));
         }
         let base = std::env::var("ARTPOP_REFERENCE_MIRROR").unwrap_or_else(|_| MIRROR.into());
-        let url = self
-            .direct_url
-            .clone()
-            .unwrap_or_else(|| format!("{}/{release}/{}", base.trim_end_matches('/'), self.asset));
+        let url = self.direct_url.clone().unwrap_or_else(|| format!("{}/{release}/{}", base.trim_end_matches('/'), self.asset));
         let agent = super::super::data::http_agent(Some(60));
-        let network =
-            |e: ureq::Error| Error::new(ErrorCode::NetworkError, format!("Could not fetch {}: {e}", self.asset));
+        let network = |e: ureq::Error| Error::new(ErrorCode::NetworkError, format!("Could not fetch {}: {e}", self.asset));
         let mut response = agent.get(&url).call().map_err(network)?;
-        let wire =
-            response.body_mut().with_config().limit(self.wire_bytes as u64 + 1).read_to_vec().map_err(network)?;
+        let wire = response.body_mut().with_config().limit(self.wire_bytes as u64 + 1).read_to_vec().map_err(network)?;
         let bytes = if self.direct_url.is_some() {
             self.verify(&wire)?;
             wire

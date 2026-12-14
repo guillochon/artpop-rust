@@ -1,0 +1,95 @@
+{
+  "schema_version": "1",
+  "catalog": {
+    "geometry": {
+      "width": 800,
+      "height": 590
+    },
+    "sources": [
+      {
+        "type": "sersic",
+        "x_pixel": 511,
+        "y_pixel": 259,
+        "half_light_radius_arcsec": 10.5,
+        "sersic_index": 1,
+        "axis_ratio": 0.43,
+        "position_angle_deg": 26,
+        "apparent_magnitudes": {
+          "g": 17.4,
+          "r": 17.0,
+          "i": 16.9
+        }
+      },
+      {
+        "type": "sersic",
+        "x_pixel": 511,
+        "y_pixel": 259,
+        "half_light_radius_arcsec": 3.4,
+        "sersic_index": 2.7,
+        "axis_ratio": 0.81,
+        "position_angle_deg": 26,
+        "apparent_magnitudes": {
+          "g": 17.9,
+          "r": 17.0,
+          "i": 16.55
+        }
+      },
+      {
+        "type": "sersic",
+        "x_pixel": 263,
+        "y_pixel": 381,
+        "half_light_radius_arcsec": 9.5,
+        "sersic_index": 0.8,
+        "axis_ratio": 0.72,
+        "position_angle_deg": -41,
+        "apparent_magnitudes": {
+          "g": 19.3,
+          "r": 18.8,
+          "i": 18.54
+        }
+      },
+      {
+        "type": "sersic",
+        "x_pixel": 186,
+        "y_pixel": 164,
+        "half_light_radius_arcsec": 3.8,
+        "sersic_index": 1,
+        "axis_ratio": 0.56,
+        "position_angle_deg": 60,
+        "apparent_magnitudes": {
+          "g": 19.3,
+          "r": 19.0,
+          "i": 18.9
+        }
+      }
+    ]
+  },
+  "telescope": {
+    "instrument": "Subaru_HSC",
+    "filters": [
+      "g",
+      "r",
+      "i"
+    ],
+    "exposure_s": 1800
+  },
+  "field": {
+    "preset": "deep",
+    "seed": 444,
+    "galaxy_mag_range": [
+      20.5,
+      27.0
+    ]
+  },
+  "execution": {
+    "seed": 42
+  },
+  "outputs": {
+    "directory": "./output",
+    "retain": [],
+    "rgb": {
+      "filename": "field.png",
+      "preset": "balanced"
+    }
+  }
+}

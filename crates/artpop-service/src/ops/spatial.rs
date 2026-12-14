@@ -25,8 +25,10 @@ pub struct EvaluateRequest {
     /// Model in pixel units.
     pub model: Model,
     #[serde(default)]
+    #[serde(rename = "x_pixels")]
     pub x: Vec<f64>,
     #[serde(default)]
+    #[serde(rename = "y_pixels")]
     pub y: Vec<f64>,
     /// Evaluate on integer pixels of this grid and store an image artifact.
     #[serde(default)]
@@ -45,14 +47,19 @@ pub fn evaluate(ctx: &Ctx, req: EvaluateRequest) -> Result<OpOutput> {
         }
         let img = Image::new(g.width, g.height, data)?;
         let (min, max) = img.min_max();
-        let r = ctx.put("image", json!({ "width": g.width, "height": g.height, "unit": "model", "model": req.model, "sum": img.sum() }), vec![image_member("image", &img, "model")], vec![])?;
+        let r = ctx.put(
+            "image",
+            json!({ "width": g.width, "height": g.height, "unit": "model", "model": req.model, "sum": img.sum() }),
+            vec![image_member("image", &img, "model")],
+            vec![],
+        )?;
         return Ok(OpOutput::new(json!({ "image_artifact_id": r.artifact_id, "sum": img.sum(), "min": min, "max": max })).with(r));
     }
     if req.x.len() != req.y.len() || req.x.is_empty() {
-        return Err(Error::new(ErrorCode::ShapeMismatch, "Give equal-length, nonempty x and y (or a grid).").at("/x"));
+        return Err(Error::new(ErrorCode::ShapeMismatch, "Give equal-length, nonempty x and y (or a grid).").at("/x_pixels"));
     }
     if req.x.len() > ctx.config().limits.max_inline_values {
-        return Err(Error::new(ErrorCode::ResourceLimit, "Too many points for an inline request; use grid.").at("/x"));
+        return Err(Error::new(ErrorCode::ResourceLimit, "Too many points for an inline request; use grid.").at("/x_pixels"));
     }
     let v: Vec<Value> = req.x.iter().zip(&req.y).map(|(x, y)| artpop_core::error::finite_or_null(m.eval(*x, *y))).collect();
     Ok(OpOutput::new(json!({ "values": v })))
@@ -83,13 +90,30 @@ pub struct GridBuildRequest {
 
 pub fn load_grid_from_store(store: &crate::store::Store, id: &str, pointer: &str) -> Result<(WeightGrid, Value)> {
     let l = store.load(id, pointer, &["spatial_grid"])?;
-    let img = read_image(&l, "weights")?;
-    let g = WeightGrid::from_weights(img.width, img.height, img.data)?;
+    let g = read_grid(&l)?;
     Ok((g, l.manifest.metadata.clone()))
 }
 
-pub fn load_grid(ctx: &Ctx, id: &str, pointer: &str) -> Result<(WeightGrid, Value)> {
-    load_grid_from_store(ctx.store(), id, pointer)
+pub(super) fn checked_grid(
+    ctx: &Ctx,
+    id: &str,
+    pointer: &str,
+    sampler: Option<CategoricalMethod>,
+    count: Option<usize>,
+    budget: u64,
+) -> Result<(crate::store::Loaded, CategoricalMethod, u64)> {
+    let l = ctx.store().load(id, pointer, &["spatial_grid"])?;
+    let method = sampler.unwrap_or(l.meta("sampler")?);
+    let (w, h) = (l.meta("width")?, l.meta("height")?);
+    let sampled = count.is_some_and(|n| n > 0);
+    let bytes = crate::recipe::grid_bytes(w, h, sampled.then_some(method), ctx.exec.max_grid_pixels, budget).map_err(|e| e.at(pointer))?;
+    let bytes = if count.is_none() { bytes.saturating_add(method.working_bytes(w * h)) } else { bytes };
+    Ok((l, method, bytes))
+}
+
+pub(super) fn read_grid(l: &crate::store::Loaded) -> Result<WeightGrid> {
+    let img = read_image(l, "weights")?;
+    WeightGrid::from_weights(img.width, img.height, img.data)
 }
 
 pub fn grid_build(ctx: &Ctx, req: GridBuildRequest) -> Result<OpOutput> {
@@ -176,31 +200,44 @@ pub fn sample(ctx: &Ctx, req: SampleRequest) -> Result<OpOutput> {
     // Build a compact self-contained PositionsRecipe for Uniform, Plummer,
     // Sersic, and Grid distributions (validating outside policy & computing
     // exact retained/outside counts in O(1) RAM without writing 160+ MB to disk).
-    let (recipe_opt, grid_opt, meta, inputs): (Option<crate::recipe::PositionsRecipe>, Option<WeightGrid>, Value, Vec<String>) = match (&req.grid, &req.distribution) {
-        (Some(g), None) => {
-            let (grid, gmeta) = load_grid(ctx, &g.artifact_id, "/grid/artifact_id")?;
-            let method = req.sampler.unwrap_or_else(|| serde_json::from_value(gmeta["sampler"].clone()).unwrap_or(CategoricalMethod::Cdf));
-            let rec = crate::recipe::PositionsRecipe::Grid {
-                seed_hex: seed.to_hex(),
-                stage: "spatial.sample".into(),
-                keys: vec![g.artifact_id.clone()],
-                count: n,
-                grid_width: grid.width,
-                grid_height: grid.height,
-                sampler: method,
-                offset: req.offset_pixels,
-                outside: req.outside,
-            };
-            let m = json!({ "kind": "grid", "grid_artifact_id": g.artifact_id, "sampler": method, "grid_shape": [grid.width, grid.height] });
-            (Some(rec), Some(grid), m, vec![g.artifact_id.clone()])
-        }
-        (None, Some(d)) => {
-            let dist = req.distance.as_ref().map(|q| crate::units::length_pc(q, "/distance")).transpose()?;
-            let (rec, grid_w, _, _, m) = crate::ops::source::build_spatial_recipe(ctx, d, n, &req.geometry, offset, req.outside, dist, seed, "spatial.sample", &["distribution"])?;
-            (rec, grid_w, m, vec![])
-        }
-        _ => return Err(Error::invalid("/grid", "Give exactly one of grid or distribution.")),
-    };
+    let (recipe_opt, grid_opt, meta, inputs): (Option<crate::recipe::PositionsRecipe>, Option<WeightGrid>, Value, Vec<String>) =
+        match (&req.grid, &req.distribution) {
+            (Some(g), None) => {
+                let (l, method, _) = checked_grid(ctx, &g.artifact_id, "/grid/artifact_id", req.sampler, Some(n), ctx.exec.max_memory_bytes)?;
+                let grid = read_grid(&l)?;
+                let rec = crate::recipe::PositionsRecipe::Grid {
+                    seed_hex: seed.to_hex(),
+                    stage: "spatial.sample".into(),
+                    keys: vec![g.artifact_id.clone()],
+                    count: n,
+                    grid_width: grid.width,
+                    grid_height: grid.height,
+                    sampler: method,
+                    offset: req.offset_pixels,
+                    outside: req.outside,
+                };
+                let m = json!({ "kind": "grid", "grid_artifact_id": g.artifact_id, "sampler": method, "grid_shape": [grid.width, grid.height] });
+                (Some(rec), Some(grid), m, vec![g.artifact_id.clone()])
+            }
+            (None, Some(d)) => {
+                let dist = req.distance.as_ref().map(|q| crate::units::length_pc(q, "/distance")).transpose()?;
+                let (rec, grid_w, _, _, m) = crate::ops::source::build_spatial_recipe(
+                    ctx,
+                    d,
+                    Some(n),
+                    &req.geometry,
+                    offset,
+                    req.outside,
+                    dist,
+                    seed,
+                    Some("spatial.sample"),
+                    &["distribution"],
+                    ctx.exec.max_memory_bytes,
+                )?;
+                (rec, grid_w, m, vec![])
+            }
+            _ => return Err(Error::invalid("/grid", "Give exactly one of grid or distribution.")),
+        };
 
     if let Some(recipe) = recipe_opt {
         let prep = recipe.prepare(grid_opt.as_ref(), ctx.exec.max_grid_pixels)?;
@@ -214,15 +251,22 @@ pub fn sample(ctx: &Ctx, req: SampleRequest) -> Result<OpOutput> {
         m["offset_pixels"] = json!(req.offset_pixels);
         let (bm, members) = crate::recipe::positions_recipe_bundle(&recipe, &req.geometry, n as u64, retained, outside as u64, m, grid_opt.as_ref());
         let r = ctx.put("positions", bm, members, inputs)?;
-        return Ok(OpOutput::new(json!({ "positions_artifact_id": r.artifact_id, "generated": n, "retained": retained, "outside": outside, "sampling": meta })).with(r));
+        return Ok(OpOutput::new(
+            json!({ "positions_artifact_id": r.artifact_id, "generated": n, "retained": retained, "outside": outside, "sampling": meta }),
+        )
+        .with(r));
     }
 
     // Fallback (e.g. SpatialModelSpec::Positions referenced inside distribution).
     let d = req.distribution.as_ref().unwrap();
     let dist = req.distance.as_ref().map(|q| crate::units::length_pc(q, "/distance")).transpose()?;
-    let (positions, _, _, meta) = sample_spatial(ctx, d, n, &req.geometry, offset, req.outside, dist, Some(spatial::Draws { seed, stage: "spatial.sample", keys: &["distribution"] }))?;
+    let (positions, _, _, meta) =
+        sample_spatial(ctx, d, n, &req.geometry, offset, req.outside, dist, Some(spatial::Draws { seed, stage: "spatial.sample", keys: &["distribution"] }))?;
     if positions.outside_count() > 0 && req.outside != OutsidePolicy::Error {
-        ctx.warn("STARS_OUTSIDE_FRAME", format!("{} of {} positions fall outside the frame (policy {:?}).", positions.outside_count(), positions.generated, req.outside));
+        ctx.warn(
+            "STARS_OUTSIDE_FRAME",
+            format!("{} of {} positions fall outside the frame (policy {:?}).", positions.outside_count(), positions.generated, req.outside),
+        );
     }
     let mut m = meta.clone();
     m["outside_policy"] = json!(req.outside);
@@ -230,5 +274,6 @@ pub fn sample(ctx: &Ctx, req: SampleRequest) -> Result<OpOutput> {
     let (generated, retained, outside) = (positions.generated, positions.x.len(), positions.outside_count());
     let (bm, members) = positions_bundle(positions, &req.geometry, m);
     let r = ctx.put("positions", bm, members, inputs)?;
-    Ok(OpOutput::new(json!({ "positions_artifact_id": r.artifact_id, "generated": generated, "retained": retained, "outside": outside, "sampling": meta })).with(r))
+    Ok(OpOutput::new(json!({ "positions_artifact_id": r.artifact_id, "generated": generated, "retained": retained, "outside": outside, "sampling": meta }))
+        .with(r))
 }

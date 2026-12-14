@@ -7,7 +7,7 @@
       "rotation": 0.4,
       "alpha_enhancement": 0.0,
       "log_age_yr": 9.2,
-      "feh": -0.1,
+      "feh": 0.0,
       "photometric_systems": [
         "LSST"
       ],
@@ -22,7 +22,7 @@
       "kind": "kroupa"
     },
     "distance": {
-      "value": 3.0,
+      "value": 8.0,
       "unit": "kpc"
     },
     "extinction_mag": {
@@ -40,7 +40,7 @@
     "spatial_model": {
       "kind": "plummer",
       "scale_radius": {
-        "value": 1.4,
+        "value": 0.8,
         "unit": "pc"
       }
     },

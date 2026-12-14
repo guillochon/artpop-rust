@@ -166,7 +166,11 @@ impl FluxColumnTable {
         let z = cs * (m - xj);
         if z.abs() <= 0.15 {
             // Degree-9 Taylor polynomial: |0.15|^10 / 10! = 1.6e-15 < 1 ULP of 1+z.
-            let p = 1.0 + z * (1.0 + z * (0.5 + z * (1.0 / 6.0 + z * (1.0 / 24.0 + z * (1.0 / 120.0 + z * (1.0 / 720.0 + z * (1.0 / 5040.0 + z * (1.0 / 40320.0 + z * (1.0 / 362880.0)))))))));
+            let p = 1.0
+                + z * (1.0
+                    + z * (0.5
+                        + z * (1.0 / 6.0
+                            + z * (1.0 / 24.0 + z * (1.0 / 120.0 + z * (1.0 / 720.0 + z * (1.0 / 5040.0 + z * (1.0 / 40320.0 + z * (1.0 / 362880.0)))))))));
             fj * p
         } else {
             fj * crate::fastmath::exp_f64(z)
@@ -323,8 +327,9 @@ impl Isochrone {
             return Err(Error::invalid("/initial_mass", "Initial masses must be positive."));
         }
         if let Some(i) = self.initial_mass.windows(2).position(|w| w[1] < w[0]) {
-            return Err(Error::invalid("/initial_mass", "Initial masses must be monotonically nondecreasing.")
-                .with_details(serde_json::json!({ "row": i + 1 })));
+            return Err(
+                Error::invalid("/initial_mass", "Initial masses must be monotonically nondecreasing.").with_details(serde_json::json!({ "row": i + 1 }))
+            );
         }
         if self.current_mass.iter().any(|m| *m < 0.0) {
             return Err(Error::invalid("/current_mass", "Current masses must be nonnegative."));

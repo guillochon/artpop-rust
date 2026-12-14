@@ -24,13 +24,7 @@ impl<T: Clone> BandValue<T> {
     // Resolve against just the references the preset will actually generate.
     // For example, a scalar leaves explicit PSFs alone, but naming an
     // overridden band in a map is almost certainly a mistake.
-    fn resolve(
-        &self,
-        instrument: Instrument,
-        bands: &[(usize, &str)],
-        path: &str,
-        validate: impl Fn(&T, &str) -> Result<()>,
-    ) -> Result<Vec<Option<T>>> {
+    fn resolve(&self, instrument: Instrument, bands: &[(usize, &str)], path: &str, validate: impl Fn(&T, &str) -> Result<()>) -> Result<Vec<Option<T>>> {
         if bands.is_empty() {
             return Err(Error::invalid(path, "This setting needs at least one telescope-generated PSF."));
         }
@@ -78,7 +72,7 @@ pub struct Preset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extended_size_pixels: Option<usize>,
     /// Additional Gaussian sigma in output pixels, scalar or partial filter map.
-    #[serde(default, alias = "gaussian_blur_sigma_pixels", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blur_sigma_pixels: Option<BandValue>,
     /// Broaden to a Gaussian core FWHM in arcsec, scalar or partial filter map.
     /// Mutually exclusive with blur_sigma_pixels. Omitted bands remain unchanged.
@@ -132,7 +126,9 @@ impl Preset {
                 let name = if let Some(bands) = available {
                     let mut matches = bands.iter().filter(|b| self.instrument.matches(b, &f.filter));
                     let first = matches.next()?;
-                    if matches.next().is_some() { return None; } // Ambiguous. Require an exact column.
+                    if matches.next().is_some() {
+                        return None;
+                    } // Ambiguous. Require an exact column.
                     first.clone()
                 } else {
                     format!("{prefix}{}", f.filter)
@@ -180,7 +176,7 @@ impl Preset {
         if let Some(inline) = &mut source.inline_stars {
             for i in 0..inline.stars.len() {
                 let path = inline.star_pointer("/source/inline_stars", i);
-                expand_map(&mut inline.stars[i].mags, &format!("{path}/mags"))?;
+                expand_map(&mut inline.stars[i].mags, &format!("{path}/apparent_magnitudes"))?;
             }
         }
         Ok(())
@@ -189,10 +185,12 @@ impl Preset {
     pub(crate) fn bind_field_csv(&self, csv: &mut super::super::catalog::SceneCsv, observations: &[ObservationSpec]) -> Result<()> {
         let path = "/field/csv/magnitude_columns";
         for (name, column) in std::mem::take(&mut csv.magnitude_columns) {
-            let observed = observations.iter().find(|o| filters().entries.iter().any(|f| {
-                f.instrument == self.instrument && self.instrument.matches(&o.bandpass, &f.filter)
-                    && self.instrument.matches(&name, &f.filter)
-            }));
+            let observed = observations.iter().find(|o| {
+                filters()
+                    .entries
+                    .iter()
+                    .any(|f| f.instrument == self.instrument && self.instrument.matches(&o.bandpass, &f.filter) && self.instrument.matches(&name, &f.filter))
+            });
             let key = observed.map_or(name, |o| o.bandpass.clone());
             if csv.magnitude_columns.insert(key.clone(), column).is_some() {
                 return Err(Error::invalid(path, format!("Duplicate field columns for {key}.")));
@@ -212,10 +210,7 @@ impl Preset {
             return Err(Error::invalid("/instrument", "Use either telescope or a manual instrument specification."));
         }
         if !self.filters.is_empty() && !observations.is_empty() {
-            return Err(Error::invalid(
-                "/telescope/filters",
-                "Use telescope.filters or observations to choose bands, not both.",
-            ));
+            return Err(Error::invalid("/telescope/filters", "Use telescope.filters or observations to choose bands, not both."));
         }
         if let Some(s) = self.exposure_s {
             require_positive(s, "/telescope/exposure_s", "Exposure")?;
@@ -231,21 +226,13 @@ impl Preset {
             return Err(Error::invalid("/telescope/read_noise_electrons", "Read noise must be nonnegative."));
         }
         for f in &self.filters {
-            observations.push(ObservationSpec {
-                bandpass: f.clone(),
-                psf: None,
-                exposure_s: None,
-                sky_sb_mag_arcsec2: None,
-            });
+            observations.push(ObservationSpec { bandpass: f.clone(), psf: None, exposure_s: None, sky_sb_mag_arcsec2: None });
         }
         if observations.is_empty() {
             return Err(Error::invalid("/telescope/filters", "Supply filters or observations."));
         }
         if self.blur_sigma_pixels.is_some() && self.target_fwhm_arcsec.is_some() {
-            return Err(Error::invalid(
-                "/telescope/target_fwhm_arcsec",
-                "Choose blur_sigma_pixels or target_fwhm_arcsec.",
-            ));
+            return Err(Error::invalid("/telescope/target_fwhm_arcsec", "Choose blur_sigma_pixels or target_fwhm_arcsec."));
         }
         let mut preset_bands = Vec::new();
         let mut scale = f64::INFINITY;
@@ -253,11 +240,7 @@ impl Preset {
         let mut zero_points = indexmap::IndexMap::new();
         let mut seen = Vec::new();
         for (i, obs) in observations.iter_mut().enumerate() {
-            let path = if self.filters.is_empty() {
-                format!("/observations/{i}/bandpass")
-            } else {
-                format!("/telescope/filters/{i}")
-            };
+            let path = if self.filters.is_empty() { format!("/observations/{i}/bandpass") } else { format!("/telescope/filters/{i}") };
             let band = self
                 .instrument
                 .resolve(&obs.bandpass, self.detector.as_deref(), &path)
@@ -274,10 +257,7 @@ impl Preset {
             let preset_psf = !shared_psf && obs.psf.is_none();
             if preset_psf {
                 if band.psf.is_none() && !self.instrument.ground() {
-                    return Err(Error::invalid(
-                        &path,
-                        "This band has calibration only. Supply a PSF or select a band with a reference in telescope.list.",
-                    ));
+                    return Err(Error::invalid(&path, "This band has calibration only. Supply a PSF or select a band with a reference in telescope.list."));
                 }
                 preset_bands.push((i, f.filter.as_str()));
             }
@@ -288,19 +268,12 @@ impl Preset {
                 "calibration":f.description,"source_url":f.source_url,"curve_sha256":f.curve.sha256}));
         }
         if self.extended_size_pixels.is_some() && (self.variant != Variant::Extended || preset_bands.is_empty()) {
-            return Err(Error::invalid(
-                "/telescope/extended_size_pixels",
-                "Set variant=extended on a telescope-generated PSF.",
-            ));
+            return Err(Error::invalid("/telescope/extended_size_pixels", "Set variant=extended on a telescope-generated PSF."));
         }
         let widths = if let Some(sigma) = &self.blur_sigma_pixels {
-            sigma.resolve(self.instrument, &preset_bands, "/telescope/blur_sigma_pixels", |v, p| {
-                require_nonnegative(*v, p, "PSF matching value")
-            })?
+            sigma.resolve(self.instrument, &preset_bands, "/telescope/blur_sigma_pixels", |v, p| require_nonnegative(*v, p, "PSF matching value"))?
         } else if let Some(target) = &self.target_fwhm_arcsec {
-            target.resolve(self.instrument, &preset_bands, "/telescope/target_fwhm_arcsec", |v, p| {
-                require_positive(*v, p, "PSF matching value")
-            })?
+            target.resolve(self.instrument, &preset_bands, "/telescope/target_fwhm_arcsec", |v, p| require_positive(*v, p, "PSF matching value"))?
         } else {
             vec![None; preset_bands.len()]
         };
@@ -337,11 +310,7 @@ impl Preset {
                 seeing_fwhm_arcsec: self.seeing_fwhm_arcsec,
             })));
         }
-        *instrument = Some(InstrumentSpec::Instrumental {
-            zero_points,
-            magnitude_system: "AB".into(),
-            read_noise_electrons: noise,
-        });
+        *instrument = Some(InstrumentSpec::Instrumental { zero_points, magnitude_system: "AB".into(), read_noise_electrons: noise });
         Ok((
             scale,
             json!({"instrument":self.instrument,"read_noise_electrons":noise,"filter_release":filters().release,

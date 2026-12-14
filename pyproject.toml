@@ -34,5 +34,7 @@ strip = true
 include = [
     { path = "LICENSE", format = "sdist" },
     { path = "LICENSE-ArtPop", format = "sdist" },
-    { path = "skills/**/*", format = "sdist" },
+    { path = "data/*.json", format = "sdist" },
+    { path = "examples/simulations/*.json", format = "sdist" },
+    { path = "skills/*/SKILL.md", format = "sdist" },
 ]

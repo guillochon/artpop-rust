@@ -19,24 +19,13 @@ fn rotation(degrees: f64) -> (f64, f64) {
 
 fn snap_integer(x: f64) -> f64 {
     let nearest = x.round();
-    if (x - nearest).abs() <= 8.0 * f64::EPSILON * x {
-        nearest
-    } else {
-        x
-    }
+    if (x - nearest).abs() <= 8.0 * f64::EPSILON * x { nearest } else { x }
 }
 
 /// Smallest odd square enclosing the rotated input pixel *edges*, in detector
 /// pixels. Checks the combined input and output f64 buffers against `max_bytes`
 /// before either needs to be loaded, and the service's 25 Mpixel kernel limit.
-pub fn output_size(
-    width: usize,
-    height: usize,
-    input_scale_arcsec: f64,
-    output_scale_arcsec: f64,
-    rotation_deg: f64,
-    max_bytes: u64,
-) -> Result<usize> {
+pub fn output_size(width: usize, height: usize, input_scale_arcsec: f64, output_scale_arcsec: f64, rotation_deg: f64, max_bytes: u64) -> Result<usize> {
     if width == 0 || height == 0 {
         return Err(Error::invalid("/shape", "PSF dimensions must be positive."));
     }
@@ -51,20 +40,12 @@ pub fn output_size(
     let side = snap_integer(extent * (input_scale_arcsec / output_scale_arcsec)).ceil() as usize | 1;
     // Match the kernel size bound for analytic PSFs.
     if side > 4999 {
-        return Err(
-            Error::new(ErrorCode::ResourceLimit, "Resampled PSF exceeds 25 million pixels.").at("/output_scale_arcsec"),
-        );
+        return Err(Error::new(ErrorCode::ResourceLimit, "Resampled PSF exceeds 25 million pixels.").at("/output_scale_arcsec"));
     }
-    let bytes = width
-        .checked_mul(height)
-        .and_then(|n| n.checked_add(side * side))
-        .and_then(|n| n.checked_mul(size_of::<f64>()));
+    let bytes = width.checked_mul(height).and_then(|n| n.checked_add(side * side)).and_then(|n| n.checked_mul(size_of::<f64>()));
     if !bytes.is_some_and(|n| n <= isize::MAX as usize && n as u64 <= max_bytes) {
-        return Err(Error::new(
-            ErrorCode::ResourceLimit,
-            "Input and resampled PSFs exceed the memory limit.",
-        )
-        .with_details(serde_json::json!({"required_bytes": bytes, "max_memory_bytes": max_bytes})));
+        return Err(Error::new(ErrorCode::ResourceLimit, "Input and resampled PSFs exceed the memory limit.")
+            .with_details(serde_json::json!({"required_bytes": bytes, "max_memory_bytes": max_bytes})));
     }
     Ok(side)
 }
@@ -73,28 +54,16 @@ pub fn output_size(
 /// rotation takes +x toward +y (increasing array row). Both grids are centered
 /// geometrically, between the two middle pixels on each even input axis.
 /// See [`output_size`] for the memory and size limits.
-pub fn resample(
-    input: &Image,
-    input_scale_arcsec: f64,
-    output_scale_arcsec: f64,
-    rotation_deg: f64,
-    max_bytes: u64,
-) -> Result<Image> {
+pub fn resample(input: &Image, input_scale_arcsec: f64, output_scale_arcsec: f64, rotation_deg: f64, max_bytes: u64) -> Result<Image> {
     let (w, h) = (input.width, input.height);
     let side = output_size(w, h, input_scale_arcsec, output_scale_arcsec, rotation_deg, max_bytes)?;
     if input.data.len() != w * h {
-        return Err(Error::new(
-            ErrorCode::ShapeMismatch,
-            "PSF data length does not match its dimensions.",
-        ));
+        return Err(Error::new(ErrorCode::ShapeMismatch, "PSF data length does not match its dimensions."));
     }
     require_finite(&input.data, "/psf", "PSF")?;
     let (min, peak) = input.min_max();
     if min < 0.0 || peak <= 0.0 {
-        return Err(Error::invalid(
-            "/psf",
-            "PSF flux must be nonnegative with at least one positive value.",
-        ));
+        return Err(Error::invalid("/psf", "PSF flux must be nonnegative with at least one positive value."));
     }
     if side == 1 {
         return Image::new(1, 1, vec![1.0]);
@@ -121,10 +90,7 @@ pub fn resample(
     }
     let total = out.sum();
     if !total.is_finite() || total <= 0.0 {
-        return Err(Error::new(
-            ErrorCode::NumericalConvergence,
-            "PSF integration produced invalid flux.",
-        ));
+        return Err(Error::new(ErrorCode::NumericalConvergence, "PSF integration produced invalid flux."));
     }
     for v in &mut out.data {
         *v /= total;
@@ -340,14 +306,7 @@ mod tests {
             let input = Image::new(1, 1, vec![bad]).unwrap();
             assert!(resample(&input, 1., 1., 0., u64::MAX).is_err());
         }
-        let bad = Image {
-            width: 2,
-            height: 2,
-            data: vec![1.0],
-        };
-        assert_eq!(
-            resample(&bad, 1., 1., 0., u64::MAX).unwrap_err().code,
-            ErrorCode::ShapeMismatch
-        );
+        let bad = Image { width: 2, height: 2, data: vec![1.0] };
+        assert_eq!(resample(&bad, 1., 1., 0., u64::MAX).unwrap_err().code, ErrorCode::ShapeMismatch);
     }
 }

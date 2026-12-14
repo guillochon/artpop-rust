@@ -94,10 +94,7 @@ impl FetchRequest {
             return Err(Error::invalid("/filters", "Select at least one band from telescope.list."));
         }
         if !self.curves && (self.psfs == Sampling::None || self.instrument.ground()) {
-            return Err(Error::invalid(
-                "/curves",
-                "There are no assets to download. Ground seeing is generated offline.",
-            ));
+            return Err(Error::invalid("/curves", "There are no assets to download. Ground seeing is generated offline."));
         }
         let mut bands = Vec::new();
         for (i, name) in self.filters.iter().enumerate() {
@@ -107,10 +104,7 @@ impl FetchRequest {
                 return Err(Error::invalid(&path, "Duplicate filter or alias."));
             }
             if self.psfs != Sampling::None && !self.instrument.ground() && b.psf.is_none() {
-                return Err(Error::invalid(
-                    &path,
-                    "Only calibration is available. Set psfs to none for curve-only downloads.",
-                ));
+                return Err(Error::invalid(&path, "Only calibration is available. Set psfs to none for curve-only downloads."));
             }
             bands.push(b);
         }
@@ -157,11 +151,7 @@ pub fn fetch(ctx: &Ctx, req: FetchRequest) -> Result<OpOutput> {
             files.push(json!({"filter":name,"id":a.id(&filters().release),"path":a.path(ctx,&filters().release)?}));
         }
     }
-    let mut result = if curves.is_empty() {
-        OpOutput::new(json!({}))
-    } else {
-        import(ctx, ImportRequest { curves, magnitude_system: "AB".into() })?
-    };
+    let mut result = if curves.is_empty() { OpOutput::new(json!({})) } else { import(ctx, ImportRequest { curves, magnitude_system: "AB".into() })? };
     result.result["files"] = json!(files);
     Ok(result)
 }

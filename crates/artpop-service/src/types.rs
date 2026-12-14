@@ -165,7 +165,6 @@ pub enum ImfSpec {
     BrokenPowerLaw { slopes: Vec<f64>, breaks: Vec<f64> },
 }
 
-
 impl ImfSpec {
     pub fn build(&self) -> Result<Imf> {
         match self {
@@ -204,12 +203,7 @@ impl Extinction {
                 }
                 filters
                     .iter()
-                    .map(|f| {
-                        m.get(f)
-                            .or_else(|| m.iter().find(|(k, _)| artpop_core::filters::bands_match(k, f)).map(|(_, v)| v))
-                            .copied()
-                            .unwrap_or(0.0)
-                    })
+                    .map(|f| m.get(f).or_else(|| m.iter().find(|(k, _)| artpop_core::filters::bands_match(k, f)).map(|(_, v)| v)).copied().unwrap_or(0.0))
                     .collect()
             }
         };
@@ -268,11 +262,17 @@ pub struct MagLimitSpec {
 pub enum Selection {
     #[default]
     All,
-    Components { ids: Vec<u32> },
+    Components {
+        ids: Vec<u32>,
+    },
     /// Match source labels (numbers or strings).
-    Labels { values: Vec<Value> },
+    Labels {
+        values: Vec<Value>,
+    },
     /// MIST phases selected from interpolated EEPs.
-    Phases { phases: Vec<String> },
+    Phases {
+        phases: Vec<String>,
+    },
     Rows {
         start: usize,
         #[serde(default)]
@@ -281,7 +281,9 @@ pub enum Selection {
         step: usize,
     },
     /// A stored boolean mask artifact.
-    Mask { artifact_id: String },
+    Mask {
+        artifact_id: String,
+    },
 }
 
 fn one() -> usize {
@@ -335,6 +337,9 @@ pub enum SeedInput {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionSpec {
+    /// Suppress the normalized input echo for large catalogs.
+    #[serde(default)]
+    pub compact: bool,
     #[serde(default = "profile")]
     pub algorithm_profile: String,
     /// Required by stochastic operations: 16 hex digits, `0x`-hex, non-negative integer (e.g. `42`), or `"random"`.
@@ -356,7 +361,15 @@ fn profile() -> String {
 
 impl Default for ExecutionSpec {
     fn default() -> Self {
-        ExecutionSpec { algorithm_profile: profile(), seed: None, max_stars: None, max_grid_pixels: None, max_memory_bytes: None, idempotency_key: None }
+        ExecutionSpec {
+            compact: false,
+            algorithm_profile: profile(),
+            seed: None,
+            max_stars: None,
+            max_grid_pixels: None,
+            max_memory_bytes: None,
+            idempotency_key: None,
+        }
     }
 }
 
@@ -373,9 +386,9 @@ pub struct CatalogInput {
     pub format: TableFormat,
     pub path: String,
     #[serde(default = "x_col")]
-    pub x_column: String,
+    pub x_pixel_column: String,
     #[serde(default = "y_col")]
-    pub y_column: String,
+    pub y_pixel_column: String,
     /// Band name -> column name.
     #[serde(default)]
     pub magnitude_columns: IndexMap<String, String>,
@@ -389,11 +402,11 @@ pub struct CatalogInput {
 }
 
 fn x_col() -> String {
-    "x".into()
+    "x_pixel".into()
 }
 
 fn y_col() -> String {
-    "y".into()
+    "y_pixel".into()
 }
 
 pub fn delimiter(d: &Option<String>, pointer: &str) -> Result<Option<artpop_io::csv::Delimiter>> {
@@ -405,4 +418,10 @@ pub fn delimiter(d: &Option<String>, pointer: &str) -> Result<Option<artpop_io::
         Some(s) if s.chars().count() == 1 => Some(Delimiter::Char(s.chars().next().unwrap())),
         Some(_) => return Err(Error::invalid(pointer, "Delimiter must be ',', 'whitespace', or a single character.")),
     })
+}
+
+/// A discriminator field may be omitted, but explicit null must fail just
+/// like it does in the schema's exclusive input alternatives.
+pub(crate) fn present_field<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }

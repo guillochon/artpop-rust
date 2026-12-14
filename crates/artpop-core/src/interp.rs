@@ -143,11 +143,8 @@ impl Interp1d {
         if below || above {
             match self.bounds {
                 Bounds::Error => {
-                    return Err(Error::domain(
-                        "/x_new",
-                        format!("Query {xq} lies outside the interpolation range [{}, {}].", self.x[0], self.x[n - 1]),
-                    )
-                    .with_details(serde_json::json!({ "query": xq, "minimum": self.x[0], "maximum": self.x[n - 1] })));
+                    return Err(Error::domain("/x_new", format!("Query {xq} lies outside the interpolation range [{}, {}].", self.x[0], self.x[n - 1]))
+                        .with_details(serde_json::json!({ "query": xq, "minimum": self.x[0], "maximum": self.x[n - 1] })));
                 }
                 Bounds::Fill { below: b, above: a } => return Ok(if below { b } else { a }),
                 Bounds::Extrapolate => {}
@@ -168,11 +165,7 @@ impl Interp1d {
                     return Ok(self.y[0]);
                 }
                 // Boundaries are midpoints; left ties for nearest, right for nearest-up.
-                let idx = if self.kind == InterpKind::Nearest {
-                    count_midpoints(&self.x, |m| m < xq)
-                } else {
-                    count_midpoints(&self.x, |m| m <= xq)
-                };
+                let idx = if self.kind == InterpKind::Nearest { count_midpoints(&self.x, |m| m < xq) } else { count_midpoints(&self.x, |m| m <= xq) };
                 self.y[idx.min(n - 1)]
             }
             InterpKind::Previous => {

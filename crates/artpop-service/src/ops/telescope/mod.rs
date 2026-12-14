@@ -21,19 +21,19 @@ use serde_json::json;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Instrument {
-    #[serde(rename = "Roman_WFI", alias = "Roman")]
+    #[serde(rename = "Roman_WFI")]
     Roman,
-    #[serde(rename = "JWST_NIRCam", alias = "JWST")]
+    #[serde(rename = "JWST_NIRCam")]
     Nircam,
-    #[serde(rename = "HST_ACS_WFC", alias = "ACS_WFC")]
+    #[serde(rename = "HST_ACS_WFC")]
     Acs,
-    #[serde(rename = "HST_WFC3_UVIS", alias = "WFC3_UVIS")]
+    #[serde(rename = "HST_WFC3_UVIS")]
     Uvis,
-    #[serde(rename = "HST_WFC3_IR", alias = "WFC3_IR")]
+    #[serde(rename = "HST_WFC3_IR")]
     Ir,
-    #[serde(rename = "Rubin_LSST", alias = "LSST", alias = "Rubin")]
+    #[serde(rename = "Rubin_LSST")]
     Rubin,
-    #[serde(rename = "Subaru_HSC", alias = "HSC")]
+    #[serde(rename = "Subaru_HSC")]
     Hsc,
 }
 
@@ -74,8 +74,7 @@ impl Instrument {
             .chain(matching)
             .find(|f| f.detector.is_empty() || accepts(&f.detector))
             .ok_or_else(|| Error::invalid("/detector", "Detector unavailable for this filter. See telescope.list."))?;
-        let psf =
-            psfs().entries.iter().find(|p| p.instrument == self && p.filter == filter.filter && accepts(&p.detector));
+        let psf = psfs().entries.iter().find(|p| p.instrument == self && p.filter == filter.filter && accepts(&p.detector));
         if detector.is_some() && psf.is_none() {
             return Err(Error::invalid("/detector", "No matching detector reference. See telescope.list."));
         }
@@ -199,8 +198,7 @@ pub fn list(_ctx: &Ctx, req: ListRequest) -> Result<OpOutput> {
         if req.instrument.is_some_and(|i| i != f.instrument) {
             continue;
         }
-        let band =
-            f.instrument.resolve(&f.filter, (!f.detector.is_empty()).then_some(f.detector.as_str()), "/filter")?;
+        let band = f.instrument.resolve(&f.filter, (!f.detector.is_empty()).then_some(f.detector.as_str()), "/filter")?;
         let psf = band.psf;
         entries.push(json!({
             "instrument": f.instrument, "filter": f.filter, "detector":psf.map(|p|&p.detector),

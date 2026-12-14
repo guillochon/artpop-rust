@@ -1,0 +1,108 @@
+{
+  "schema_version": "1",
+  "population": {
+    "isochrone": {
+      "kind": "mist",
+      "version": "2.5",
+      "rotation": 0.4,
+      "alpha_enhancement": 0.0,
+      "log_age_yr": 10.0,
+      "feh": -1.25,
+      "photometric_systems": [
+        "LSST"
+      ],
+      "magnitude_system": "AB"
+    },
+    "normalization": {
+      "kind": "current_mass",
+      "value": 1000000.0,
+      "unit": "Msun"
+    },
+    "imf": {
+      "kind": "kroupa"
+    },
+    "distance": {
+      "value": 5,
+      "unit": "Mpc"
+    },
+    "mag_limit": {
+      "magnitude": 28.5,
+      "band": "LSST_i"
+    }
+  },
+  "source": {
+    "spatial_model": {
+      "kind": "sersic",
+      "effective_radius": {
+        "value": 250,
+        "unit": "pc"
+      },
+      "sersic_index": 0.8,
+      "ellipticity": 0.3,
+      "position_angle": {
+        "value": 135,
+        "unit": "deg"
+      }
+    },
+    "geometry": {
+      "width": 800,
+      "height": 800,
+      "pixel_scale_arcsec": 0.2
+    }
+  },
+  "psf": {
+    "kind": "moffat",
+    "fwhm": {
+      "value": 0.73,
+      "unit": "arcsec"
+    },
+    "width": 35,
+    "height": 35
+  },
+  "instrument": {
+    "kind": "physical",
+    "photometric_systems": [
+      "LSST"
+    ],
+    "diameter": {
+      "value": 6.4,
+      "unit": "m"
+    },
+    "efficiency": 0.55,
+    "read_noise_electrons": 5.0
+  },
+  "observations": [
+    {
+      "bandpass": "LSST_g",
+      "exposure_s": 900,
+      "sky_sb_mag_arcsec2": 22.2
+    },
+    {
+      "bandpass": "LSST_r",
+      "exposure_s": 900,
+      "sky_sb_mag_arcsec2": 21.2
+    },
+    {
+      "bandpass": "LSST_i",
+      "exposure_s": 900,
+      "sky_sb_mag_arcsec2": 20.4
+    }
+  ],
+  "render": {
+    "kind": "artificial",
+    "boundary": "fill",
+    "output_zpt": 27.0
+  },
+  "outputs": {
+    "directory": "./output",
+    "retain": [],
+    "rgb": {
+      "filename": "composite.png",
+      "preset": "galaxy",
+      "max_size": 1200
+    }
+  },
+  "execution": {
+    "seed": "000000000000002a"
+  }
+}

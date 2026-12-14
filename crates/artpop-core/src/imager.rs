@@ -59,7 +59,10 @@ impl Instrument {
                     crate::error::require_positive(b.lam_eff_angstrom, "/instrument/bands", "Effective wavelength")?;
                 }
                 if !self.magnitude_system.eq_ignore_ascii_case("AB") {
-                    return Err(Error::invalid("/instrument/magnitude_system", "Physical photon-count conversion requires AB magnitudes; convert Vega/ST magnitudes first."));
+                    return Err(Error::invalid(
+                        "/instrument/magnitude_system",
+                        "Physical photon-count conversion requires AB magnitudes; convert Vega/ST magnitudes first.",
+                    ));
                 }
             }
             Calibration::Instrumental { zero_points } => {
@@ -300,7 +303,11 @@ mod tests {
             .into_iter()
             .map(|f| BandProperties { name: f.name.clone(), dlam_angstrom: f.dlam_angstrom, lam_eff_angstrom: f.lam_eff_angstrom })
             .collect();
-        Instrument { calibration: Calibration::Physical { bands, diameter_m: 2.0 / std::f64::consts::PI.sqrt(), efficiency: 1.0 }, read_noise: 0.0, magnitude_system: "AB".into() }
+        Instrument {
+            calibration: Calibration::Physical { bands, diameter_m: 2.0 / std::f64::consts::PI.sqrt(), efficiency: 1.0 },
+            read_noise: 0.0,
+            magnitude_system: "AB".into(),
+        }
     }
 
     #[test]
@@ -320,7 +327,8 @@ mod tests {
 
     #[test]
     fn instrumental_zero_point_scales_sky_with_pixel_area() {
-        let inst = Instrument { calibration: Calibration::Instrumental { zero_points: vec![("my_i".into(), 25.0)] }, read_noise: 0.0, magnitude_system: "AB".into() };
+        let inst =
+            Instrument { calibration: Calibration::Instrumental { zero_points: vec![("my_i".into(), 25.0)] }, read_noise: 0.0, magnitude_system: "AB".into() };
         assert!((inst.mag_to_counts(&[25.0], "my_i", 100.0).unwrap()[0] - 100.0).abs() < 1e-12);
         let a = inst.sb_to_counts_per_pixel(21.0, "my_i", 100.0, 0.2).unwrap();
         let b = inst.sb_to_counts_per_pixel(21.0, "my_i", 100.0, 0.4).unwrap();

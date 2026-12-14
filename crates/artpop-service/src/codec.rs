@@ -190,7 +190,13 @@ pub struct LazyPopulation {
 impl LazyPopulation {
     pub fn load(ctx: &Ctx, id: &str, pointer: &str) -> Result<LazyPopulation> {
         let l = ctx.store().load(id, pointer, &["population"])?;
-        let header = PopulationHeader { filters: l.meta("filters")?, magnitude_system: l.meta("magnitude_system")?, components: l.meta("components")?, num_stars: l.meta("num_stars")?, has_eep: l.meta("has_eep")? };
+        let header = PopulationHeader {
+            filters: l.meta("filters")?,
+            magnitude_system: l.meta("magnitude_system")?,
+            components: l.meta("components")?,
+            num_stars: l.meta("num_stars")?,
+            has_eep: l.meta("has_eep")?,
+        };
         Ok(LazyPopulation { loaded: l, header })
     }
 
@@ -274,7 +280,11 @@ pub fn load_population(ctx: &Ctx, id: &str, pointer: &str) -> Result<Population>
         log_teff: opt("log_Teff")?,
     };
     let n = catalog.initial_mass.len();
-    if catalog.star_id.as_ref().is_some_and(|v| v.len() != n) || catalog.component.len() != n || catalog.current_mass.len() != n || catalog.abs_mags.iter().any(|c| c.len() != n) {
+    if catalog.star_id.as_ref().is_some_and(|v| v.len() != n)
+        || catalog.component.len() != n
+        || catalog.current_mass.len() != n
+        || catalog.abs_mags.iter().any(|c| c.len() != n)
+    {
         return Err(Error::new(ErrorCode::DataCorrupt, "Population catalog columns have inconsistent lengths."));
     }
     if catalog.component.iter().any(|c| *c as usize >= components.len()) {
@@ -305,8 +315,8 @@ pub fn positions_bundle(p: Positions, geometry: &Geometry, extra: Value) -> (Val
     {
         members.push(Member::u64("index", index));
     }
-    members.push(Member::f64_owned("x", p.x, vec![n], Some("pixel")));
-    members.push(Member::f64_owned("y", p.y, vec![n], Some("pixel")));
+    members.push(Member::f64_owned("x_pixel", p.x, vec![n], Some("pixel")));
+    members.push(Member::f64_owned("y_pixel", p.y, vec![n], Some("pixel")));
     (meta, members)
 }
 
@@ -317,7 +327,7 @@ pub fn load_positions(ctx: &Ctx, id: &str, pointer: &str) -> Result<(Positions, 
         let pos = recipe.materialize(&prep, &geom)?;
         return Ok((pos, geom));
     }
-    let mut xy = l.f64s_many(&["x".into(), "y".into()])?.into_iter();
+    let mut xy = l.f64s_many(&["x_pixel".into(), "y_pixel".into()])?.into_iter();
     let (x, y) = (xy.next().unwrap(), xy.next().unwrap());
     let index = if l.has("index") { Some(l.u64s("index")?) } else { None };
     let inside = if l.has("inside") { l.bools("inside")? } else { vec![true; x.len()] };
@@ -330,22 +340,44 @@ pub fn load_positions(ctx: &Ctx, id: &str, pointer: &str) -> Result<(Positions, 
 
 // ---------------------------------------------------------------- source
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SmoothProfile {
-    Sersic { r_eff_arcsec: f64, n: f64, ellip: f64, theta_rad: f64 },
-    Plummer { scale_radius_arcsec: f64 },
-    King { core_radius_arcsec: f64, tidal_radius_arcsec: f64, ellip: f64, theta_rad: f64 },
+    Sersic {
+        #[serde(rename = "half_light_radius_arcsec")]
+        r_eff_arcsec: f64,
+        #[serde(rename = "sersic_index")]
+        n: f64,
+        #[serde(rename = "ellipticity")]
+        ellip: f64,
+        #[serde(rename = "position_angle_rad")]
+        theta_rad: f64,
+    },
+    Plummer {
+        scale_radius_arcsec: f64,
+    },
+    King {
+        core_radius_arcsec: f64,
+        tidal_radius_arcsec: f64,
+        #[serde(rename = "ellipticity")]
+        ellip: f64,
+        #[serde(rename = "position_angle_rad")]
+        theta_rad: f64,
+    },
     Disk {
         scale_radius_arcsec: f64,
         scale_height_arcsec: f64,
         inclination_deg: f64,
+        #[serde(rename = "position_angle_rad")]
         theta_rad: f64,
         #[serde(default)]
         vertical_profile: artpop_core::spatial::VerticalProfile,
     },
     Constant,
-    Spiral { scale_radius_arcsec: f64, total_weight: f64 },
+    Spiral {
+        scale_radius_arcsec: f64,
+        total_weight: f64,
+    },
     Grid {
         grid_artifact_id: String,
         #[serde(default)]
@@ -435,8 +467,8 @@ pub fn source_bundle(s: SourceData) -> (Value, Vec<Member>) {
         "provenance": s.provenance,
     });
     let n = s.x.len();
-    members.push(Member::f64_owned("x", s.x, vec![n], Some("pixel")));
-    members.push(Member::f64_owned("y", s.y, vec![n], Some("pixel")));
+    members.push(Member::f64_owned("x_pixel", s.x, vec![n], Some("pixel")));
+    members.push(Member::f64_owned("y_pixel", s.y, vec![n], Some("pixel")));
     for (b, col) in s.bands.iter().zip(s.mags) {
         members.push(Member::f64_owned(&format!("mag:{b}"), col, vec![n], Some("mag")));
     }
@@ -508,7 +540,7 @@ pub(crate) fn read_source_columns(l: &Loaded, load: &SourceLoad) -> Result<Sourc
     // Unknown requested bands are simply not loaded; handlers report them at
     // their own request pointer.
     let wanted: Vec<bool> = bands.iter().map(|b| load.bands.as_ref().is_none_or(|w| w.iter().any(|q| artpop_core::filters::bands_match(b, q)))).collect();
-    let mut names = vec!["x".to_string(), "y".to_string()];
+    let mut names = vec!["x_pixel".to_string(), "y_pixel".to_string()];
     names.extend(bands.iter().zip(&wanted).filter(|(_, w)| **w).map(|(b, _)| format!("mag:{b}")));
     let mut cols = l.f64s_many(&names)?.into_iter();
     let x = cols.next().unwrap();
@@ -530,7 +562,13 @@ pub(crate) fn read_source_columns(l: &Loaded, load: &SourceLoad) -> Result<Sourc
         components: l.meta("components")?,
         provenance: l.manifest.metadata.get("provenance").cloned().unwrap_or(Value::Null),
     };
-    if s.x.len() != n || s.y.len() != n || s.inside.len() != n || (load.component && s.component.len() != n) || (load.star_index && s.star_index.len() != n) || s.mags.iter().zip(&wanted).any(|(m, w)| *w && m.len() != n) {
+    if s.x.len() != n
+        || s.y.len() != n
+        || s.inside.len() != n
+        || (load.component && s.component.len() != n)
+        || (load.star_index && s.star_index.len() != n)
+        || s.mags.iter().zip(&wanted).any(|(m, w)| *w && m.len() != n)
+    {
         return Err(Error::new(ErrorCode::DataCorrupt, "Source columns have inconsistent lengths."));
     }
     Ok(s)

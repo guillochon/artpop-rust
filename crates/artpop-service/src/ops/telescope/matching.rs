@@ -5,10 +5,7 @@ use crate::Ctx;
 use artpop_core::{
     error::{Error, ErrorCode, Result, require_nonnegative, require_positive},
     image::Image,
-    psf::{
-        BLUR_FIT_ITERATIONS, BLUR_FIT_TOLERANCE_PIXELS, center_crop, fit_blur_sigma, gaussian_blur,
-        measure_gaussian_fwhm_pix,
-    },
+    psf::{BLUR_FIT_ITERATIONS, BLUR_FIT_TOLERANCE_PIXELS, center_crop, fit_blur_sigma, gaussian_blur, measure_gaussian_fwhm_pix},
 };
 use serde_json::{Value, json};
 
@@ -19,10 +16,7 @@ impl Reference {
         let (sigma_bound, path) = match (self.blur_sigma_pixels, self.target_fwhm_arcsec) {
             (None, None) | (Some(0.), None) => return Ok(()),
             (Some(_), Some(_)) => {
-                return Err(Error::invalid(
-                    "/target_fwhm_arcsec",
-                    "Choose blur_sigma_pixels or target_fwhm_arcsec.",
-                ));
+                return Err(Error::invalid("/target_fwhm_arcsec", "Choose blur_sigma_pixels or target_fwhm_arcsec."));
             }
             (Some(sigma), None) => {
                 require_nonnegative(sigma, "/blur_sigma_pixels", "Blur sigma")?;
@@ -41,29 +35,19 @@ impl Reference {
             }
         };
         if sigma_bound > side as f64 / 2. {
-            return Err(Error::invalid(
-                path,
-                "Requested width exceeds half the PSF stamp. Use a larger stamp.",
-            ));
+            return Err(Error::invalid(path, "Requested width exceeds half the PSF stamp. Use a larger stamp."));
         }
         // gaussian_blur uses input, temporary and output planes and a 1D
         // kernel truncated at 5 sigma. Bound work as well as allocations.
         let taps = 2 * ((5. * sigma_bound).ceil() as u64).max(3) + 1;
         let pixels = (side * side) as u64;
-        let core = if self.target_fwhm_arcsec.is_some() {
-            fit_side(side, sigma_bound).pow(2) as u64
-        } else {
-            0
-        };
+        let core = if self.target_fwhm_arcsec.is_some() { fit_side(side, sigma_bound).pow(2) as u64 } else { 0 };
         let bytes = ((3 * pixels).max(pixels + 3 * core) + taps) * size_of::<f64>() as u64;
         let work = 2 * (pixels + BLUR_FIT_ITERATIONS * core) * taps;
         if bytes > budget || work > MAX_BLUR_OPERATIONS {
-            return Err(Error::new(
-                ErrorCode::ResourceLimit,
-                "PSF blur exceeds the memory or convolution work limit.",
-            )
-            .at(path)
-            .with_details(json!({"required_bytes":bytes,"max_memory_bytes":budget,
+            return Err(Error::new(ErrorCode::ResourceLimit, "PSF blur exceeds the memory or convolution work limit.")
+                .at(path)
+                .with_details(json!({"required_bytes":bytes,"max_memory_bytes":budget,
                     "operation_bound":work,"max_operations":MAX_BLUR_OPERATIONS})));
         }
         Ok(())
@@ -97,13 +81,7 @@ impl Reference {
             }
             achieved = measure_gaussian_fwhm_pix(&k);
             if sum < 0.99 {
-                ctx.warn(
-                    "PSF_TRUNCATED",
-                    format!(
-                        "Only {:.2}% of the blurred PSF fits in the stamp before normalization.",
-                        100. * sum
-                    ),
-                );
+                ctx.warn("PSF_TRUNCATED", format!("Only {:.2}% of the blurred PSF fits in the stamp before normalization.", 100. * sum));
             }
         } else {
             meta["blur_retained_fraction"] = json!(1.);

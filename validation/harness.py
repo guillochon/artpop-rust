@@ -1,8 +1,4 @@
-"""Executable reference E2E workflows and future Rust CLI differential adapter.
-
-This is validation tooling, not a Rust implementation. Rust requests below are
-contract fixtures for the proposed CLI; no Rust parity is claimed until they run.
-"""
+"""Compare executable reference workflows with the Rust CLI on shared fixtures."""
 import argparse
 import hashlib
 import json
@@ -102,7 +98,7 @@ class RustCli:
         self.index += 1
         request = self.directory / f"{self.index:02}-{operation}.request.json"
         dump(request, {"schema_version": "1", **params})
-        response = subprocess.run([self.binary, *self.extra_args, "invoke", operation, "--input", str(request), "--output-dir", str(self.directory / "artifacts")], text=True, capture_output=True, timeout=300)
+        response = subprocess.run([self.binary, *self.extra_args, "invoke", operation, "--input", str(request), "--artifact-dir", str(self.directory / "artifacts")], text=True, capture_output=True, timeout=300)
         (self.directory / f"{self.index:02}-{operation}.stdout").write_text(response.stdout)
         (self.directory / f"{self.index:02}-{operation}.stderr").write_text(response.stderr)
         if response.returncode:
@@ -131,7 +127,7 @@ def run_rust(case, inputs, out, binary):
     p = json.loads((inputs / "input.json").read_text())
     cli = RustCli(binary, out / "calls")
     execution = {"algorithm_profile": "rust-v1", "seed": p["seed"]}
-    table = {"format": "csv", "path": str(inputs / "catalog.csv"), "x_column": "x", "y_column": "y", "magnitude_columns": {"LSST_i": "LSST_i"}, "magnitude_system": "AB"}
+    table = {"format": "csv", "path": str(inputs / "catalog.csv"), "x_pixel_column": "x", "y_pixel_column": "y", "magnitude_columns": {"LSST_i": "LSST_i"}, "magnitude_system": "AB"}
     geometry = {"width": 201, "height": 101, "pixel_scale_arcsec": 1.0, "coordinates": "artpop-0.1.2"}
     if case == "histogram":
         result = cli.invoke("image.histogram", catalog=table, geometry=geometry, weights={"kind":"unit"}, convention="artpop-0.1.2")
@@ -160,7 +156,7 @@ def run_rust(case, inputs, out, binary):
     elif case == "grid":
         grid = cli.ref(cli.invoke("spatial.grid-build", weights_yx=p["grid_weights_yx"], width=7, height=7, sampler="cdf"), "spatial_grid")
         positions = cli.ref(cli.invoke("spatial.sample", grid=grid, count=p["count"], geometry={"width":7,"height":7,"coordinates":"pixel-centers-v1"}, offset_pixels=[0,0], outside="error", execution=execution), "positions")
-        cli.export(positions, out / "positions.csv", "csv", columns=["x","y"])
+        cli.export(positions, out / "positions.csv", "csv", columns=["x_pixel","y_pixel"])
     else:
         raise ValueError(case)
 

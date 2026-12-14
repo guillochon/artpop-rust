@@ -1,3 +1,5 @@
+> Historical record. See the [maintainer index](README.md) for current guidance.
+
 # Benchmark results: ArtPop 0.1.2 vs artpop-rust
 
 Measured on 2026-10-13 with [`validation/benchmark.py`](../validation/benchmark.py) (five reference workflows at 100,000 stars) and [`validation/scale_benchmark.py`](../validation/scale_benchmark.py) (six larger workflows, including one that is compute-bound in Python). Raw samples: [rust-vs-python-benchmark.json](evidence/rust-vs-python-benchmark.json), [rust-vs-python-scale-benchmark.json](evidence/rust-vs-python-scale-benchmark.json). The earlier optimization rounds' reports are kept as [round1-rust-vs-python-benchmark.json](evidence/round1-rust-vs-python-benchmark.json), [round1-rust-vs-python-scale-benchmark.json](evidence/round1-rust-vs-python-scale-benchmark.json), and the `round2-*` counterparts.

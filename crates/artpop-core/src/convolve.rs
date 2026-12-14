@@ -183,29 +183,25 @@ pub fn convolve(image: &Image, kernel: &Image, boundary: Boundary, method: Metho
     };
     let k = Image { width: kernel.width, height: kernel.height, data: kdata };
     let resolved = resolve_method(method, (image.width, image.height), (k.width, k.height));
-    let can_separable = method == Method::Auto
-        && (boundary == Boundary::Fill || (k.width <= image.width && k.height <= image.height))
-        && k.width + k.height <= 96;
+    let can_separable =
+        method == Method::Auto && (boundary == Boundary::Fill || (k.width <= image.width && k.height <= image.height)) && k.width + k.height <= 96;
     let (out, domain) = if can_separable && let Some((kx, ky)) = try_separable(&k) {
         (convolve_separable(image, &kx, &ky, boundary), [image.width, image.height])
     } else {
         match (boundary, resolved) {
             (Boundary::Wrap, Method::Direct) => direct_wrap(image, &k),
             (Boundary::Fill, Method::Direct) => (direct_fill(image, &k), [image.width, image.height]),
-            (b, _) if k.width <= MAX_TILED_KERNEL && k.height <= MAX_TILED_KERNEL && (b == Boundary::Fill || (k.width <= image.width && k.height <= image.height)) => {
+            (b, _)
+                if k.width <= MAX_TILED_KERNEL
+                    && k.height <= MAX_TILED_KERNEL
+                    && (b == Boundary::Fill || (k.width <= image.width && k.height <= image.height)) =>
+            {
                 (fft_tiled(image, &k, b), [image.width, image.height])
             }
             (b, _) => fft_convolve(image, &k, b)?,
         }
     };
-    let info = ConvolveInfo {
-        method: resolved,
-        boundary,
-        domain,
-        kernel_sum_before_normalization: ksum,
-        input_sum: image.sum(),
-        output_sum: out.sum(),
-    };
+    let info = ConvolveInfo { method: resolved, boundary, domain, kernel_sum_before_normalization: ksum, input_sum: image.sum(), output_sum: out.sum() };
     Ok((out, info))
 }
 
@@ -456,56 +452,54 @@ fn fft_tiled(image: &Image, k: &Image, boundary: Boundary) -> Image {
     };
     let out_ptr = OutPtr(out.data.as_mut_ptr());
     let kspec = &kspec;
-    tiles
-        .par_chunks(2)
-        .for_each_init(
-            || (vec![Complex::new(0.0, 0.0); n * n], vec![Complex::new(0.0, 0.0); n * n], vec![Complex::new(0.0, 0.0); scratch_len]),
-            |(buf, t, scratch), pair| {
-                // Gather tile 0 into `.re` and tile 1 (or zeros if odd pair) into `.im`.
-                let (a0, b0) = pair[0];
-                let (oy0, ox0) = ((a0 * ty) as i64, (b0 * tx) as i64);
+    tiles.par_chunks(2).for_each_init(
+        || (vec![Complex::new(0.0, 0.0); n * n], vec![Complex::new(0.0, 0.0); n * n], vec![Complex::new(0.0, 0.0); scratch_len]),
+        |(buf, t, scratch), pair| {
+            // Gather tile 0 into `.re` and tile 1 (or zeros if odd pair) into `.im`.
+            let (a0, b0) = pair[0];
+            let (oy0, ox0) = ((a0 * ty) as i64, (b0 * tx) as i64);
+            for j in 0..n {
+                gather_row(oy0, ox0, j, &mut buf[j * n..(j + 1) * n], false);
+            }
+            if pair.len() == 2 {
+                let (a1, b1) = pair[1];
+                let (oy1, ox1) = ((a1 * ty) as i64, (b1 * tx) as i64);
                 for j in 0..n {
-                    gather_row(oy0, ox0, j, &mut buf[j * n..(j + 1) * n], false);
+                    gather_row(oy1, ox1, j, &mut buf[j * n..(j + 1) * n], true);
                 }
-                if pair.len() == 2 {
-                    let (a1, b1) = pair[1];
-                    let (oy1, ox1) = ((a1 * ty) as i64, (b1 * tx) as i64);
-                    for j in 0..n {
-                        gather_row(oy1, ox1, j, &mut buf[j * n..(j + 1) * n], true);
-                    }
-                } else {
-                    for c in buf.iter_mut() {
-                        c.im = 0.0;
-                    }
+            } else {
+                for c in buf.iter_mut() {
+                    c.im = 0.0;
                 }
-                // Zero-copy ping-pong: forward FFT writes transposed spectrum
-                // directly into `t`, multiply in-place on `t`, inverse FFT
-                // writes row-major spatial result back into `buf`.
-                block_fft_into(buf, t, scratch, &fwd, n);
-                for (v, kv) in t.iter_mut().zip(kspec.iter()) {
-                    *v *= kv;
-                }
-                block_fft_into(t, buf, scratch, &inv, n);
-                for (which, &(a, b)) in pair.iter().enumerate() {
-                    let (oy, ox) = (a * ty, b * tx);
-                    let (th, tw) = (ty.min(image.height - oy), tx.min(image.width - ox));
-                    for r in 0..th {
-                        let src = &buf[(r + k.height - 1) * n + (k.width - 1)..][..tw];
-                        let base = (oy + r) * image.width + ox;
-                        if which == 0 {
-                            for (u, c) in src.iter().enumerate() {
-                                // SAFETY: tiles cover disjoint output rectangles.
-                                unsafe { out_ptr.write(base + u, c.re) };
-                            }
-                        } else {
-                            for (u, c) in src.iter().enumerate() {
-                                unsafe { out_ptr.write(base + u, c.im) };
-                            }
+            }
+            // Zero-copy ping-pong: forward FFT writes transposed spectrum
+            // directly into `t`, multiply in-place on `t`, inverse FFT
+            // writes row-major spatial result back into `buf`.
+            block_fft_into(buf, t, scratch, &fwd, n);
+            for (v, kv) in t.iter_mut().zip(kspec.iter()) {
+                *v *= kv;
+            }
+            block_fft_into(t, buf, scratch, &inv, n);
+            for (which, &(a, b)) in pair.iter().enumerate() {
+                let (oy, ox) = (a * ty, b * tx);
+                let (th, tw) = (ty.min(image.height - oy), tx.min(image.width - ox));
+                for r in 0..th {
+                    let src = &buf[(r + k.height - 1) * n + (k.width - 1)..][..tw];
+                    let base = (oy + r) * image.width + ox;
+                    if which == 0 {
+                        for (u, c) in src.iter().enumerate() {
+                            // SAFETY: tiles cover disjoint output rectangles.
+                            unsafe { out_ptr.write(base + u, c.re) };
+                        }
+                    } else {
+                        for (u, c) in src.iter().enumerate() {
+                            unsafe { out_ptr.write(base + u, c.im) };
                         }
                     }
                 }
-            },
-        );
+            }
+        },
+    );
     out
 }
 

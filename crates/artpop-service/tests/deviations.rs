@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 #[test]
 fn final_column_star_is_kept_by_default_and_dropped_by_legacy_bins() {
     let e = Env::new("hist-edges");
-    let cat = e.write("edge.csv", "x,y,m\n4,2,20\n0,0,20\n4.49,1,20\n");
+    let cat = e.write("edge.csv", "x_pixel,y_pixel,m\n4,2,20\n0,0,20\n4.49,1,20\n");
     let run = |conv: &str| -> Value {
         e.ok("image.histogram", json!({ "catalog": { "format": "csv", "path": cat, "magnitude_columns": { "b": "m" } }, "geometry": { "width": 5, "height": 5, "coordinates": conv } }))
     };
@@ -24,7 +24,10 @@ fn final_column_star_is_kept_by_default_and_dropped_by_legacy_bins() {
 #[test]
 fn fractional_offsets_work_and_outside_policy_always_applies() {
     let e = Env::new("offsets");
-    let g = e.ok("spatial.grid-build", json!({ "weights_yx": [[1, 1, 1, 1, 1], [1, 1, 1, 1, 1], [1, 1, 1, 1, 1], [1, 1, 1, 1, 1], [1, 1, 1, 1, 1]], "width": 5, "height": 5 }));
+    let g = e.ok(
+        "spatial.grid-build",
+        json!({ "weights_yx": [[1, 1, 1, 1, 1], [1, 1, 1, 1, 1], [1, 1, 1, 1, 1], [1, 1, 1, 1, 1], [1, 1, 1, 1, 1]], "width": 5, "height": 5 }),
+    );
     let grid = id(&g, "spatial_grid_artifact_id");
     let s = e.ok("spatial.sample", json!({ "grid": { "artifact_id": grid }, "count": 2000, "geometry": { "width": 5, "height": 5 }, "offset_pixels": [0.5, 0.0], "outside": "drop", "execution": seed("0000000000000003") }));
     // Same-size grid shifted by half a pixel: the x = 4.5 column leaves the frame.
@@ -69,7 +72,8 @@ fn custom_filter_curves_make_a_valid_instrument() {
     let f = e.ok("filters.import", json!({ "curves": [{ "name": "box", "wavelength": [4000.0, 5000.0, 6000.0], "transmission": [1.0, 1.0, 1.0] }] }));
     let cat = id(&f, "catalog_artifact_id");
     assert!((f["result"]["filters"][0]["dlam_angstrom"].as_f64().unwrap() - 2000.0).abs() < 1e-9);
-    let i = e.ok("imager.inspect", json!({ "instrument": { "kind": "filter_curves", "catalog": { "artifact_id": cat }, "diameter": { "value": 1, "unit": "m" } } }));
+    let i = e
+        .ok("imager.inspect", json!({ "instrument": { "kind": "filter_curves", "catalog": { "artifact_id": cat }, "diameter": { "value": 1, "unit": "m" } } }));
     assert_eq!(i["result"]["bands"], json!(["box"]));
     let c = e.ok("imager.convert", json!({ "instrument": { "kind": "filter_curves", "catalog": { "artifact_id": cat } }, "mode": "mag_counts", "band": "box", "values": [20.0], "exposure_s": 10 }));
     assert!(c["result"]["result"]["values"][0].as_f64().unwrap() > 0.0);
@@ -150,14 +154,18 @@ fn restricted_remnant_limit_cannot_subtract_mass() {
 #[test]
 fn expected_variance_is_nonnegative_even_when_observed_pixels_are_negative() {
     let e = Env::new("variance");
-    let cat = e.write("faint.csv", "x,y,i\n2,2,40\n");
+    let cat = e.write("faint.csv", "x_pixel,y_pixel,i\n2,2,40\n");
     let src = id(&e.ok("source.build", json!({ "catalog": { "format": "csv", "path": cat, "magnitude_columns": { "i": "i" }, "magnitude_system": "AB" }, "geometry": { "width": 25, "height": 25, "pixel_scale_arcsec": 0.2 } })), "source_artifact_id");
     let obs = e.ok(
         "observe.artificial",
         json!({ "source": { "artifact_id": src }, "instrument": { "kind": "instrumental", "zero_points": { "i": 20 }, "read_noise_electrons": 1.0 }, "bandpass": "i", "exposure_s": 1, "include_observed_variance": true, "execution": seed("0000000000000041") }),
     );
     let oid = id(&obs, "observation_artifact_id");
-    let stats = |plane: &str| e.ok("observation.inspect", json!({ "artifact_id": oid, "plane": plane, "statistics": true, "fields": ["read_noise"] }))["result"][format!("statistics:{plane}")].clone();
+    let stats = |plane: &str| {
+        e.ok("observation.inspect", json!({ "artifact_id": oid, "plane": plane, "statistics": true, "fields": ["read_noise"] }))["result"]
+            [format!("statistics:{plane}")]
+        .clone()
+    };
     assert_eq!(stats("expected_variance_counts")["negative_pixels"], 0);
     assert!(stats("observed_variance_estimator")["negative_pixels"].as_u64().unwrap() > 0, "read noise should make some ArtPop-style estimates negative");
     assert!(stats("raw_counts")["negative_pixels"].as_u64().unwrap() > 0, "negative observed pixels are legitimate");
@@ -166,10 +174,16 @@ fn expected_variance_is_nonnegative_even_when_observed_pixels_are_negative() {
 #[test]
 fn partly_invalid_positions_are_never_deposited() {
     let e = Env::new("invalid");
-    let cat = e.write("nan.csv", "x,y,i\n1,1,20\nnan,2,20\n3,nan,20\n");
-    let err = e.err("source.build", json!({ "catalog": { "format": "csv", "path": cat, "magnitude_columns": { "i": "i" } }, "geometry": { "width": 5, "height": 5 } }));
+    let cat = e.write("nan.csv", "x_pixel,y_pixel,i\n1,1,20\nnan,2,20\n3,nan,20\n");
+    let err = e.err(
+        "source.build",
+        json!({ "catalog": { "format": "csv", "path": cat, "magnitude_columns": { "i": "i" } }, "geometry": { "width": 5, "height": 5 } }),
+    );
     assert_eq!(err["code"], "NONFINITE_VALUE");
-    let s = e.ok("source.build", json!({ "catalog": { "format": "csv", "path": cat, "magnitude_columns": { "i": "i" } }, "geometry": { "width": 5, "height": 5 }, "invalid": "drop" }));
+    let s = e.ok(
+        "source.build",
+        json!({ "catalog": { "format": "csv", "path": cat, "magnitude_columns": { "i": "i" } }, "geometry": { "width": 5, "height": 5 }, "invalid": "drop" }),
+    );
     assert_eq!(s["result"]["num_stars"], 1);
 }
 
@@ -216,7 +230,10 @@ fn composition_keeps_extinction_labels_and_smooth_light() {
     assert_eq!(scene["result"]["smooth_components"].as_array().unwrap().len(), 2);
     assert_eq!(scene["result"]["labels"]["name"], "source");
     let sid = id(&scene, "source_artifact_id");
-    let rows = e.ok("source.query", json!({ "artifact_id": sid, "columns": ["label", "component"], "selection": { "kind": "labels", "values": [2] }, "page": { "limit": 5 } }));
+    let rows = e.ok(
+        "source.query",
+        json!({ "artifact_id": sid, "columns": ["label", "component"], "selection": { "kind": "labels", "values": [2] }, "page": { "limit": 5 } }),
+    );
     assert!(rows["result"]["rows"].as_array().unwrap().iter().all(|r| r[0] == 2 && r[1] == 1));
     // Extinction survives: the first component's smooth light is fainter by 0.3 mag in every band.
     let sc = &scene["result"]["smooth_components"];

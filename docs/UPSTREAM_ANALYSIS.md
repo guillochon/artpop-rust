@@ -1,3 +1,5 @@
+> Historical record. See the [maintainer index](README.md) for current guidance.
+
 # Deep analysis of ArtPop 0.1.2
 
 Analysis date: 2026-10-12. Reference: [commit 38a8869](https://github.com/ArtificialStellarPopulations/ArtPop/tree/38a886906ed175d0205bf48b6dc03f54aeb4a81a). Paths and line references below refer to that checkout. The [API ledger](API_COVERAGE.md) links individual declarations to immutable upstream source.

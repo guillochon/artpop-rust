@@ -37,7 +37,7 @@ pub struct Reference {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extended_size_pixels: Option<usize>,
     /// Extra Gaussian sigma in final pixels, after resampling, extension and rotation.
-    #[serde(default, alias = "gaussian_blur_sigma_pixels", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blur_sigma_pixels: Option<f64>,
     /// Broaden to this FWHM in arcsec instead of specifying blur_sigma_pixels.
     /// Unweighted circular Gaussian core fit, fixed at the peak, no background,
@@ -72,10 +72,7 @@ impl Reference {
         if let Some(f) = &self.filter
             && !self.instrument.matches(f, &obs.filter.filter)
         {
-            return Err(Error::invalid(
-                "/filter",
-                format!("PSF filter {f} differs from observed band {band}. Omit filter to inherit the band."),
-            ));
+            return Err(Error::invalid("/filter", format!("PSF filter {f} differs from observed band {band}. Omit filter to inherit the band.")));
         }
         self.filter = Some(obs.filter.filter.clone());
         Ok(())
@@ -83,9 +80,7 @@ impl Reference {
 
     fn plan(&self, ctx: &Ctx, geom: Option<f64>) -> Result<(Band, f64, Model, usize)> {
         let band = self.instrument.resolve(
-            self.filter
-                .as_deref()
-                .ok_or_else(|| Error::invalid("/filter", "Supply a filter for a standalone reference PSF."))?,
+            self.filter.as_deref().ok_or_else(|| Error::invalid("/filter", "Supply a filter for a standalone reference PSF."))?,
             self.detector.as_deref(),
             "/filter",
         )?;
@@ -97,10 +92,7 @@ impl Reference {
         }
         if self.instrument != Instrument::Rubin {
             if self.diffraction_spikes.is_some() {
-                return Err(Error::invalid(
-                    "/diffraction_spikes",
-                    "Only Rubin has a modeled ground diffraction pattern.",
-                ));
+                return Err(Error::invalid("/diffraction_spikes", "Only Rubin has a modeled ground diffraction pattern."));
             }
             if self.spike_rotations_deg.is_some() {
                 return Err(Error::invalid("/spike_rotations_deg", "Only Rubin supports stacked spike rotations."));
@@ -115,8 +107,7 @@ impl Reference {
             let radius = (15. * seeing / scale).ceil() as usize;
             let side = radius.saturating_mul(2).saturating_add(1).max(31);
             if side > 2047 || (side * side * 8) as u64 > budget {
-                return Err(Error::new(ErrorCode::ResourceLimit, "Seeing kernel exceeds 2047 pixels or memory limit.")
-                    .at("/pixel_scale_arcsec"));
+                return Err(Error::new(ErrorCode::ResourceLimit, "Seeing kernel exceeds 2047 pixels or memory limit.").at("/pixel_scale_arcsec"));
             }
             let spikes = self.plan_spikes(side, scale, band.filter.pivot_nm, budget)?;
             let final_side = spikes.as_ref().map_or(side, |s| s.cross().side);
@@ -126,14 +117,10 @@ impl Reference {
         if self.seeing_fwhm_arcsec.is_some() {
             return Err(Error::invalid("/seeing_fwhm_arcsec", "Seeing applies to Rubin and HSC only."));
         }
-        let psf = band.psf.ok_or_else(|| {
-            Error::invalid(
-                "/filter",
-                "This band has calibration only. Supply a PSF or choose a band with a reference in telescope.list.",
-            )
-        })?;
-        let use_optical = (scale / psf.pixel_scale_arcsec - 1.).abs() > 1e-10
-            || (self.variant == Variant::Native && self.rotation_deg.rem_euclid(90.) != 0.);
+        let psf = band
+            .psf
+            .ok_or_else(|| Error::invalid("/filter", "This band has calibration only. Supply a PSF or choose a band with a reference in telescope.list."))?;
+        let use_optical = (scale / psf.pixel_scale_arcsec - 1.).abs() > 1e-10 || (self.variant == Variant::Native && self.rotation_deg.rem_euclid(90.) != 0.);
         let (asset, input_scale) = match &psf.oversampled {
             Some(a) if use_optical => (a, psf.pixel_scale_arcsec / psf.oversample as f64),
             _ => (&psf.native, psf.pixel_scale_arcsec),
@@ -143,10 +130,7 @@ impl Reference {
         let rotate = if self.variant == Variant::Extended { 0. } else { self.rotation_deg };
         let side = resample::output_size(w, h, input_scale, scale, rotate, budget)?;
         if side < 3 {
-            return Err(Error::invalid(
-                "/pixel_scale_arcsec",
-                "The entire PSF would fit in one pixel. Use a finer scale.",
-            ));
+            return Err(Error::invalid("/pixel_scale_arcsec", "The entire PSF would fit in one pixel. Use a finer scale."));
         }
         let mut final_side = side;
         let extension = if self.variant == Variant::Extended {
@@ -161,17 +145,21 @@ impl Reference {
                 }
                 e.at("/variant")
             })?;
-            final_side = if self.rotation_deg != 0. {
-                resample::output_size(size, size, scale, scale, self.rotation_deg, budget)?
-            } else {
-                size
-            };
+            final_side = if self.rotation_deg != 0. { resample::output_size(size, size, scale, scale, self.rotation_deg, budget)? } else { size };
             Some(ext)
         } else {
             None
         };
         self.check_matching(final_side, scale, budget)?;
         Ok((band, scale, Model::Space { psf, asset, input_scale, extension }, final_side))
+    }
+
+    pub(crate) fn requirement(&self, ctx: &Ctx, geom: Option<f64>) -> Result<Option<Value>> {
+        let (_, _, model, _) = self.plan(ctx, geom)?;
+        let Model::Space { asset, .. } = model else { return Ok(None) };
+        let cached = asset.path(ctx, &psfs().release).is_ok_and(|p| p.is_file());
+        Ok(Some(json!({"id":asset.id(&psfs().release),"cached":cached,
+            "download_bytes": if cached {0} else {asset.wire_len()},"expanded_bytes":asset.bytes})))
     }
 
     pub(crate) fn preflight(&self, ctx: &Ctx, geom: Option<f64>) -> Result<u64> {
@@ -191,7 +179,8 @@ impl Reference {
                 let options = KernelOptions { mode, factor: 8, ..Default::default() };
                 let profile = Profile::moffat_from_fwhm(seeing / scale, 3.5);
                 let (k, info) = psf::kernel(&profile, side, side, &options)?;
-                meta["model"] = json!({"kind":"moffat","seeing_fwhm_arcsec":seeing,"alpha":3.5,"mode":mode,"oversample":(mode == Discretization::Oversample).then_some(8)});
+                meta["model"] =
+                    json!({"kind":"moffat","seeing_fwhm_arcsec":seeing,"alpha":3.5,"mode":mode,"oversample":(mode == Discretization::Oversample).then_some(8)});
                 meta["prenormalization_sum"] = json!(info.prenormalization_sum);
                 if seeing / scale < 1.5 {
                     ctx.warn("PSF_UNDERSAMPLED", "The seeing FWHM is below 1.5 pixels. Check the output scale.");
@@ -210,11 +199,10 @@ impl Reference {
             Model::Space { psf, asset, input_scale, extension } => {
                 let [h, w] = asset.shape.unwrap();
                 let bytes = asset.read(ctx, &psfs().release)?;
-                let input =
-                    Image::new(w, h, bytes.as_chunks::<8>().0.iter().copied().map(f64::from_le_bytes).collect())?;
+                let input = Image::new(w, h, bytes.as_chunks::<8>().0.iter().copied().map(f64::from_le_bytes).collect())?;
                 drop(bytes);
                 if scale < input_scale * 0.999 {
-                    ctx.warn("PSF_UPSAMPLED","The requested grid is finer than the available PSF. Resampling cannot recover subpixel detail.");
+                    ctx.warn("PSF_UPSAMPLED", "The requested grid is finer than the available PSF. Resampling cannot recover subpixel detail.");
                 }
                 meta["model"] = json!({"kind":psf.kind,"description":psf.description,"source_url":psf.source_url,
                     "attribution":psf.attribution,"source_sha256":psf.original.sha256,"input_scale_arcsec":input_scale,

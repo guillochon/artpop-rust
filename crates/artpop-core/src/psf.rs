@@ -97,8 +97,11 @@ impl KernelOptions {
                     return Err(Error::invalid("/factor", "Oversampling factor must be positive."));
                 }
                 if pixels.saturating_mul(f).saturating_mul(f) > 500_000_000 {
-                    return Err(Error::new(crate::error::ErrorCode::ResourceLimit,
-                        "Oversampling exceeds 500 million profile evaluations. Reduce factor or kernel size.").at("/factor"));
+                    return Err(Error::new(
+                        crate::error::ErrorCode::ResourceLimit,
+                        "Oversampling exceeds 500 million profile evaluations. Reduce factor or kernel size.",
+                    )
+                    .at("/factor"));
                 }
                 (width + height) * f
             }
@@ -199,10 +202,17 @@ pub fn kernel(profile: &Profile, width: usize, height: usize, opts: &KernelOptio
                     for i in 0..width {
                         let (x0, y0) = (i as f64 - hx - 0.5, j as f64 - hy - 0.5);
                         let inner = |x: f64| -> f64 {
-                            integrate_gk15(&|y: f64| {
-                                counter.set(counter.get() + 1);
-                                profile.eval(x, y)
-                            }, y0, y0 + 1.0, opts.abs_tol, opts.rel_tol, opts.max_depth)
+                            integrate_gk15(
+                                &|y: f64| {
+                                    counter.set(counter.get() + 1);
+                                    profile.eval(x, y)
+                                },
+                                y0,
+                                y0 + 1.0,
+                                opts.abs_tol,
+                                opts.rel_tol,
+                                opts.max_depth,
+                            )
                             .unwrap_or(f64::NAN)
                         };
                         let v = integrate_gk15(&inner, x0, x0 + 1.0, opts.abs_tol, opts.rel_tol, opts.max_depth)?;
@@ -230,7 +240,7 @@ pub fn kernel(profile: &Profile, width: usize, height: usize, opts: &KernelOptio
 /// Separable 1D Gaussian blur of a 2D image (zero-filled boundary).
 pub fn gaussian_blur(img: &Image, sigma_pix: f64) -> Result<Image> {
     if !sigma_pix.is_finite() || sigma_pix < 0.0 {
-        return Err(Error::invalid("/gaussian_blur_sigma_pixels", "Gaussian blur sigma must be finite and nonnegative."));
+        return Err(Error::invalid("/blur_sigma_pixels", "Gaussian blur sigma must be finite and nonnegative."));
     }
     // Below this threshold even the nearest off-center tap rounds to
     // zero. Squaring a subnormal sigma would make the center weight NaN.
@@ -238,7 +248,7 @@ pub fn gaussian_blur(img: &Image, sigma_pix: f64) -> Result<Image> {
         return Ok(img.clone());
     }
     if sigma_pix > img.width.max(img.height) as f64 {
-        return Err(Error::invalid("/gaussian_blur_sigma_pixels", "Blur sigma exceeds the PSF extent."));
+        return Err(Error::invalid("/blur_sigma_pixels", "Blur sigma exceeds the PSF extent."));
     }
     let rad = (5.0 * sigma_pix).ceil().max(3.0) as usize;
     let mut k1 = vec![0.0f64; 2 * rad + 1];
@@ -413,11 +423,7 @@ pub const BLUR_FIT_TOLERANCE_PIXELS: f64 = 0.001;
 pub fn fit_blur_sigma(img: &Image, target: f64, bin_factor: usize) -> Result<f64> {
     crate::error::require_positive(target, "/target_fwhm", "Target FWHM")?;
     let measure = |image: &Image| -> Result<f64> {
-        if bin_factor == 1 {
-            Ok(measure_gaussian_fwhm_pix(image))
-        } else {
-            Ok(measure_gaussian_fwhm_pix(&block_sum_bin(image, bin_factor)?))
-        }
+        if bin_factor == 1 { Ok(measure_gaussian_fwhm_pix(image)) } else { Ok(measure_gaussian_fwhm_pix(&block_sum_bin(image, bin_factor)?)) }
     };
     let native = measure(img)?;
     if native >= target {

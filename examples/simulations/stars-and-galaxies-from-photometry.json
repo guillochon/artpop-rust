@@ -1,0 +1,127 @@
+{
+  "schema_version": "1",
+  "catalog": {
+    "geometry": {
+      "width": 512,
+      "height": 384,
+      "pixel_scale_arcsec": 0.2
+    },
+    "sources": [
+      {
+        "type": "sersic",
+        "x_pixel": 216.4,
+        "y_pixel": 184.2,
+        "half_light_radius_arcsec": 9.2,
+        "sersic_index": 1,
+        "axis_ratio": 0.53,
+        "position_angle_deg": 35,
+        "apparent_magnitudes": {
+          "LSST_g": 16.9,
+          "LSST_r": 16.5,
+          "LSST_i": 16.3
+        }
+      },
+      {
+        "type": "sersic",
+        "x_pixel": 216.4,
+        "y_pixel": 184.2,
+        "half_light_radius_arcsec": 2.1,
+        "sersic_index": 3.5,
+        "axis_ratio": 0.79,
+        "position_angle_deg": 35,
+        "apparent_magnitudes": {
+          "LSST_g": 18.5,
+          "LSST_r": 17.7,
+          "LSST_i": 17.3
+        }
+      },
+      {
+        "type": "sersic",
+        "x_pixel": 354.7,
+        "y_pixel": 271.1,
+        "half_light_radius_arcsec": 3.8,
+        "sersic_index": 2,
+        "axis_ratio": 0.81,
+        "position_angle_deg": -30,
+        "apparent_magnitudes": {
+          "LSST_g": 18.6,
+          "LSST_r": 17.9,
+          "LSST_i": 17.6
+        }
+      },
+      {
+        "type": "point_source",
+        "x_pixel": 392,
+        "y_pixel": 93,
+        "apparent_magnitudes": {
+          "LSST_g": 17.8,
+          "LSST_r": 17.9,
+          "LSST_i": 18.1
+        }
+      },
+      {
+        "type": "point_source",
+        "x_pixel": 92,
+        "y_pixel": 278,
+        "apparent_magnitudes": {
+          "LSST_g": 19.5,
+          "LSST_r": 18.9,
+          "LSST_i": 18.6
+        }
+      }
+    ]
+  },
+  "psf": {
+    "kind": "moffat",
+    "fwhm": {
+      "value": 0.75,
+      "unit": "arcsec"
+    },
+    "mode": "oversample",
+    "factor": 5
+  },
+  "instrument": {
+    "kind": "physical",
+    "photometric_systems": [
+      "LSST"
+    ],
+    "diameter": {
+      "value": 6.4,
+      "unit": "m"
+    },
+    "efficiency": 0.55,
+    "read_noise_electrons": 5
+  },
+  "observations": [
+    {
+      "bandpass": "LSST_g",
+      "exposure_s": 900,
+      "sky_sb_mag_arcsec2": 22.2
+    },
+    {
+      "bandpass": "LSST_r",
+      "exposure_s": 900,
+      "sky_sb_mag_arcsec2": 21.2
+    },
+    {
+      "bandpass": "LSST_i",
+      "exposure_s": 900,
+      "sky_sb_mag_arcsec2": 20.4
+    }
+  ],
+  "render": {
+    "kind": "artificial",
+    "boundary": "fill"
+  },
+  "outputs": {
+    "directory": "./output",
+    "retain": [],
+    "rgb": {
+      "filename": "scene.png",
+      "auto_dynamic_range": true
+    }
+  },
+  "execution": {
+    "seed": 42
+  }
+}

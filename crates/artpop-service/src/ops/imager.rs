@@ -177,11 +177,22 @@ impl InstrumentSpec {
                 let cat = catalog();
                 let mut bands = Vec::new();
                 for (i, s) in photometric_systems.iter().enumerate() {
-                    let fs = cat.system_filters(s).ok_or_else(|| Error::invalid(&format!("{pointer}/photometric_systems/{i}"), format!("Unknown photometric system '{s}'.")).with_details(json!({ "available": cat.systems })))?;
-                    bands.extend(fs.into_iter().map(|f| BandProperties { name: f.name.clone(), dlam_angstrom: f.dlam_angstrom, lam_eff_angstrom: f.lam_eff_angstrom }));
+                    let fs = cat.system_filters(s).ok_or_else(|| {
+                        Error::invalid(&format!("{pointer}/photometric_systems/{i}"), format!("Unknown photometric system '{s}'."))
+                            .with_details(json!({ "available": cat.systems }))
+                    })?;
+                    bands.extend(fs.into_iter().map(|f| BandProperties {
+                        name: f.name.clone(),
+                        dlam_angstrom: f.dlam_angstrom,
+                        lam_eff_angstrom: f.lam_eff_angstrom,
+                    }));
                 }
                 (
-                    Instrument { calibration: Calibration::Physical { bands, diameter_m: meters(diameter)?, efficiency: efficiency.value }, read_noise: *read_noise_electrons, magnitude_system: magnitude_system.clone() },
+                    Instrument {
+                        calibration: Calibration::Physical { bands, diameter_m: meters(diameter)?, efficiency: efficiency.value },
+                        read_noise: *read_noise_electrons,
+                        magnitude_system: magnitude_system.clone(),
+                    },
                     Some(*efficiency),
                 )
             }
@@ -197,7 +208,11 @@ impl InstrumentSpec {
                     })
                     .collect::<Result<_>>()?;
                 (
-                    Instrument { calibration: Calibration::Physical { bands: b, diameter_m: meters(diameter)?, efficiency: efficiency.value }, read_noise: *read_noise_electrons, magnitude_system: magnitude_system.clone() },
+                    Instrument {
+                        calibration: Calibration::Physical { bands: b, diameter_m: meters(diameter)?, efficiency: efficiency.value },
+                        read_noise: *read_noise_electrons,
+                        magnitude_system: magnitude_system.clone(),
+                    },
                     Some(*efficiency),
                 )
             }
@@ -223,21 +238,31 @@ impl InstrumentSpec {
                     }
                     artpop_core::error::require_positive(efficiency.value, &format!("{pointer}/efficiency"), "Efficiency")?;
                     let eff_off = 2.5 * efficiency.value.log10();
-                    let zero_points = entries
-                        .iter()
-                        .map(|e| (e["name"].as_str().unwrap_or_default().to_string(), e["ab_zero_point"].as_f64().unwrap() + eff_off))
-                        .collect();
+                    let zero_points =
+                        entries.iter().map(|e| (e["name"].as_str().unwrap_or_default().to_string(), e["ab_zero_point"].as_f64().unwrap() + eff_off)).collect();
                     (
-                        Instrument { calibration: Calibration::Instrumental { zero_points }, read_noise: *read_noise_electrons, magnitude_system: magnitude_system.clone() },
+                        Instrument {
+                            calibration: Calibration::Instrumental { zero_points },
+                            read_noise: *read_noise_electrons,
+                            magnitude_system: magnitude_system.clone(),
+                        },
                         None,
                     )
                 } else {
                     let bands = entries
                         .iter()
-                        .map(|e| BandProperties { name: e["name"].as_str().unwrap_or_default().to_string(), dlam_angstrom: e["dlam_angstrom"].as_f64().unwrap_or(f64::NAN), lam_eff_angstrom: e["lam_eff_angstrom"].as_f64().unwrap_or(f64::NAN) })
+                        .map(|e| BandProperties {
+                            name: e["name"].as_str().unwrap_or_default().to_string(),
+                            dlam_angstrom: e["dlam_angstrom"].as_f64().unwrap_or(f64::NAN),
+                            lam_eff_angstrom: e["lam_eff_angstrom"].as_f64().unwrap_or(f64::NAN),
+                        })
                         .collect();
                     (
-                        Instrument { calibration: Calibration::Physical { bands, diameter_m: meters(diameter)?, efficiency: efficiency.value }, read_noise: *read_noise_electrons, magnitude_system: magnitude_system.clone() },
+                        Instrument {
+                            calibration: Calibration::Physical { bands, diameter_m: meters(diameter)?, efficiency: efficiency.value },
+                            read_noise: *read_noise_electrons,
+                            magnitude_system: magnitude_system.clone(),
+                        },
                         Some(*efficiency),
                     )
                 }
@@ -251,19 +276,18 @@ impl InstrumentSpec {
                 None,
             ),
         };
-        inst.validate()
-            .map_err(|mut e| {
-                // `Instrument::validate` roots paths at `/instrument/...`; rebase cleanly onto `pointer`
-                // without duplicating `/instrument/instrument/...`.
-                if let Some(ref p) = e.path
-                    && let Some(rest) = p.strip_prefix("/instrument")
-                {
-                    e.path = Some(format!("{pointer}{rest}"));
-                    e
-                } else {
-                    e.under(pointer)
-                }
-            })?;
+        inst.validate().map_err(|mut e| {
+            // `Instrument::validate` roots paths at `/instrument/...`; rebase cleanly onto `pointer`
+            // without duplicating `/instrument/instrument/...`.
+            if let Some(ref p) = e.path
+                && let Some(rest) = p.strip_prefix("/instrument")
+            {
+                e.path = Some(format!("{pointer}{rest}"));
+                e
+            } else {
+                e.under(pointer)
+            }
+        })?;
         if let Some(eff) = warn_eff {
             warn_physical_efficiency(ctx, eff);
         }
@@ -283,7 +307,9 @@ pub fn inspect(ctx: &Ctx, req: InspectRequest) -> Result<OpOutput> {
         Calibration::Physical { .. } => "physical",
         Calibration::Instrumental { .. } => "instrumental_zero_point",
     };
-    Ok(OpOutput::new(json!({ "valid": true, "calibration_mode": mode, "bands": inst.bands(), "aperture_area_cm2": inst.area_cm2(), "read_noise_electrons": inst.read_noise, "magnitude_system": inst.magnitude_system, "instrument": inst })))
+    Ok(OpOutput::new(
+        json!({ "valid": true, "calibration_mode": mode, "bands": inst.bands(), "aperture_area_cm2": inst.area_cm2(), "read_noise_electrons": inst.read_noise, "magnitude_system": inst.magnitude_system, "instrument": inst }),
+    ))
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -323,7 +349,9 @@ pub struct ConvertRequest {
 
 pub fn convert(ctx: &Ctx, req: ConvertRequest) -> Result<OpOutput> {
     if req.mode == ConvertMode::AbFnu {
-        return Ok(OpOutput::new(json!({ "mode": req.mode, "unit": "erg s^-1 cm^-2 Hz^-1", "values": req.values.iter().map(|m| fnu_from_ab(*m)).collect::<Vec<_>>() })));
+        return Ok(OpOutput::new(
+            json!({ "mode": req.mode, "unit": "erg s^-1 cm^-2 Hz^-1", "values": req.values.iter().map(|m| fnu_from_ab(*m)).collect::<Vec<_>>() }),
+        ));
     }
     let inst = req.instrument.as_ref().ok_or_else(|| Error::invalid("/instrument", "This conversion needs an instrument."))?.build(ctx, "/instrument")?;
     let band = req.band.as_deref().ok_or_else(|| Error::invalid("/band", "band is required."))?;

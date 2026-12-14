@@ -84,7 +84,7 @@ def verify_cross_binary_arch(bin_path: Path, target: str) -> None:
 def smoke_test_binary(bin_path: Path, target: str, native: bool) -> None:
     if native:
         subprocess.run([str(bin_path), "--version"], check=True)
-        subprocess.run([str(bin_path), "skills", "list"], check=True)
+        subprocess.run([str(bin_path), "agent", "skills"], check=True)
         ops = subprocess.run([str(bin_path), "operations"], check=True, capture_output=True, text=True, encoding="utf-8")
         print("\n".join(ops.stdout.splitlines()[:5]))
     else:

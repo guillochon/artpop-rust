@@ -62,30 +62,41 @@ fn ab() -> String {
     "AB".into()
 }
 
+impl From<&MistInline> for MistRequest {
+    fn from(m: &MistInline) -> Self {
+        MistRequest {
+            version: m.version.clone(),
+            rotation: m.rotation,
+            alpha_enhancement: m.alpha_enhancement,
+            log_age_yr: m.log_age_yr,
+            feh: m.feh,
+            photometric_systems: m.photometric_systems.clone(),
+            filters: m.filters.clone(),
+            magnitude_system: m.magnitude_system.clone(),
+            missing_zeropoint: m.missing_zeropoint,
+            data_dir: m.data_dir.clone(),
+        }
+    }
+}
+
 /// Resolve an isochrone input; when `persist_inline` is false, inline MIST selections
 /// are resolved purely in memory without writing an isochrone artifact to disk.
-pub fn resolve_isochrone_opt(ctx: &Ctx, input: &IsochroneInput, pointer: &str, persist_inline: bool) -> Result<(Isochrone, String, Option<crate::store::ArtifactRef>)> {
+pub fn resolve_isochrone_opt(
+    ctx: &Ctx,
+    input: &IsochroneInput,
+    pointer: &str,
+    persist_inline: bool,
+) -> Result<(Isochrone, Option<String>, Option<crate::store::ArtifactRef>)> {
     match input {
-        IsochroneInput::Artifact(a) => Ok((load_isochrone(ctx, &a.artifact_id, &format!("{pointer}/artifact_id"))?, a.artifact_id.clone(), None)),
+        IsochroneInput::Artifact(a) => Ok((load_isochrone(ctx, &a.artifact_id, &format!("{pointer}/artifact_id"))?, Some(a.artifact_id.clone()), None)),
         IsochroneInput::Mist(m) => {
-            let req = MistRequest {
-                version: m.version.clone(),
-                rotation: m.rotation,
-                alpha_enhancement: m.alpha_enhancement,
-                log_age_yr: m.log_age_yr,
-                feh: m.feh,
-                photometric_systems: m.photometric_systems.clone(),
-                filters: m.filters.clone(),
-                magnitude_system: m.magnitude_system.clone(),
-                missing_zeropoint: m.missing_zeropoint,
-                data_dir: m.data_dir.clone(),
-            };
+            let req = MistRequest::from(m);
             let iso = mist_isochrone(ctx, &req).map_err(|e| if e.path.as_deref().is_some_and(|p| p.starts_with(pointer)) { e } else { e.under(pointer) })?;
             if persist_inline {
                 let r = put_isochrone(ctx, &iso)?;
-                Ok((iso, r.artifact_id.clone(), Some(r)))
+                Ok((iso, Some(r.artifact_id.clone()), Some(r)))
             } else {
-                Ok((iso, format!("ephemeral-mist:{}:{}:{}:{}", m.version, m.log_age_yr, m.feh, m.photometric_systems.join("+")), None))
+                Ok((iso, None, None))
             }
         }
     }
@@ -93,7 +104,8 @@ pub fn resolve_isochrone_opt(ctx: &Ctx, input: &IsochroneInput, pointer: &str, p
 
 /// Resolve an isochrone input; returns the isochrone and its artifact reference.
 pub fn resolve_isochrone(ctx: &Ctx, input: &IsochroneInput, pointer: &str) -> Result<(Isochrone, String, Option<crate::store::ArtifactRef>)> {
-    resolve_isochrone_opt(ctx, input, pointer, true)
+    let (iso, id, artifact) = resolve_isochrone_opt(ctx, input, pointer, true)?;
+    Ok((iso, id.ok_or_else(|| Error::internal("Missing persisted isochrone ID."))?, artifact))
 }
 
 fn ten_pc() -> Quantity {
@@ -122,7 +134,12 @@ pub struct SamplingOptions {
 
 impl Default for SamplingOptions {
     fn default() -> Self {
-        SamplingOptions { algorithm: SamplingAlgorithm::TabulatedInverse, num_mass_edges: DEFAULT_NUM_EDGES, stopping: StoppingPolicy::WholeBatch, mode: pop::SamplingMode::ArtPop012 }
+        SamplingOptions {
+            algorithm: SamplingAlgorithm::TabulatedInverse,
+            num_mass_edges: DEFAULT_NUM_EDGES,
+            stopping: StoppingPolicy::WholeBatch,
+            mode: pop::SamplingMode::ArtPop012,
+        }
     }
 }
 
@@ -183,30 +200,63 @@ pub fn resolve_normalization(
     }
 }
 
-pub fn build_recipe_population(ctx: &Ctx, req: &BuildRequest, stage_key: &str) -> Result<(crate::recipe::RecipePopulation, String, Option<crate::store::ArtifactRef>)> {
-    build_recipe_population_opt(ctx, req, stage_key, true)
+impl BuildRequest {
+    /// Validate even on a cold cache, before looking up the requested model.
+    pub(super) fn parameters(&self) -> Result<(artpop_core::imf::Imf, f64)> {
+        if !self.resolved && self.mag_limit.is_some() {
+            return Err(Error::invalid("/mag_limit", "Omit mag_limit when resolved is false (smooth-only mode)."));
+        }
+        if matches!(self.sampling.algorithm, SamplingAlgorithm::TabulatedInverse) && self.sampling.num_mass_edges < 3 {
+            return Err(Error::invalid("/sampling/num_mass_edges", "The tabulated inverse needs at least 3 mass edges."));
+        }
+        match &self.normalization {
+            CountOrMass::Count { value: 0 } => return Err(Error::invalid("/normalization/value", "Star count must be positive.")),
+            CountOrMass::CurrentMass { value, unit } => {
+                let mass = crate::units::mass_msun(&Quantity::new(*value, unit), "/normalization")?;
+                artpop_core::error::require_positive(mass, "/normalization/value", "Current mass")?;
+            }
+            _ => {}
+        }
+        artpop_core::error::require_positive(self.mass_tolerance, "/mass_tolerance", "Mass tolerance")?;
+        let distance = crate::units::length_pc(&self.distance, "/distance")?;
+        artpop_core::error::require_positive(distance, "/distance/value", "Distance")?;
+        Ok((self.imf.build()?, distance))
+    }
+
+    pub(super) fn magnitude_limit(&self, iso: &Isochrone) -> Result<Option<MagLimit>> {
+        self.mag_limit
+            .as_ref()
+            .map(|m| {
+                iso.filter_index(&m.band).map_err(|e| e.at("/mag_limit/band"))?;
+                if !m.magnitude.is_finite() {
+                    return Err(Error::nonfinite("/mag_limit/magnitude", "Magnitude limit must be finite."));
+                }
+                Ok(MagLimit { magnitude: m.magnitude, band: m.band.clone(), frame: m.frame })
+            })
+            .transpose()
+    }
 }
 
-pub fn build_recipe_population_opt(ctx: &Ctx, req: &BuildRequest, stage_key: &str, persist_inline_iso: bool) -> Result<(crate::recipe::RecipePopulation, String, Option<crate::store::ArtifactRef>)> {
-    if !req.resolved && req.mag_limit.is_some() {
-        return Err(Error::invalid("/mag_limit", "Omit mag_limit when resolved is false (smooth-only mode)."));
-    }
+pub fn build_recipe_population(
+    ctx: &Ctx,
+    req: &BuildRequest,
+    stage_key: &str,
+) -> Result<(crate::recipe::RecipePopulation, String, Option<crate::store::ArtifactRef>)> {
+    let (rp, id, artifact) = build_recipe_population_opt(ctx, req, stage_key, true)?;
+    Ok((rp, id.ok_or_else(|| Error::internal("Missing persisted isochrone ID."))?, artifact))
+}
+
+pub fn build_recipe_population_opt(
+    ctx: &Ctx,
+    req: &BuildRequest,
+    stage_key: &str,
+    persist_inline_iso: bool,
+) -> Result<(crate::recipe::RecipePopulation, Option<String>, Option<crate::store::ArtifactRef>)> {
+    let (imf, distance_pc) = req.parameters()?;
     let (iso, iso_id, iso_ref) = resolve_isochrone_opt(ctx, &req.isochrone, "/isochrone", persist_inline_iso)?;
-    let imf = req.imf.build()?;
-    let distance_pc = crate::units::length_pc(&req.distance, "/distance")?;
-    artpop_core::error::require_positive(distance_pc, "/distance/value", "Distance")?;
     let extinction = req.extinction_mag.resolve(&iso.filters, "/extinction_mag")?;
     let (normalization, norm_note) = resolve_normalization(&req.normalization, &iso, &imf, distance_pc, &extinction, req.add_remnants, &req.remnant_model)?;
-    let mag_limit = match &req.mag_limit {
-        Some(m) => {
-            iso.filter_index(&m.band).map_err(|e| e.at("/mag_limit/band"))?;
-            if !m.magnitude.is_finite() {
-                return Err(Error::nonfinite("/mag_limit/magnitude", "Magnitude limit must be finite."));
-            }
-            Some(MagLimit { magnitude: m.magnitude, band: m.band.clone(), frame: m.frame })
-        }
-        None => None,
-    };
+    let mag_limit = req.magnitude_limit(&iso)?;
     let label = req.label.clone().unwrap_or_else(|| "ssp".into());
     let spec = pop::BuildSpec {
         isochrone: &iso,
@@ -229,11 +279,7 @@ pub fn build_recipe_population_opt(ctx: &Ctx, req: &BuildRequest, stage_key: &st
     };
     // Purely smooth (`resolved: false`) populations perform zero RNG draws,
     // so they work deterministically even without an explicit execution.seed.
-    let seed = if req.resolved || ctx.exec.seed.is_some() {
-        ctx.seed()?
-    } else {
-        artpop_core::rng::Seed(0)
-    };
+    let seed = if req.resolved || ctx.exec.seed.is_some() { ctx.seed()? } else { artpop_core::rng::Seed(0) };
     let (mut comp, recipe) = pop::build_streaming(&spec, seed, stage_key)?;
     if let Some(note) = norm_note {
         comp.sampling["target_total_mag"] = note;
@@ -382,7 +428,12 @@ pub fn compose(ctx: &Ctx, req: ComposeRequest) -> Result<OpOutput> {
     if req.populations.len() < 2 {
         return Err(Error::invalid("/populations", "Composition needs at least two populations."));
     }
-    let loaded: Vec<crate::store::Loaded> = req.populations.iter().enumerate().map(|(i, p)| ctx.store().load(&p.artifact_id, &format!("/populations/{i}/artifact_id"), &["population"])).collect::<Result<_>>()?;
+    let loaded: Vec<crate::store::Loaded> = req
+        .populations
+        .iter()
+        .enumerate()
+        .map(|(i, p)| ctx.store().load(&p.artifact_id, &format!("/populations/{i}/artifact_id"), &["population"]))
+        .collect::<Result<_>>()?;
     let maybe_recipes: Vec<Option<crate::recipe::RecipePopulation>> = loaded.iter().map(crate::recipe::RecipePopulation::try_load).collect::<Result<_>>()?;
     if maybe_recipes.iter().all(Option::is_some) {
         let rps: Vec<crate::recipe::RecipePopulation> = maybe_recipes.into_iter().map(Option::unwrap).collect();
@@ -399,7 +450,10 @@ pub fn compose(ctx: &Ctx, req: ComposeRequest) -> Result<OpOutput> {
             if req.require_equal_distance {
                 let d0 = first.components[0].distance_pc;
                 if rp.components.iter().any(|c| (c.distance_pc - d0).abs() > 1e-9 * d0) {
-                    return Err(Error::invalid(&format!("/populations/{i}"), "Population composition requires equal distances; compose sources into a scene for different distances."));
+                    return Err(Error::invalid(
+                        &format!("/populations/{i}"),
+                        "Population composition requires equal distances; compose sources into a scene for different distances.",
+                    ));
                 }
             }
         }
@@ -435,13 +489,19 @@ pub fn compose(ctx: &Ctx, req: ComposeRequest) -> Result<OpOutput> {
         let total_n: f64 = composed.components.iter().map(|x| x.num_discrete as f64 + x.unresolved.expected_count).sum();
         let total_m: f64 = composed.components.iter().map(|x| x.total_mass).sum();
         let mut res = summary_from(&composed.filters, &composed.magnitude_system, &composed.components, composed.num_stars, composed.has_eep);
-        res["number_fractions"] = json!(composed.components.iter().map(|x| (x.num_discrete as f64 + x.unresolved.expected_count) / total_n).collect::<Vec<_>>());
+        res["number_fractions"] =
+            json!(composed.components.iter().map(|x| (x.num_discrete as f64 + x.unresolved.expected_count) / total_n).collect::<Vec<_>>());
         res["mass_fractions"] = json!(composed.components.iter().map(|x| x.total_mass / total_m).collect::<Vec<_>>());
         let r = put_recipe_population(ctx, &composed, req.populations.iter().map(|p| p.artifact_id.clone()).collect())?;
         res["population_artifact_id"] = json!(r.artifact_id);
         return Ok(OpOutput::new(res).with(r));
     }
-    let pops: Vec<Population> = req.populations.iter().enumerate().map(|(i, p)| load_population(ctx, &p.artifact_id, &format!("/populations/{i}/artifact_id"))).collect::<Result<_>>()?;
+    let pops: Vec<Population> = req
+        .populations
+        .iter()
+        .enumerate()
+        .map(|(i, p)| load_population(ctx, &p.artifact_id, &format!("/populations/{i}/artifact_id")))
+        .collect::<Result<_>>()?;
     let parts: Vec<(&Population, Option<String>)> = pops.iter().zip(&req.populations).map(|(p, r)| (p, r.label.clone())).collect();
     let c = pop::compose(&parts, req.require_equal_distance)?;
     drop(pops);
@@ -465,7 +525,8 @@ pub struct InspectRequest {
 
 pub fn inspect(ctx: &Ctx, req: InspectRequest) -> Result<OpOutput> {
     let l = ctx.store().load(&req.artifact_id, "/artifact_id", &["population"])?;
-    let (filters, system, components, n, has_eep): (Vec<String>, String, Vec<pop::Component>, usize, bool) = (l.meta("filters")?, l.meta("magnitude_system")?, l.meta("components")?, l.meta("num_stars")?, l.meta("has_eep")?);
+    let (filters, system, components, n, has_eep): (Vec<String>, String, Vec<pop::Component>, usize, bool) =
+        (l.meta("filters")?, l.meta("magnitude_system")?, l.meta("components")?, l.meta("num_stars")?, l.meta("has_eep")?);
     Ok(OpOutput::new(pick(summary_from(&filters, &system, &components, n, has_eep), &req.fields, "/fields")?))
 }
 
@@ -483,7 +544,11 @@ pub fn population_mask(ctx: &Ctx, p: &Population, sel: &Selection, pointer: &str
             Some(p.catalog.component.iter().map(|c| ids.contains(c)).collect())
         }
         Selection::Phases { phases } => {
-            let eep = p.catalog.eep.as_ref().ok_or_else(|| Error::new(ErrorCode::DataMissing, "Phase selection needs EEP values (MIST isochrones or an eep_column).").at(pointer))?;
+            let eep = p
+                .catalog
+                .eep
+                .as_ref()
+                .ok_or_else(|| Error::new(ErrorCode::DataMissing, "Phase selection needs EEP values (MIST isochrones or an eep_column).").at(pointer))?;
             for ph in phases {
                 pop::in_phase(ph, 0.0).map_err(|e| e.at(pointer))?;
             }
@@ -508,7 +573,9 @@ pub fn population_mask(ctx: &Ctx, p: &Population, sel: &Selection, pointer: &str
             }
             Some(m)
         }
-        Selection::Labels { .. } => return Err(Error::invalid(pointer, "Label selections apply to sources; use components, phases, rows, or a mask for populations.")),
+        Selection::Labels { .. } => {
+            return Err(Error::invalid(pointer, "Label selections apply to sources; use components, phases, rows, or a mask for populations."));
+        }
     })
 }
 
@@ -530,7 +597,9 @@ pub fn lazy_population_mask(ctx: &Ctx, p: &LazyPopulation, sel: &Selection, poin
             }
         }
         Selection::Phases { phases } => {
-            let eep = p.eep()?.ok_or_else(|| Error::new(ErrorCode::DataMissing, "Phase selection needs EEP values (MIST isochrones or an eep_column).").at(pointer))?;
+            let eep = p
+                .eep()?
+                .ok_or_else(|| Error::new(ErrorCode::DataMissing, "Phase selection needs EEP values (MIST isochrones or an eep_column).").at(pointer))?;
             for ph in phases {
                 pop::in_phase(ph, 0.0).map_err(|e| e.at(pointer))?;
             }
@@ -555,7 +624,9 @@ pub fn lazy_population_mask(ctx: &Ctx, p: &LazyPopulation, sel: &Selection, poin
             }
             Some(m)
         }
-        Selection::Labels { .. } => return Err(Error::invalid(pointer, "Label selections apply to sources; use components, phases, rows, or a mask for populations.")),
+        Selection::Labels { .. } => {
+            return Err(Error::invalid(pointer, "Label selections apply to sources; use components, phases, rows, or a mask for populations."));
+        }
     })
 }
 
@@ -594,7 +665,13 @@ pub fn population_column(p: &Population, name: &str, frame: MagFrame, pointer: &
         "eep" => f(c.eep.as_ref().ok_or_else(|| Error::new(ErrorCode::DataMissing, "This population has no EEP column.").at(pointer))?),
         "log_L" => f(c.log_l.as_ref().ok_or_else(|| Error::new(ErrorCode::DataMissing, "This population has no log_L column.").at(pointer))?),
         "log_Teff" => f(c.log_teff.as_ref().ok_or_else(|| Error::new(ErrorCode::DataMissing, "This population has no log_Teff column.").at(pointer))?),
-        "phase" => c.eep.as_ref().ok_or_else(|| Error::new(ErrorCode::DataMissing, "Phases need EEP values.").at(pointer))?.iter().map(|e| json!(pop::phase_label(*e))).collect(),
+        "phase" => c
+            .eep
+            .as_ref()
+            .ok_or_else(|| Error::new(ErrorCode::DataMissing, "Phases need EEP values.").at(pointer))?
+            .iter()
+            .map(|e| json!(pop::phase_label(*e)))
+            .collect(),
         band => {
             let b = p.filter_index(band).map_err(|e| e.at(pointer))?;
             match frame {
@@ -660,7 +737,8 @@ pub fn query(ctx: &Ctx, req: QueryRequest) -> Result<OpOutput> {
         cols = vec!["star_id".into(), "component".into(), "initial_mass".into(), "current_mass".into()];
         cols.extend(p.filters.iter().cloned());
     }
-    let data: Vec<Vec<Value>> = cols.iter().enumerate().map(|(i, c)| population_column(&p, c, req.magnitude_frame, &format!("/columns/{i}"))).collect::<Result<_>>()?;
+    let data: Vec<Vec<Value>> =
+        cols.iter().enumerate().map(|(i, c)| population_column(&p, c, req.magnitude_frame, &format!("/columns/{i}"))).collect::<Result<_>>()?;
     let idx: Vec<usize> = (0..p.num_stars()).filter(|i| mask.as_ref().is_none_or(|m| m[*i])).collect();
     let end = (start + limit).min(idx.len());
     let rows: Vec<Vec<Value>> = idx[start.min(end)..end].iter().map(|r| data.iter().map(|c| c[*r].clone()).collect()).collect();
@@ -719,7 +797,9 @@ fn recipe_population_mask(ctx: &Ctx, rp: &crate::recipe::RecipePopulation, sel: 
             }
             Some(m)
         }
-        Selection::Labels { .. } => return Err(Error::invalid(pointer, "Label selections apply to sources; use components, phases, rows, or a mask for populations.")),
+        Selection::Labels { .. } => {
+            return Err(Error::invalid(pointer, "Label selections apply to sources; use components, phases, rows, or a mask for populations."));
+        }
     })
 }
 
@@ -785,7 +865,14 @@ pub fn photometry(ctx: &Ctx, req: PhotometryRequest) -> Result<OpOutput> {
             let bands = if req.bands.is_empty() { filters.clone() } else { req.bands.clone() };
             let fidx = |b: &str, ptr: &str| filters.iter().position(|x| x == b).ok_or_else(|| Error::unknown_filter(ptr, b, &filters));
             let sum_band = |bi: usize| -> pop::BandSums {
-                let mut acc = pop::BandSums { discrete_flux: 0.0, discrete_flux2: 0.0, discrete_count: 0.0, unresolved_flux: 0.0, unresolved_flux2: 0.0, unresolved_count: 0.0 };
+                let mut acc = pop::BandSums {
+                    discrete_flux: 0.0,
+                    discrete_flux2: 0.0,
+                    discrete_count: 0.0,
+                    unresolved_flux: 0.0,
+                    unresolved_flux2: 0.0,
+                    unresolved_count: 0.0,
+                };
                 for (ci, c) in components.iter().enumerate() {
                     let cid = ci as u32;
                     let off = c.distance_modulus() + c.extinction[bi];
@@ -814,7 +901,11 @@ pub fn photometry(ctx: &Ctx, req: PhotometryRequest) -> Result<OpOutput> {
                     "total_mag" => |s| s.flux(),
                     "mean_mag" => |s| s.flux() / (s.discrete_count + s.unresolved_count),
                     "sbf_mag" => |s| (s.discrete_flux2 + s.unresolved_flux2) / s.flux(),
-                    other => return Err(Error::invalid("/metrics", format!("Unknown metric '{other}'.")).with_details(json!({ "available": default_phot_metrics() }))),
+                    other => {
+                        return Err(
+                            Error::invalid("/metrics", format!("Unknown metric '{other}'.")).with_details(json!({ "available": default_phot_metrics() }))
+                        );
+                    }
                 };
                 let vals: IndexMap<String, Value> = sums.iter().map(|(b, s)| (b.clone(), mag_or_null(f(s)))).collect();
                 out.insert(m.clone(), json!(vals));
@@ -867,7 +958,9 @@ pub fn photometry(ctx: &Ctx, req: PhotometryRequest) -> Result<OpOutput> {
                 "total_mag" => |s| s.flux(),
                 "mean_mag" => |s| s.flux() / (s.discrete_count + s.unresolved_count),
                 "sbf_mag" => |s| (s.discrete_flux2 + s.unresolved_flux2) / s.flux(),
-                other => return Err(Error::invalid("/metrics", format!("Unknown metric '{other}'.")).with_details(json!({ "available": default_phot_metrics() }))),
+                other => {
+                    return Err(Error::invalid("/metrics", format!("Unknown metric '{other}'.")).with_details(json!({ "available": default_phot_metrics() })));
+                }
             };
             let vals: IndexMap<String, Value> = sums.iter().map(|(b, s)| (b.clone(), mag_or_null(f(s)))).collect();
             out.insert(m.clone(), json!(vals));
@@ -935,7 +1028,12 @@ pub fn photometry(ctx: &Ctx, req: PhotometryRequest) -> Result<OpOutput> {
     if !req.colors.is_empty() {
         let mut c = IndexMap::new();
         for (i, [blue, red]) in req.colors.iter().enumerate() {
-            let get = |b: &String, pointer: String| -> Result<f64> { Ok(match sums.get(b) { Some(s) => s.flux(), None => sums_for(h.filter_index(b, &pointer)?).flux() }) };
+            let get = |b: &String, pointer: String| -> Result<f64> {
+                Ok(match sums.get(b) {
+                    Some(s) => s.flux(),
+                    None => sums_for(h.filter_index(b, &pointer)?).flux(),
+                })
+            };
             let fb = get(blue, format!("/colors/{i}/0"))?;
             let fr = get(red, format!("/colors/{i}/1"))?;
             c.insert(format!("{blue}-{red}"), if fb > 0.0 && fr > 0.0 { json!(-2.5 * (fb / fr).log10()) } else { Value::Null });
@@ -992,7 +1090,10 @@ pub fn update(ctx: &Ctx, req: UpdateRequest) -> Result<OpOutput> {
             }
         }
         if rp.components.iter().any(|c| c.mag_limit.is_some()) {
-            ctx.warn("CUTOFF_UNCHANGED", "Discrete/unresolved membership was decided at build time; changing distance or extinction does not re-apply the magnitude limit.");
+            ctx.warn(
+                "CUTOFF_UNCHANGED",
+                "Discrete/unresolved membership was decided at build time; changing distance or extinction does not re-apply the magnitude limit.",
+            );
         }
         let mut res = summary_from(&rp.filters, &rp.magnitude_system, &rp.components, rp.num_stars, rp.has_eep);
         let r = put_recipe_population(ctx, &rp, vec![req.artifact_id.clone()])?;
@@ -1004,7 +1105,10 @@ pub fn update(ctx: &Ctx, req: UpdateRequest) -> Result<OpOutput> {
     let e = req.extinction_mag.as_ref().map(|x| x.resolve(&p.filters, "/extinction_mag")).transpose()?;
     let new = p.with_observing_conditions(d, e.as_deref(), req.components.as_deref())?;
     if new.components.iter().any(|c| c.mag_limit.is_some()) {
-        ctx.warn("CUTOFF_UNCHANGED", "Discrete/unresolved membership was decided at build time; changing distance or extinction does not re-apply the magnitude limit.");
+        ctx.warn(
+            "CUTOFF_UNCHANGED",
+            "Discrete/unresolved membership was decided at build time; changing distance or extinction does not re-apply the magnitude limit.",
+        );
     }
     let mut res = population_summary(&new);
     let r = put_population(ctx, new, vec![req.artifact_id.clone()])?;
@@ -1072,7 +1176,19 @@ pub fn sample_fraction(ctx: &Ctx, req: SampleFractionRequest) -> Result<OpOutput
     });
     if let Some(ref norm_spec) = req.normalization {
         let (norm, norm_note) = resolve_normalization(norm_spec, &iso, &imf, d, &ext, req.add_remnants, &req.remnant_model)?;
-        let est = pop::estimate_population(&iso, &imf, norm, d, &ext, lim.as_ref(), req.resolved, req.add_remnants, &req.remnant_model, req.sampling.mode, ctx.exec.max_stars)?;
+        let est = pop::estimate_population(
+            &iso,
+            &imf,
+            norm,
+            d,
+            &ext,
+            lim.as_ref(),
+            req.resolved,
+            req.add_remnants,
+            &req.remnant_model,
+            req.sampling.mode,
+            ctx.exec.max_stars,
+        )?;
         res["expected_draws"] = json!(est.expected_draws);
         res["expected_kept_stars"] = json!(est.expected_kept_stars);
         res["expected_unresolved_stars"] = json!(est.expected_unresolved_stars);
@@ -1141,14 +1257,18 @@ pub fn phases(ctx: &Ctx, req: PhasesRequest) -> Result<OpOutput> {
                         }
                         Ok(())
                     })?;
-                    Ok(OpOutput::new(json!({ "counts": counts, "total": total, "available_phases": pop::PHASES, "definition": "MIST EEP intervals (ArtPop select_phase)" })))
+                    Ok(OpOutput::new(
+                        json!({ "counts": counts, "total": total, "available_phases": pop::PHASES, "definition": "MIST EEP intervals (ArtPop select_phase)" }),
+                    ))
                 }
                 PhaseMode::Labels => {
                     let (start, limit) = req.page.resolve(ctx.config().limits.max_page_rows)?;
                     let (rows, total) = rp.query_page(&["phase".to_string()], MagFrame::Absolute, &Selection::All, None, start, limit)?;
                     let labels: Vec<&str> = rows.iter().map(|r| r[0].as_str().unwrap_or("")).collect();
                     let end = (start + labels.len()).min(total);
-                    Ok(OpOutput::new(json!({ "labels": labels, "start": start, "next_cursor": if end < total { json!(format!("row:{end}")) } else { Value::Null } })))
+                    Ok(OpOutput::new(
+                        json!({ "labels": labels, "start": start, "next_cursor": if end < total { json!(format!("row:{end}")) } else { Value::Null } }),
+                    ))
                 }
                 PhaseMode::Mask => {
                     let phase = req.phase.as_ref().ok_or_else(|| Error::invalid("/phase", "mask mode requires phase."))?;
@@ -1165,7 +1285,12 @@ pub fn phases(ctx: &Ctx, req: PhasesRequest) -> Result<OpOutput> {
                         }
                         Ok(())
                     })?;
-                    let r = ctx.put("mask", json!({ "target": req.artifact_id, "target_kind": "population", "phase": phase, "selected": count, "length": mask.len() }), vec![Member::bools("mask", &mask)], vec![id.clone()])?;
+                    let r = ctx.put(
+                        "mask",
+                        json!({ "target": req.artifact_id, "target_kind": "population", "phase": phase, "selected": count, "length": mask.len() }),
+                        vec![Member::bools("mask", &mask)],
+                        vec![id.clone()],
+                    )?;
                     Ok(OpOutput::new(json!({ "mask_artifact_id": r.artifact_id, "phase": phase, "selected": count, "total": mask.len() })).with(r))
                 }
             };
@@ -1174,7 +1299,9 @@ pub fn phases(ctx: &Ctx, req: PhasesRequest) -> Result<OpOutput> {
     let eep = match (&req.artifact_id, &req.eep) {
         (Some(id), None) => {
             let p = load_population(ctx, id, "/artifact_id")?;
-            p.catalog.eep.ok_or_else(|| Error::new(ErrorCode::DataMissing, "This population has no EEP values (requires MIST or an eep_column).").at("/artifact_id"))?
+            p.catalog
+                .eep
+                .ok_or_else(|| Error::new(ErrorCode::DataMissing, "This population has no EEP values (requires MIST or an eep_column).").at("/artifact_id"))?
         }
         (None, Some(e)) => e.clone(),
         _ => return Err(Error::invalid("/artifact_id", "Give exactly one of artifact_id or eep.")),
@@ -1185,20 +1312,29 @@ pub fn phases(ctx: &Ctx, req: PhasesRequest) -> Result<OpOutput> {
             for ph in pop::PHASES {
                 counts.insert(ph, eep.iter().filter(|e| pop::in_phase(ph, **e).unwrap()).count());
             }
-            Ok(OpOutput::new(json!({ "counts": counts, "total": eep.len(), "available_phases": pop::PHASES, "definition": "MIST EEP intervals (ArtPop select_phase)" })))
+            Ok(OpOutput::new(
+                json!({ "counts": counts, "total": eep.len(), "available_phases": pop::PHASES, "definition": "MIST EEP intervals (ArtPop select_phase)" }),
+            ))
         }
         PhaseMode::Labels => {
             let (start, limit) = req.page.resolve(ctx.config().limits.max_page_rows)?;
             let end = (start + limit).min(eep.len());
             let labels: Vec<&str> = eep[start.min(end)..end].iter().map(|e| pop::phase_label(*e)).collect();
-            Ok(OpOutput::new(json!({ "labels": labels, "start": start, "next_cursor": if end < eep.len() { json!(format!("row:{end}")) } else { Value::Null } })))
+            Ok(OpOutput::new(
+                json!({ "labels": labels, "start": start, "next_cursor": if end < eep.len() { json!(format!("row:{end}")) } else { Value::Null } }),
+            ))
         }
         PhaseMode::Mask => {
             let phase = req.phase.as_ref().ok_or_else(|| Error::invalid("/phase", "mask mode requires phase."))?;
             pop::in_phase(phase, 0.0)?;
             let mask: Vec<bool> = eep.iter().map(|e| pop::in_phase(phase, *e).unwrap()).collect();
             let count = mask.iter().filter(|m| **m).count();
-            let r = ctx.put("mask", json!({ "target": req.artifact_id, "target_kind": "population", "phase": phase, "selected": count, "length": mask.len() }), vec![Member::bools("mask", &mask)], req.artifact_id.iter().cloned().collect())?;
+            let r = ctx.put(
+                "mask",
+                json!({ "target": req.artifact_id, "target_kind": "population", "phase": phase, "selected": count, "length": mask.len() }),
+                vec![Member::bools("mask", &mask)],
+                req.artifact_id.iter().cloned().collect(),
+            )?;
             Ok(OpOutput::new(json!({ "mask_artifact_id": r.artifact_id, "phase": phase, "selected": count, "total": mask.len() })).with(r))
         }
     }

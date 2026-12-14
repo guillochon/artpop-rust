@@ -1,3 +1,5 @@
+> Historical record. See the [maintainer index](README.md) for current guidance.
+
 # Python baseline and future Rust comparison
 
 > **Superseded by [BENCHMARK_RESULTS.md](BENCHMARK_RESULTS.md)**, which compares these workflows (and larger ones) against the implemented Rust binary. This page records the original Python-only baseline.

@@ -7,8 +7,6 @@
 # Options (pass via `sh -s -- ...`):
 #   --version <tag>          Install a specific release tag (default: latest release)
 #   --dir <path>             Installation directory (default: $ARTPOP_INSTALL_DIR or ~/.local/bin)
-#   --setup                  Run `artpop-rust setup` after install (auto-detects Cursor/Claude/Codex, installs skills & MCP)
-#   --with-skills [dir]      Also install bundled Agent Skills (default: ~/.agents/skills)
 #   --repo <owner/repo>      Override GitHub repository (default: johnnygreco/artpop-rust)
 #   -h, --help               Show this help message
 set -eu
@@ -16,9 +14,6 @@ set -eu
 REPO="${ARTPOP_REPO:-johnnygreco/artpop-rust}"
 VERSION="${ARTPOP_VERSION:-}"
 INSTALL_DIR="${ARTPOP_INSTALL_DIR:-$HOME/.local/bin}"
-RUN_SETUP=0
-INSTALL_SKILLS=0
-SKILLS_DIR="${ARTPOP_SKILLS_DIR:-$HOME/.agents/skills}"
 
 usage() {
     cat <<'EOF'
@@ -31,8 +26,6 @@ Usage:
 Options:
   --version <tag>       Release tag to install (e.g. v0.2.0; default: latest)
   --dir <path>          Destination directory for artpop-rust (default: ~/.local/bin)
-  --setup               Run `artpop-rust setup` after install (install skills + register MCP for detected agents)
-  --with-skills [dir]   Install bundled Agent Skills into [dir] (default: ~/.agents/skills)
   --repo <owner/repo>   GitHub repository (default: johnnygreco/artpop-rust)
   -h, --help            Show help
 EOF
@@ -47,19 +40,6 @@ while [ "$#" -gt 0 ]; do
         --dir)
             INSTALL_DIR="${2:?--dir requires a path}"
             shift 2
-            ;;
-        --setup)
-            RUN_SETUP=1
-            shift 1
-            ;;
-        --with-skills)
-            INSTALL_SKILLS=1
-            if [ "$#" -ge 2 ] && [ "${2#-}" = "$2" ]; then
-                SKILLS_DIR="$2"
-                shift 2
-            else
-                shift 1
-            fi
             ;;
         --repo)
             REPO="${2:?--repo requires owner/repo}"
@@ -192,19 +172,6 @@ mv -f "${INSTALL_DIR}/artpop-rust.tmp" "${INSTALL_DIR}/artpop-rust"
 
 echo "Installed binary: ${INSTALL_DIR}/artpop-rust"
 
-if [ "$RUN_SETUP" -eq 1 ]; then
-    "${INSTALL_DIR}/artpop-rust" --format text setup
-elif [ "$INSTALL_SKILLS" -eq 1 ] && [ -d "${EXTRACTED}/skills" ]; then
-    mkdir -p "$SKILLS_DIR"
-    for skill in "${EXTRACTED}/skills"/*; do
-        [ -d "$skill" ] || continue
-        name="$(basename "$skill")"
-        rm -rf "${SKILLS_DIR:?}/${name}"
-        cp -R "$skill" "${SKILLS_DIR}/${name}"
-        echo "Installed skill:  ${SKILLS_DIR}/${name}"
-    done
-fi
-
 case ":${PATH}:" in
     *":${INSTALL_DIR}:"*) ;;
     *)
@@ -214,9 +181,4 @@ case ":${PATH}:" in
         ;;
 esac
 
-if [ "$RUN_SETUP" -eq 0 ]; then
-    echo ""
-    echo "Next: auto-configure Cursor / Claude Code / Codex skills & MCP in one command:"
-    echo "  ${INSTALL_DIR}/artpop-rust setup"
-    echo "  ${INSTALL_DIR}/artpop-rust --version"
-fi
+echo "Explore commands with \"${INSTALL_DIR}/artpop-rust\" --help"

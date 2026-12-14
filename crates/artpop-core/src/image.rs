@@ -14,6 +14,26 @@ pub struct Image {
 }
 
 impl Image {
+    /// Spread a point over adjacent pixel centers. Return the signal inside
+    /// and outside the image separately, preserving clipping at the edge.
+    pub fn add_linear_point(&mut self, x: f64, y: f64, weight: f64) -> (f64, f64) {
+        let (u, v) = (x.floor(), y.floor());
+        let (dx, dy) = (x - u, y - v);
+        let (mut inside, mut outside) = (0., 0.);
+        for (ix, wx) in [(u, 1. - dx), (u + 1., dx)] {
+            for (iy, wy) in [(v, 1. - dy), (v + 1., dy)] {
+                let amount = weight * wx * wy;
+                if ix >= 0. && iy >= 0. && ix < self.width as f64 && iy < self.height as f64 {
+                    self.data[iy as usize * self.width + ix as usize] += amount;
+                    inside += amount;
+                } else {
+                    outside += amount;
+                }
+            }
+        }
+        (inside, outside)
+    }
+
     pub fn zeros(width: usize, height: usize) -> Image {
         Image { width, height, data: mem::zeroed_f64(width * height) }
     }
@@ -90,6 +110,44 @@ impl<T> SyncPtr<T> {
 pub enum InvalidPolicy {
     Error,
     Drop,
+}
+
+/// Linear sampling preserves the centroid of interior points by mixing the
+/// four adjacent pixel phases. It can slightly broaden a sampled PSF.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PointSampling {
+    #[default]
+    Nearest,
+    Linear,
+}
+
+impl PointSampling {
+    pub fn depositor(self, convention: Coordinates, w: usize, h: usize) -> Result<Depositor> {
+        if self == Self::Linear && convention != Coordinates::PixelCentersV1 {
+            return Err(Error::invalid("/render/point_sampling", "Linear deposition requires pixel-centers-v1."));
+        }
+        let mut d = Depositor::new(convention, w, h)?;
+        d.sampling = self;
+        Ok(d)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn deposit(
+        self,
+        convention: Coordinates,
+        w: usize,
+        h: usize,
+        xs: &[f64],
+        ys: &[f64],
+        weights: Option<&[f64]>,
+        selection: Option<&[bool]>,
+        invalid: InvalidPolicy,
+    ) -> Result<(Image, DepositStats)> {
+        let mut d = self.depositor(convention, w, h)?;
+        d.push_chunk(xs, ys, weights, selection, invalid)?;
+        Ok(d.finish())
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -246,7 +304,15 @@ fn classify_tiled_block(
 /// re-sliced to the block so the inner loop has no bounds checks.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn classify_block(bin: impl Fn(f64, f64) -> Option<usize>, start: usize, chunk: &mut [std::mem::MaybeUninit<u32>], xs: &[f64], ys: &[f64], weights: Option<&[f64]>, selection: Option<&[bool]>) -> Partial {
+fn classify_block(
+    bin: impl Fn(f64, f64) -> Option<usize>,
+    start: usize,
+    chunk: &mut [std::mem::MaybeUninit<u32>],
+    xs: &[f64],
+    ys: &[f64],
+    weights: Option<&[f64]>,
+    selection: Option<&[bool]>,
+) -> Partial {
     let n = chunk.len();
     let (xs, ys) = (&xs[start..start + n], &ys[start..start + n]);
     let ws = weights.map(|w| &w[start..start + n]);
@@ -312,6 +378,7 @@ struct Partial {
 /// of chunks into a row-major `f64` image with O(1) scratch memory (~7 MiB per
 /// wave) and output bitwise identical to a serial loop over all stars in order.
 pub struct Depositor {
+    sampling: PointSampling,
     convention: Coordinates,
     binner: Binner,
     img: Image,
@@ -369,6 +436,7 @@ impl Depositor {
         let tiles = height.div_ceil(tile_rows);
         let stats = DepositStats { convention: convention.name(), reduction: "tiled-stable-input-order-v1", ..Default::default() };
         Ok(Depositor {
+            sampling: PointSampling::Nearest,
             convention,
             binner: Binner::new(convention, width, height),
             img,
@@ -395,16 +463,39 @@ impl Depositor {
         if n == 0 {
             return Ok(());
         }
+        if self.sampling == PointSampling::Linear {
+            self.stats.reduction = "bilinear-input-order-v1";
+            for (i, (&x, &y)) in xs.iter().zip(ys).enumerate() {
+                self.stats.generated += 1;
+                if selection.is_some_and(|v| !v[i]) {
+                    continue;
+                }
+                self.stats.selected += 1;
+                let weight = weights.map_or(1., |v| v[i]);
+                if !x.is_finite() || !y.is_finite() || !weight.is_finite() {
+                    self.stats.invalid += 1;
+                    if invalid == InvalidPolicy::Error {
+                        return Err(Error::nonfinite("/positions", "Non-finite position or weight."));
+                    }
+                    continue;
+                }
+                self.stats.selected_signal += weight;
+                if self.binner.xy_centers(x, y).is_none() {
+                    self.stats.outside += 1;
+                    self.stats.outside_signal += weight;
+                    continue;
+                }
+                self.stats.deposited += 1;
+                let (kept, lost) = self.img.add_linear_point(x, y, weight);
+                self.stats.deposited_signal += kept;
+                self.stats.outside_signal += lost;
+            }
+            return Ok(());
+        }
         let mut offset = 0usize;
         while offset < n {
             let end = (offset + WAVE_STARS).min(n);
-            self.push_wave(
-                &xs[offset..end],
-                &ys[offset..end],
-                weights.map(|w| &w[offset..end]),
-                selection.map(|s| &s[offset..end]),
-                invalid,
-            )?;
+            self.push_wave(&xs[offset..end], &ys[offset..end], weights.map(|w| &w[offset..end]), selection.map(|s| &s[offset..end]), invalid)?;
             offset = end;
         }
         Ok(())
@@ -429,9 +520,8 @@ impl Depositor {
             self.cells = mem::with_capacity(n);
         }
         // SAFETY: classify writes every slot in 0..n before any read.
-        let raw_slice: &mut [std::mem::MaybeUninit<u32>] = unsafe {
-            std::slice::from_raw_parts_mut(self.cells.as_mut_ptr() as *mut std::mem::MaybeUninit<u32>, n)
-        };
+        let raw_slice: &mut [std::mem::MaybeUninit<u32>] =
+            unsafe { std::slice::from_raw_parts_mut(self.cells.as_mut_ptr() as *mut std::mem::MaybeUninit<u32>, n) };
         let mut counts = if tiled_packed { vec![0u32; blocks * tiles] } else { Vec::new() };
         let partials: Vec<Partial> = if tiled_packed {
             let shift = self.tile_row_shift;
@@ -441,8 +531,12 @@ impl Depositor {
                 .zip(counts.par_chunks_mut(tiles))
                 .enumerate()
                 .map(|(b, (chunk, cnt))| match convention {
-                    Coordinates::PixelCentersV1 => classify_tiled_block(|x, y| binner.xy_centers(x, y), width, shift, mask, b * CLASSIFY_BLOCK, chunk, cnt, xs, ys, weights, selection),
-                    Coordinates::ArtPop012 => classify_tiled_block(|x, y| binner.xy_legacy(x, y), width, shift, mask, b * CLASSIFY_BLOCK, chunk, cnt, xs, ys, weights, selection),
+                    Coordinates::PixelCentersV1 => {
+                        classify_tiled_block(|x, y| binner.xy_centers(x, y), width, shift, mask, b * CLASSIFY_BLOCK, chunk, cnt, xs, ys, weights, selection)
+                    }
+                    Coordinates::ArtPop012 => {
+                        classify_tiled_block(|x, y| binner.xy_legacy(x, y), width, shift, mask, b * CLASSIFY_BLOCK, chunk, cnt, xs, ys, weights, selection)
+                    }
                 })
                 .collect()
         } else {
@@ -688,9 +782,8 @@ impl Depositor {
             if dep.cells.capacity() < wave_n {
                 dep.cells = mem::with_capacity(wave_n);
             }
-            let raw_slice: &mut [std::mem::MaybeUninit<u32>] = unsafe {
-                std::slice::from_raw_parts_mut(dep.cells.as_mut_ptr() as *mut std::mem::MaybeUninit<u32>, wave_n)
-            };
+            let raw_slice: &mut [std::mem::MaybeUninit<u32>] =
+                unsafe { std::slice::from_raw_parts_mut(dep.cells.as_mut_ptr() as *mut std::mem::MaybeUninit<u32>, wave_n) };
             let mut counts = vec![0u32; blocks_in_wave * tiles];
             let partials: Vec<Partial> = raw_slice
                 .par_chunks_mut(CLASSIFY_BLOCK)
@@ -866,6 +959,18 @@ mod tests {
         assert_eq!(img.get(2, 3), 1.0);
         assert_eq!(st.outside, 2);
         assert_eq!(st.deposited, 4);
+    }
+
+    #[test]
+    fn linear_deposition_tracks_phase_and_clips_at_edges() {
+        for x in [0., 1.51, 2.49, 2.51] {
+            let (img, stats) = PointSampling::Linear.deposit(Coordinates::PixelCentersV1, 5, 5, &[x], &[1.3], None, None, InvalidPolicy::Error).unwrap();
+            let moment = |f: fn(usize) -> usize| img.data.iter().enumerate().map(|(i, v)| *v * f(i) as f64).sum::<f64>();
+            assert!((moment(|i| i % 5) - x).abs() < 1e-12 && (moment(|i| i / 5) - 1.3).abs() < 1e-12);
+            assert!((stats.deposited_signal - 1.).abs() < 1e-12);
+        }
+        let (_, s) = PointSampling::Linear.deposit(Coordinates::PixelCentersV1, 3, 3, &[-0.2], &[2.], None, None, InvalidPolicy::Error).unwrap();
+        assert!((s.deposited_signal - 0.8).abs() < 1e-12);
     }
 
     #[test]

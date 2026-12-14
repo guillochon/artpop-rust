@@ -91,7 +91,7 @@ def run_rust(case, out, binary, data_dir):
         dump(out / "summary.json", {"num_stars": info["num_stars_discrete"], "total_mass_msun": info["total_mass_msun"], "total_mag": phot["total_mag"], "sbf_mag": phot["sbf_mag"]})
     elif case == "sersic_ideal_1m":
         p = pop(1_000_000, 5, "0000000000000002")
-        s = cli.ref(cli.invoke("source.build", population=p, spatial_model={"kind": "sersic", "effective_radius": {"value": 218, "unit": "pc"}, "n": 1.0, "ellipticity": 0.3, "theta": {"value": 30, "unit": "deg"}}, geometry={"width": 801, "height": 801, "pixel_scale_arcsec": 0.2}, execution={"seed": "0000000000000003"}), "source")
+        s = cli.ref(cli.invoke("source.build", population=p, spatial_model={"kind": "sersic", "effective_radius": {"value": 218, "unit": "pc"}, "sersic_index": 1.0, "ellipticity": 0.3, "position_angle": {"value": 30, "unit": "deg"}}, geometry={"width": 801, "height": 801, "pixel_scale_arcsec": 0.2}, execution={"seed": "0000000000000003"}), "source")
         r = cli.invoke("observe.ideal", source=s, bandpass="LSST_i", psf=psf(), output_zpt=27)
         cli.export(cli.ref(r, "observation"), out / "image.fits", "fits")
         dump(out / "summary.json", {"image_sum": r["result"]["image_sum"], "stars": r["result"]["histogram"]["deposited"]})

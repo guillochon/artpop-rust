@@ -1,0 +1,74 @@
+{
+  "schema_version": "1",
+  "population": {
+    "isochrone": {
+      "kind": "mist",
+      "version": "2.5",
+      "rotation": 0.4,
+      "alpha_enhancement": 0.0,
+      "log_age_yr": 10.1,
+      "feh": -1.5,
+      "photometric_systems": [
+        "Roman"
+      ],
+      "magnitude_system": "AB"
+    },
+    "normalization": {
+      "kind": "current_mass",
+      "value": 150000,
+      "unit": "Msun"
+    },
+    "imf": {
+      "kind": "kroupa"
+    },
+    "distance": {
+      "value": 100,
+      "unit": "kpc"
+    },
+    "mag_limit": {
+      "magnitude": 26,
+      "band": "F106"
+    }
+  },
+  "source": {
+    "spatial_model": {
+      "kind": "king",
+      "core_radius": {
+        "value": 1,
+        "unit": "pc"
+      },
+      "tidal_radius": {
+        "value": 25,
+        "unit": "pc"
+      }
+    },
+    "geometry": {
+      "width": 1024,
+      "height": 1024
+    },
+    "smooth_light": true
+  },
+  "telescope": {
+    "instrument": "Roman_WFI",
+    "detector": "SCA02",
+    "variant": "extended",
+    "filters": [
+      "F062",
+      "F106",
+      "F184"
+    ],
+    "exposure_s": 100
+  },
+  "outputs": {
+    "directory": "./output",
+    "retain": [],
+    "rgb": {
+      "preset": "cluster",
+      "filename": "cluster.png",
+      "auto_dynamic_range": true
+    }
+  },
+  "execution": {
+    "seed": 42
+  }
+}

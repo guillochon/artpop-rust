@@ -72,11 +72,7 @@ fn exp_cold(x: f64) -> f64 {
 /// Fast `10^y` accurate to <= 2 ULPs across `|y| <= 307` (normal IEEE-754 range).
 #[inline(always)]
 pub fn pow10_f64(y: f64) -> f64 {
-    if y.abs() <= 307.0 {
-        pow10_f64_unchecked(y)
-    } else {
-        pow10_cold(y)
-    }
+    if y.abs() <= 307.0 { pow10_f64_unchecked(y) } else { pow10_cold(y) }
 }
 
 #[inline(always)]

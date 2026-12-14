@@ -47,7 +47,8 @@ pub fn cfitsio_version() -> String {
     }
 }
 
-const STRUCTURAL: [&str; 14] = ["SIMPLE", "BITPIX", "NAXIS", "EXTEND", "XTENSION", "PCOUNT", "GCOUNT", "BSCALE", "BZERO", "BLANK", "END", "CHECKSUM", "DATASUM", "EXTNAME"];
+const STRUCTURAL: [&str; 14] =
+    ["SIMPLE", "BITPIX", "NAXIS", "EXTEND", "XTENSION", "PCOUNT", "GCOUNT", "BSCALE", "BZERO", "BLANK", "END", "CHECKSUM", "DATASUM", "EXTNAME"];
 
 fn is_structural(card: &str) -> bool {
     let key = card.get(..8).unwrap_or(card).trim();
@@ -64,7 +65,13 @@ pub fn format_double(v: f64) -> String {
     } else if !v.is_finite() {
         // CFITSIO prints the C library spelling for these; they never occur in
         // our headers because every key is validated upstream.
-        if v.is_nan() { "NAN".to_string() } else if v > 0.0 { "INF".to_string() } else { "-INF".to_string() }
+        if v.is_nan() {
+            "NAN".to_string()
+        } else if v > 0.0 {
+            "INF".to_string()
+        } else {
+            "-INF".to_string()
+        }
     } else {
         let e = format!("{:.14e}", v);
         let (mant, exp) = e.split_once('e').expect("exponent form");
@@ -195,8 +202,15 @@ impl ImageWriter {
     }
 
     /// Create `path` and write the header, optionally skipping SHA-256 hashing
-    /// when the caller does not report a file digest (e.g. `simulate.run`).
-    pub fn create_with_digest(path: &Path, width: usize, height: usize, keys: &[(&str, Key, &str)], extra_cards: &[String], compute_digest: bool) -> Result<ImageWriter> {
+    /// when the caller does not report a file digest (e.g. `simulate`).
+    pub fn create_with_digest(
+        path: &Path,
+        width: usize,
+        height: usize,
+        keys: &[(&str, Key, &str)],
+        extra_cards: &[String],
+        compute_digest: bool,
+    ) -> Result<ImageWriter> {
         use sha2::Digest;
         use std::io::Write;
         let header = encode_header(width, height, keys, extra_cards)?;
@@ -464,11 +478,7 @@ fn parse_fits_scalar(rhs: &str) -> &str {
 #[cfg(any(not(unix), test))]
 fn parse_fits_f64(rhs: &str) -> Option<f64> {
     let s = parse_fits_scalar(rhs);
-    if s.contains('D') || s.contains('d') {
-        s.replace(['D', 'd'], "E").parse().ok()
-    } else {
-        s.parse().ok()
-    }
+    if s.contains('D') || s.contains('d') { s.replace(['D', 'd'], "E").parse().ok() } else { s.parse().ok() }
 }
 
 #[cfg(any(not(unix), test))]
@@ -506,11 +516,8 @@ fn equiv_image_type(bitpix: i32, bscale: f64, bzero: f64) -> &'static str {
         32 => (-2_147_483_648.0, 2_147_483_647.0),
         _ => return base,
     };
-    let (min_val, max_val) = if bscale >= 0.0 {
-        (bzero + bscale * raw_min, bzero + bscale * raw_max)
-    } else {
-        (bzero + bscale * raw_max, bzero + bscale * raw_min)
-    };
+    let (min_val, max_val) =
+        if bscale >= 0.0 { (bzero + bscale * raw_min, bzero + bscale * raw_max) } else { (bzero + bscale * raw_max, bzero + bscale * raw_min) };
     let bzero_int = bzero == 2_147_483_648.0 || (bzero.fract() == 0.0 && bzero >= i64::MIN as f64 && bzero < 2_147_483_648.0);
     let bscale_int = bscale.fract() == 0.0 && bscale >= i64::MIN as f64 && bscale <= i64::MAX as f64;
     if !bzero_int || !bscale_int {
@@ -664,13 +671,13 @@ fn read_image_native(path: &Path, hdu_index: Option<usize>, extname: Option<&str
         } else {
             axis_dims.iter().try_fold(1u64, |acc, &d| acc.checked_mul(d as u64)).ok_or_else(|| io_err("FITS axis dimensions overflow"))?
         };
-        let raw_data_bytes = elem_bytes
-            .checked_mul(gcount)
-            .and_then(|v| v.checked_mul(pcount.checked_add(axis_elems)?))
-            .ok_or_else(|| io_err("FITS HDU data size overflow"))?;
+        let raw_data_bytes =
+            elem_bytes.checked_mul(gcount).and_then(|v| v.checked_mul(pcount.checked_add(axis_elems)?)).ok_or_else(|| io_err("FITS HDU data size overflow"))?;
         let padded_data_bytes = raw_data_bytes.div_ceil(RECORD as u64) * RECORD as u64;
         let data_start = offset;
-        let data_end = data_start.checked_add(usize::try_from(raw_data_bytes).map_err(|_| io_err("FITS data size exceeds address space"))?).ok_or_else(|| io_err("FITS offset overflow"))?;
+        let data_end = data_start
+            .checked_add(usize::try_from(raw_data_bytes).map_err(|_| io_err("FITS data size exceeds address space"))?)
+            .ok_or_else(|| io_err("FITS offset overflow"))?;
         let next_offset = data_start.saturating_add(usize::try_from(padded_data_bytes).unwrap_or(usize::MAX));
 
         if zimage {
@@ -791,7 +798,9 @@ mod tests {
         let p = dir.join("t.fits");
         let _ = std::fs::remove_file(&p);
         let img = Image::new(3, 2, vec![0.0, 1.0, 2.0, 3.0, 4.5, -5.0]).unwrap();
-        let digest = write_image(&p, &img, &[("BUNIT", Key::Str("counts".into()), "unit"), ("ZPT", Key::F64(27.0), "zero point")], &["OBSERVER= 'test'".to_string()]).unwrap();
+        let digest =
+            write_image(&p, &img, &[("BUNIT", Key::Str("counts".into()), "unit"), ("ZPT", Key::F64(27.0), "zero point")], &["OBSERVER= 'test'".to_string()])
+                .unwrap();
         let bytes = std::fs::read(&p).unwrap();
         assert_eq!(bytes.len(), 2 * 2880);
         assert_eq!(digest, {
@@ -822,13 +831,8 @@ mod tests {
         // Build a multi-HDU FITS file: empty primary HDU (NAXIS=0) + i16 scaled IMAGE extension ("SCI").
         let mut fits_bytes = Vec::new();
         let mut h0 = vec![b' '; RECORD];
-        let p_cards = [
-            card("SIMPLE", "T", false, ""),
-            card("BITPIX", "8", false, ""),
-            card("NAXIS", "0", false, ""),
-            card("EXTEND", "T", false, ""),
-            pad_card("END"),
-        ];
+        let p_cards =
+            [card("SIMPLE", "T", false, ""), card("BITPIX", "8", false, ""), card("NAXIS", "0", false, ""), card("EXTEND", "T", false, ""), pad_card("END")];
         for (i, c) in p_cards.iter().enumerate() {
             h0[i * 80..(i + 1) * 80].copy_from_slice(c);
         }
