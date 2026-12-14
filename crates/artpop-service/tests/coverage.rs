@@ -19,8 +19,11 @@ fn discovery_schema_estimate_and_citations() {
     assert_eq!(input["result"]["mcp_tool"], "artpop_population_build");
     let output = e.ok("system.schema", json!({ "operation": "population.build", "side": "output" }));
     assert_eq!(output["result"]["schema"]["title"], "ResultEnvelope");
-    let est = e.ok("system.estimate", json!({ "operation": "population.build", "request": { "schema_version": "1", "isochrone": { "artifact_id": "sha256:x" }, "normalization": { "kind": "count", "value": 1000000 } } }));
-    assert_eq!(est["result"]["stars"]["maximum"], 1000000);
+    let mut request = artpop_service::ops::system::example("system.estimate");
+    let est = e.ok("system.estimate", request.clone());
+    assert_eq!(est["result"]["stars"]["maximum"], request["request"]["normalization"]["value"]);
+    request["request"]["isochrone"] = json!({"artifact_id":"sha256:x"});
+    assert_eq!(e.err("system.estimate", request)["path"], "/request/isochrone/artifact_id");
     let iso = e.fixture_isochrone();
     let cit = e.ok("system.citations", json!({ "artifact_ids": [iso] }));
     assert!(cit["result"]["references"].as_array().unwrap().len() >= 10);

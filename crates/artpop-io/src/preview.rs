@@ -414,8 +414,9 @@ pub struct HaloTaming {
 
 /// One input band for `render_multiband_rgb`.
 #[derive(Debug, Clone, Copy)]
-pub struct BandInput<'a> {
-    pub image: &'a Image,
+pub struct BandInput<'a, T = &'a Image> {
+    /// Use `()` during planning, before image pixels exist.
+    pub image: T,
     pub scale: f64,
     /// Optional central wavelength in microns for log-wavelength chromatic hue assignment.
     pub wavelength_um: Option<f64>,
@@ -611,9 +612,38 @@ fn hsv_hue_to_rgb(h_deg: f64) -> [f64; 3] {
     }
 }
 
+/// Check all band-dependent constraints before rendering any planes.
+pub fn validate_rgb_bands(bands: &[BandInput<'_, ()>], identity_3band: bool, adv: &RgbAdvancedOptions) -> Result<()> {
+    resolve_band_colors(bands, identity_3band, adv).map(|_| ())
+}
+
+struct BandColors {
+    mags: Option<Vec<f64>>,
+    weights: Vec<[f64; 3]>,
+}
+
+fn resolve_band_colors<T>(bands_in: &[BandInput<'_, T>], identity_3band: bool, adv: &RgbAdvancedOptions) -> Result<BandColors> {
+    for (i, b) in bands_in.iter().enumerate() {
+        if !(b.scale > 0.0 && b.scale.is_finite()) {
+            return Err(Error::invalid(&format!("/scales/{i}"), "Band scales must be finite and positive."));
+        }
+        if let Some(wl) = b.wavelength_um
+            && !(wl > 0.0 && wl.is_finite())
+        {
+            return Err(Error::invalid(&format!("/bands/{i}/wavelength_um"), "wavelength_um must be finite and positive."));
+        }
+    }
+
+    let resolved_color_mags: Option<Vec<f64>> =
+        if let Some(WhiteBalance::Color { ref mags }) = adv.white_balance { Some(resolve_color_mags(mags, bands_in, identity_3band)?) } else { None };
+
+    let cols = compute_chromatic_weights(bands_in, adv.hue_range, identity_3band)?;
+    Ok(BandColors { mags: resolved_color_mags, weights: cols })
+}
+
 /// Compute per-band RGB chromatic weight vectors normalized so each RGB column sums to `1.0`
 /// (equal flux across all bands renders exact neutral white).
-fn compute_chromatic_weights(bands: &[BandInput<'_>], hue_range: Option<[f64; 2]>, identity_3band: bool) -> Result<Vec<[f64; 3]>> {
+fn compute_chromatic_weights<T>(bands: &[BandInput<'_, T>], hue_range: Option<[f64; 2]>, identity_3band: bool) -> Result<Vec<[f64; 3]>> {
     let n = bands.len();
     if identity_3band && n == 3 && hue_range.is_none() && bands.iter().all(|b| b.hue_deg.is_none()) {
         // Classic 3-band order: [red, green, blue] -> identity RGB channels.
@@ -1209,7 +1239,7 @@ pub fn render_rgb_advanced(
 }
 
 /// Resolve [`ColorMags`] into one finite magnitude per input band in `bands_in` order.
-fn resolve_color_mags(mags: &ColorMags, bands_in: &[BandInput<'_>], identity_3band: bool) -> Result<Vec<f64>> {
+fn resolve_color_mags<T>(mags: &ColorMags, bands_in: &[BandInput<'_, T>], identity_3band: bool) -> Result<Vec<f64>> {
     let nb = bands_in.len();
     match mags {
         ColorMags::Positional(v) => {
@@ -1427,24 +1457,10 @@ pub fn render_multiband_rgb(
         return Err(Error::new(ErrorCode::ShapeMismatch, "All RGB input planes must have identical shapes."));
     }
     validate_multiband_rgb_options(q, stretch_value, minimum, Some((w, h)), adv)?;
-    for (i, b) in bands_in.iter().enumerate() {
-        if !(b.scale > 0.0 && b.scale.is_finite()) {
-            return Err(Error::invalid(&format!("/scales/{i}"), "Band scales must be finite and positive."));
-        }
-        if let Some(wl) = b.wavelength_um
-            && !(wl > 0.0 && wl.is_finite())
-        {
-            return Err(Error::invalid(&format!("/bands/{i}/wavelength_um"), "wavelength_um must be finite and positive."));
-        }
-    }
-
     let hdr_scale = adv.hdr_diffuse_scale.unwrap_or(40.0);
     let hdr_ref_pct = adv.hdr_diffuse_ref_percentile.unwrap_or(99.0);
     let bit_depth = adv.bit_depth.unwrap_or(8);
-    let resolved_color_mags: Option<Vec<f64>> =
-        if let Some(WhiteBalance::Color { ref mags }) = adv.white_balance { Some(resolve_color_mags(mags, bands_in, identity_3band)?) } else { None };
-
-    let cols = compute_chromatic_weights(bands_in, adv.hue_range, identity_3band)?;
+    let BandColors { mags: resolved_color_mags, weights: cols } = resolve_band_colors(bands_in, identity_3band, adv)?;
     let nb = bands_in.len();
 
     // Estimate true sky from the FULL uncropped image before cropping/downsampling when `auto_sky` is enabled.

@@ -212,16 +212,7 @@ pub fn load_manifest_for(
     let dir = data_dir(ctx, data_dir_override, pointer)?;
     let p = manifest_path(&dir, &id);
     let bytes = std::fs::read(&p).map_err(|_| {
-        let mut fetch_req = match ver {
-            MistVersion::V2_5 => json!({
-                "schema_version": "1",
-                "version": "2.5",
-                "photometric_system": system,
-                "rotation": rotation,
-                "alpha_enhancements": [0.0, 0.4]
-            }),
-            MistVersion::V1_2 => json!({ "schema_version": "1", "version": "1.2", "photometric_system": system, "rotation": rotation }),
-        };
+        let mut fetch_req = json!({ "schema_version": "1", "version": ver.as_str(), "photometric_system": system, "rotation": rotation });
         if let Some(d) = data_dir_override {
             fetch_req["data_dir"] = json!(d);
         }

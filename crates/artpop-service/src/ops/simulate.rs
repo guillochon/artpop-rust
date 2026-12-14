@@ -307,7 +307,6 @@ impl SimulationRequest {
             (None, None, Some(catalog), None) => Input::Catalog(catalog),
             (None, None, None, Some(id)) => {
                 let source = ctx.store().load(&id, "/source_artifact_id", &["source"])?;
-                RecipeSource::check_replay_limit(&source, ctx.exec.max_stars)?;
                 Input::Stored(Box::new(source))
             }
             _ => return Err(Error::invalid("", "Choose exactly one input: population with source, catalog, or source_artifact_id.")),
@@ -337,21 +336,11 @@ pub(super) fn preflight(ctx: &Ctx, v: Value, action: Action) -> Result<Value> {
     render_plan(ctx, req.plan(ctx)?, action).map(|out| out.result)
 }
 
-fn prepare_population(
-    ctx: &Ctx,
-    population: &mut PopulationRequest,
-    source: &SourceSpec,
-    observations: &[ObservationSpec],
-    retains: impl Fn(RetainKind) -> bool,
-    stages: &mut serde_json::Map<String, Value>,
-    artifacts: &mut Vec<crate::store::ArtifactRef>,
-) -> Result<(PreparedSource, Option<String>, RecipePopulation, Option<String>)> {
-    // Build a streaming population recipe.
+fn select_simulated_filters(population: &mut PopulationRequest, observations: &[ObservationSpec]) {
     // When an inline MIST isochrone omits `filters` and the isochrone artifact is not retained,
     // automatically restrict conversion to only the bands actually used by this simulation
     // (avoids MISSING_ZEROPOINT / mixed-system failures on unrelated columns like JWST NIRCAM_F140W or Gaia_G_MAW).
-    if !retains(RetainKind::Isochrone)
-        && let crate::ops::population::IsochroneInput::Mist(ref mut m) = population.isochrone
+    if let crate::ops::population::IsochroneInput::Mist(ref mut m) = population.isochrone
         && m.filters.is_none()
     {
         let mut needed: Vec<String> = Vec::new();
@@ -378,6 +367,17 @@ fn prepare_population(
             m.filters = Some(needed);
         }
     }
+}
+
+fn prepare_population(
+    ctx: &Ctx,
+    population: &PopulationRequest,
+    source: &SourceSpec,
+    grid_budget: u64,
+    retains: impl Fn(RetainKind) -> bool,
+    stages: &mut serde_json::Map<String, Value>,
+    artifacts: &mut Vec<crate::store::ArtifactRef>,
+) -> Result<(PreparedSource, Option<String>, RecipePopulation, Option<String>)> {
     let persist_iso = retains(RetainKind::Isochrone) || retains(RetainKind::Population) || retains(RetainKind::Source);
     let (rp, iso_id, iso_ref) = build_recipe_population_opt(ctx, population, "component-0", persist_iso).map_err(|e| e.under("/population"))?;
     if retains(RetainKind::Isochrone)
@@ -420,6 +420,7 @@ fn prepare_population(
         source.outside,
         source.label_type.as_deref(),
         source.smooth_light,
+        grid_budget,
     )
     .map_err(|e| e.under("/source"))?;
     let mut src_stage = recipe_source_summary(&rs);
@@ -652,6 +653,23 @@ impl ExportPlan {
 
 type ResolvedRgb = (Vec<usize>, f64, f64, artpop_io::preview::RgbAdvancedOptions);
 
+impl SimulateRgbSpec {
+    fn band<'a, T>(&self, index: usize, name: &'a str, image: T, known_sky_sigma: Option<f64>) -> artpop_io::preview::BandInput<'a, T> {
+        artpop_io::preview::BandInput {
+            image,
+            scale: self.scales.as_ref().map_or(1., |s| s[index]),
+            wavelength_um: artpop_io::preview::filter_wavelength_um(name),
+            hue_deg: None,
+            known_sky_sigma,
+            label: Some(name),
+        }
+    }
+
+    fn identity(&self, count: usize, adv: &artpop_io::preview::RgbAdvancedOptions) -> bool {
+        matches!(self.preset, RgbPreset::Lupton) && count == 3 && adv.hue_range.is_none()
+    }
+}
+
 fn resolve_rgb(req: &Plan, geometry: &Geometry) -> Result<Option<ResolvedRgb>> {
     let rgb_resolved = if let Some(ref rgb) = req.outputs.rgb {
         let indices: Vec<usize> = match &rgb.bands {
@@ -677,22 +695,16 @@ fn resolve_rgb(req: &Plan, geometry: &Geometry) -> Result<Option<ResolvedRgb>> {
                 (0..req.observations.len()).collect()
             }
         };
-        if let Some(ref sc) = rgb.scales {
-            if sc.len() != indices.len() {
-                return Err(Error::invalid(
-                    "/outputs/rgb/scales",
-                    format!("outputs.rgb.scales length ({}) must match band count ({}).", sc.len(), indices.len()),
-                ));
-            }
-            for (si, &v) in sc.iter().enumerate() {
-                if !(v > 0.0 && v.is_finite()) {
-                    return Err(Error::invalid(&format!("/outputs/rgb/scales/{si}"), "Band scales must be finite and positive."));
-                }
-            }
+        if let Some(ref sc) = rgb.scales
+            && sc.len() != indices.len()
+        {
+            return Err(Error::invalid("/outputs/rgb/scales", format!("outputs.rgb.scales length ({}) must match band count ({}).", sc.len(), indices.len())));
         }
         let (q, stretch, adv) = resolve_rgb_options(Some(rgb.preset), &rgb.options);
         artpop_io::preview::validate_multiband_rgb_options(q, stretch, rgb.options.minimum, Some((geometry.width, geometry.height)), &adv)
             .map_err(|e| e.under("/outputs/rgb"))?;
+        let bands: Vec<_> = indices.iter().enumerate().map(|(bi, &idx)| rgb.band(bi, &req.observations[idx].bandpass, (), None)).collect();
+        artpop_io::preview::validate_rgb_bands(&bands, rgb.identity(bands.len(), &adv), &adv).map_err(|e| e.under("/outputs/rgb"))?;
         Some((indices, q, stretch, adv))
     } else {
         None
@@ -920,6 +932,11 @@ fn prepare_and_render(ctx: &Ctx, mut req: Plan, action: Action) -> Result<OpOutp
     let validate_only = action != Action::Render;
     let photometry = req.input.photometry(ctx)?;
     let mut telescope_stage = resolve_optics(ctx, &mut req, photometry.bands.as_deref())?;
+    if !req.outputs.retains(RetainKind::Isochrone)
+        && let Input::Population(build) = &mut req.input
+    {
+        select_simulated_filters(&mut build.0, &req.observations);
+    }
     let stored_geometry: Geometry;
     let (geometry, source_spec) = match &req.input {
         Input::Population(build) => (&build.1.geometry, Some(&build.1)),
@@ -999,7 +1016,11 @@ fn prepare_and_render(ctx: &Ctx, mut req: Plan, action: Action) -> Result<OpOutp
     let field_bytes = field.as_ref().and_then(|f| f.info["working_bytes_estimate"].as_u64()).unwrap_or(0);
     let catalog_budget = available.saturating_sub(field_bytes);
     let stored_cost = match &req.input {
-        Input::Stored(source) => Some(catalog::CatalogCost::stored(source, num_bands, catalog_budget)?),
+        Input::Stored(source) => {
+            let cost = catalog::CatalogCost::stored(source, num_bands, catalog_budget)?;
+            let bytes = RecipeSource::check_replay_limits(source, &ctx.exec, catalog_budget - cost.bytes, "/source_artifact_id")?;
+            Some((cost, bytes))
+        }
         _ => None,
     };
 
@@ -1058,10 +1079,19 @@ fn prepare_and_render(ctx: &Ctx, mut req: Plan, action: Action) -> Result<OpOutp
                 if let super::population::IsochroneInput::Mist(m) = &pop.isochrone {
                     estimate["mist"] = super::isochrone::requirements(ctx, &m.into()).map_err(|e| e.under("/population/isochrone"))?;
                 }
-                let model = super::source::preflight_spatial(ctx, &source.spatial_model, &source.geometry, source.offset_pixels, source.outside, &pop)
-                    .map_err(|e| if e.path.as_deref().is_some_and(|p| p.starts_with("/population")) { e } else { e.under("/source") })?;
+                let model = super::source::preflight_spatial(
+                    ctx,
+                    &source.spatial_model,
+                    &source.geometry,
+                    source.offset_pixels,
+                    source.outside,
+                    &pop,
+                    catalog_budget,
+                    &mut estimate,
+                )
+                .map_err(|e| if e.path.as_deref().is_some_and(|p| p.starts_with("/population")) { e } else { e.under("/source") })?;
                 if action == Action::Estimate {
-                    let characteristic = ["r_eff_pixels", "core_radius_pixels", "scale_radius_pixels", "scale_height_pixels"]
+                    let characteristic = ["half_light_radius_pixels", "core_radius_pixels", "scale_radius_pixels", "scale_height_pixels"]
                         .iter()
                         .filter_map(|&k| model[k].as_f64())
                         .reduce(f64::min);
@@ -1070,11 +1100,9 @@ fn prepare_and_render(ctx: &Ctx, mut req: Plan, action: Action) -> Result<OpOutp
                     let clearance = (x + 0.5).min(y + 0.5).min(source.geometry.width as f64 - x - 0.5).min(source.geometry.height as f64 - y - 0.5);
                     estimate["framing"] = json!({"center_pixels":[x,y],"nearest_edge_pixels":clearance,
                         "subpixel_scale":characteristic.map(|r|r<1.),
-                        "scale_crosses_edge": (["r_eff_pixels","tidal_radius_pixels","scale_radius_pixels","scale_height_pixels"].iter()
+                        "scale_crosses_edge": (["half_light_radius_pixels","tidal_radius_pixels","scale_radius_pixels","scale_height_pixels"].iter()
                             .filter_map(|&k|model[k].as_f64()).reduce(f64::max).map(|r|r>clearance))});
-                    estimate["working_grid_bytes"] = json!(model["grid_side"].as_u64().map(|s| s.saturating_mul(s).saturating_mul(8)));
                     estimate["spatial_model"] = model;
-                    super::system::estimate_simulation_stars(ctx, &pop, &mut estimate);
                 }
             }
             Input::Catalog(c) => {
@@ -1084,7 +1112,8 @@ fn prepare_and_render(ctx: &Ctx, mut req: Plan, action: Action) -> Result<OpOutp
                 estimate["working_catalog_bytes"] = json!(cost.bytes);
             }
             Input::Stored(_) => {
-                let cost = stored_cost.unwrap();
+                let (cost, bytes) = stored_cost.unwrap();
+                estimate["working_grid_bytes"] = json!(bytes);
                 estimate["catalog_rows_retained"] = json!(cost.rows);
                 estimate["working_catalog_bytes"] = json!(cost.bytes);
             }
@@ -1206,8 +1235,8 @@ fn execute_plan(ctx: &Ctx, mut req: Plan, camera: Camera) -> Result<OpOutput> {
     let is_scene = !matches!(req.input, Input::Population(_));
     let (prepared, src_id, population_output) = match req.input {
         Input::Population(build) => {
-            let (mut pop, source) = *build;
-            let (prepared, id, rp, pop_id) = prepare_population(ctx, &mut pop, &source, &req.observations, retains, &mut stages, &mut artifacts)?;
+            let (pop, source) = *build;
+            let (prepared, id, rp, pop_id) = prepare_population(ctx, &pop, &source, catalog_budget, retains, &mut stages, &mut artifacts)?;
             (prepared, id, Some((rp, pop_id)))
         }
         Input::Catalog(c) => {
@@ -1659,16 +1688,9 @@ fn execute_plan(ctx: &Ctx, mut req: Plan, camera: Camera) -> Result<OpOutput> {
         for (bi, &idx) in indices.iter().enumerate() {
             let (bp, img, known_sig) = rgb_planes[idx].as_ref().unwrap();
             band_names.push(bp.clone());
-            band_inputs.push(artpop_io::preview::BandInput {
-                image: img,
-                scale: rgb_spec.scales.as_ref().map_or(1.0, |sc| sc[bi]),
-                wavelength_um: artpop_io::preview::filter_wavelength_um(bp),
-                hue_deg: None,
-                known_sky_sigma: *known_sig,
-                label: Some(bp.as_str()),
-            });
+            band_inputs.push(rgb_spec.band(bi, bp, img, *known_sig));
         }
-        let identity_3band = matches!(rgb_spec.preset, RgbPreset::Lupton) && band_inputs.len() == 3 && adv.hue_range.is_none();
+        let identity_3band = rgb_spec.identity(band_inputs.len(), adv);
         let (png, diag) = artpop_io::preview::render_multiband_rgb(
             &band_inputs,
             identity_3band,

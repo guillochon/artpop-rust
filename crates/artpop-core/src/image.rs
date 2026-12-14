@@ -14,6 +14,26 @@ pub struct Image {
 }
 
 impl Image {
+    /// Spread a point over adjacent pixel centers. Return the signal inside
+    /// and outside the image separately, preserving clipping at the edge.
+    pub fn add_linear_point(&mut self, x: f64, y: f64, weight: f64) -> (f64, f64) {
+        let (u, v) = (x.floor(), y.floor());
+        let (dx, dy) = (x - u, y - v);
+        let (mut inside, mut outside) = (0., 0.);
+        for (ix, wx) in [(u, 1. - dx), (u + 1., dx)] {
+            for (iy, wy) in [(v, 1. - dy), (v + 1., dy)] {
+                let amount = weight * wx * wy;
+                if ix >= 0. && iy >= 0. && ix < self.width as f64 && iy < self.height as f64 {
+                    self.data[iy as usize * self.width + ix as usize] += amount;
+                    inside += amount;
+                } else {
+                    outside += amount;
+                }
+            }
+        }
+        (inside, outside)
+    }
+
     pub fn zeros(width: usize, height: usize) -> Image {
         Image { width, height, data: mem::zeroed_f64(width * height) }
     }
@@ -466,19 +486,9 @@ impl Depositor {
                     continue;
                 }
                 self.stats.deposited += 1;
-                let (u, v) = (x.floor(), y.floor());
-                let (dx, dy) = (x - u, y - v);
-                for (ix, wx) in [(u, 1. - dx), (u + 1., dx)] {
-                    for (iy, wy) in [(v, 1. - dy), (v + 1., dy)] {
-                        let amount = weight * wx * wy;
-                        if let Some(cell) = self.binner.cell_centers(ix, iy) {
-                            self.img.data[cell] += amount;
-                            self.stats.deposited_signal += amount;
-                        } else {
-                            self.stats.outside_signal += amount;
-                        }
-                    }
-                }
+                let (kept, lost) = self.img.add_linear_point(x, y, weight);
+                self.stats.deposited_signal += kept;
+                self.stats.outside_signal += lost;
             }
             return Ok(());
         }

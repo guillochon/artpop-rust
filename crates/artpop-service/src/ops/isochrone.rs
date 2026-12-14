@@ -399,6 +399,46 @@ fn select_grid(req: &MistRequest) -> Result<GridSelection> {
     Ok(GridSelection { ver, feh_exact, afe_exact, feh_bracket, afe_bracket, age_index, nominal_age, target })
 }
 
+// Estimate and recovery must select the same (Fe/H, alpha/Fe) interpolation corners.
+fn grid_coverage(cached: Option<&data::DatasetManifest>, rotation: f64, (lo, hi): (f64, f64), (a, b): (f64, f64)) -> (Vec<Value>, Vec<(f64, f64)>) {
+    let mut present = vec![];
+    let mut missing = vec![];
+    for corner in [(lo, a), (lo, b), (hi, a), (hi, b)] {
+        if let Some(entry) = cached
+            .and_then(|m| m.files.iter().find(|f| (f.rotation - rotation).abs() < 1e-6 && (f.feh - corner.0).abs() < 1e-6 && (f.afe - corner.1).abs() < 1e-6))
+        {
+            if !present.iter().any(|v: &Value| v["file"] == entry.name) {
+                present.push(json!({"file":entry.name, "recorded_sha256":entry.sha256}));
+            }
+        } else if !missing.contains(&corner) {
+            missing.push(corner);
+        }
+    }
+    (present, missing)
+}
+
+fn missing_slices(mut err: Error, req: &MistRequest, system: &str, missing: &[(f64, f64)]) -> Error {
+    let (mut fehs, mut afes) = (Vec::new(), Vec::new());
+    for &(f, a) in missing {
+        if !fehs.contains(&f) {
+            fehs.push(f);
+        }
+        if !afes.contains(&a) {
+            afes.push(a);
+        }
+    }
+    let mut fetch = json!({"schema_version":"1", "version":"2.5","photometric_system": system,
+        "rotation": req.rotation, "alpha_enhancements": afes, "feh_values": fehs});
+    if let Some(d) = &req.data_dir {
+        fetch["data_dir"] = json!(d);
+    }
+    err.details["missing_alpha_enhancements"] = json!(afes);
+    err.details["missing_feh_values"] = json!(fehs);
+    err.details["missing_feh_alpha"] = json!(missing);
+    err.details["fetch_request"] = json!({"operation":"data.fetch","request":fetch});
+    err
+}
+
 pub(super) fn requirements(ctx: &Ctx, req: &MistRequest) -> Result<Value> {
     let GridSelection { ver, feh_bracket: (lo, hi), afe_bracket: (a, b), .. } = select_grid(req)?;
     let mut systems = vec![];
@@ -414,19 +454,7 @@ pub(super) fn requirements(ctx: &Ctx, req: &MistRequest) -> Result<Value> {
             Err(e) if e.code == ErrorCode::DataMissing => None,
             Err(e) => return Err(e),
         };
-        let mut present = vec![];
-        let mut missing = vec![];
-        for corner in [(lo, a), (lo, b), (hi, a), (hi, b)] {
-            if let Some(entry) = cached.as_ref().and_then(|m| {
-                m.files.iter().find(|f| (f.rotation - req.rotation).abs() < 1e-6 && (f.feh - corner.0).abs() < 1e-6 && (f.afe - corner.1).abs() < 1e-6)
-            }) {
-                if !present.iter().any(|v: &Value| v["file"] == entry.name) {
-                    present.push(json!({"file":entry.name, "recorded_sha256":entry.sha256}));
-                }
-            } else if !missing.contains(&corner) {
-                missing.push(corner);
-            }
-        }
+        let (present, missing) = grid_coverage(cached.as_ref(), req.rotation, (lo, hi), (a, b));
         let sizes = if missing.is_empty() {
             Some((0, 0))
         } else if ver == mist::MistVersion::V2_5 {
@@ -474,79 +502,28 @@ pub fn mist_isochrone(ctx: &Ctx, req: &MistRequest) -> Result<Isochrone> {
                 s
             }
         };
-        let manifest = data::load_manifest_for(ctx, &req.data_dir, ver, req.rotation, &system, &p)?;
-        ctx.note_data(manifest.manifest_id.clone());
-
-        // For partially fetched v2.5 subsets, fail upfront with an actionable merging `data.fetch` hint
-        // covering the exact missing rotation / [a/Fe] / [Fe/H] corners instead of dumping filenames.
-        if ver == mist::MistVersion::V2_5 {
-            let have_rot = if manifest.rotations.is_empty() {
-                (manifest.rotation - req.rotation).abs() < 1e-6
+        let manifest = data::load_manifest_for(ctx, &req.data_dir, ver, req.rotation, &system, &p).map_err(|err| {
+            if ver == mist::MistVersion::V2_5 && err.code == ErrorCode::DataMissing {
+                let (_, missing) = grid_coverage(None, req.rotation, feh_bracket, afe_bracket);
+                missing_slices(err, req, &system, &missing)
             } else {
-                manifest.rotations.iter().any(|&r| (r - req.rotation).abs() < 1e-6)
-            };
-            let needed_afes: Vec<f64> = if (afe_bracket.0 - afe_bracket.1).abs() < 1e-9 { vec![afe_bracket.0] } else { vec![afe_bracket.0, afe_bracket.1] };
-            let needed_fehs: Vec<f64> = if (feh_bracket.0 - feh_bracket.1).abs() < 1e-9 { vec![feh_bracket.0] } else { vec![feh_bracket.0, feh_bracket.1] };
-            let missing_afes: Vec<f64> =
-                needed_afes.iter().copied().filter(|&a| !manifest.alpha_enhancements.iter().any(|&have| (have - a).abs() < 1e-6)).collect();
-            let mut missing_fehs: Vec<f64> = Vec::new();
-            let mut missing_corners: Vec<(f64, f64)> = Vec::new();
-            for &f in &needed_fehs {
-                for &a in &needed_afes {
-                    let present =
-                        manifest.files.iter().any(|e| (e.feh - f).abs() < 1e-6 && (e.afe - a).abs() < 1e-6 && (e.rotation - req.rotation).abs() < 1e-6);
-                    if !present {
-                        missing_corners.push((f, a));
-                        if !missing_fehs.iter().any(|&mf| (mf - f).abs() < 1e-6) {
-                            missing_fehs.push(f);
-                        }
-                    }
-                }
+                err
             }
-            if !have_rot || !missing_afes.is_empty() || !missing_corners.is_empty() {
-                let mut fetch_req = json!({
-                    "schema_version": "1",
-                    "version": "2.5",
-                    "photometric_system": system,
-                    "rotation": req.rotation,
-                });
-                let mut missing_corner_afes: Vec<f64> = Vec::new();
-                for &(_f, a) in &missing_corners {
-                    if !missing_corner_afes.iter().any(|&ma| (ma - a).abs() < 1e-6) {
-                        missing_corner_afes.push(a);
-                    }
-                }
-                let fetch_afes: Vec<f64> = if !missing_corner_afes.is_empty() {
-                    missing_corner_afes
-                } else if !missing_afes.is_empty() {
-                    missing_afes.clone()
-                } else {
-                    needed_afes.clone()
-                };
-                fetch_req["alpha_enhancements"] = json!(fetch_afes);
-                let has_missing_on_existing_afe = missing_corners.iter().any(|&(_f, a)| !missing_afes.iter().any(|&ma| (ma - a).abs() < 1e-6));
-                if have_rot && has_missing_on_existing_afe && !missing_fehs.is_empty() {
-                    fetch_req["feh_values"] = json!(missing_fehs);
-                }
-                if let Some(ref d) = req.data_dir {
-                    fetch_req["data_dir"] = json!(d);
-                }
-                return Err(Error::new(
+        })?;
+        ctx.note_data(manifest.manifest_id.clone());
+        if ver == mist::MistVersion::V2_5 {
+            let (_, missing) = grid_coverage(Some(&manifest), req.rotation, feh_bracket, afe_bracket);
+            if !missing.is_empty() {
+                let err = Error::new(
                     ErrorCode::DataMissing,
-                    format!(
-                        "Dataset {} is missing required MIST v2.5 slice (rotation={}, missing [a/Fe]={:?}, missing [Fe/H]={:?}). Re-run data.fetch to merge the missing files into the existing dataset.",
-                        manifest.dataset_id, req.rotation, missing_afes, missing_fehs
-                    ),
+                    format!("Dataset {} lacks required MIST v2.5 interpolation files. Run data.fetch with the suggested selection.", manifest.dataset_id),
                 )
                 .at(&p)
                 .with_details(json!({
-                    "dataset_id": manifest.dataset_id,
-                    "available_rotations": manifest.rotations,
-                    "available_alpha_enhancements": manifest.alpha_enhancements,
-                    "missing_alpha_enhancements": missing_afes,
-                    "missing_feh_values": missing_fehs,
-                    "fetch_request": { "operation": "data.fetch", "request": fetch_req },
-                })));
+                   "dataset_id":manifest.dataset_id, "available_rotations":manifest.rotations,
+                   "available_alpha_enhancements":manifest.alpha_enhancements,
+                }));
+                return Err(missing_slices(err, req, &system, &missing));
             }
         }
         let read_block = |feh: f64, afe: f64| -> Result<(mist::Header, mist::Block)> {

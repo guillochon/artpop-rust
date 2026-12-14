@@ -596,6 +596,7 @@ impl PositionsRecipe {
                 if count == 0 {
                     return Ok(PreparedSpatial { cat: None, grid_shape: (grid_width, grid_height) });
                 }
+                spatial::checked_pixels(grid_width, grid_height, max_grid_pixels)?;
                 let g = grid_weights.ok_or_else(|| Error::new(ErrorCode::DataCorrupt, "Grid positions recipe is missing embedded weights."))?;
                 Ok(PreparedSpatial { cat: Some(Arc::new(Categorical::new(g, sampler))), grid_shape: (grid_width, grid_height) })
             }
@@ -844,11 +845,24 @@ pub struct RecipeSource {
     pub grid_weights: Option<WeightGrid>,
 }
 
+/// Check dimensions before reading weights or allocating the categorical table.
+pub(crate) fn grid_bytes(width: usize, height: usize, method: Option<CategoricalMethod>, limit: u64, budget: u64) -> Result<u64> {
+    let cells = spatial::checked_pixels(width, height, limit)?;
+    let required = (cells as u64).saturating_mul(8).saturating_add(method.map_or(0, |m| m.working_bytes(cells)));
+    if required > budget {
+        return Err(Error::new(ErrorCode::ResourceLimit, "Grid weights and sampling table exceed the available memory.")
+            .with_details(json!({"cells":cells,"required_bytes":required,"available_bytes":budget})));
+    }
+    Ok(required)
+}
+
 impl RecipeSource {
     /// Count the work hidden by a compact source before reading any member
     /// arrays. Magnitude cuts can discard draws, and clipping can discard
     /// positions, so the number of stored stars alone is not a replay bound.
-    pub(crate) fn check_replay_limit(source: &Loaded, limit: u64) -> Result<()> {
+    pub(crate) fn check_replay_limits(source: &Loaded, exec: &crate::Execution, budget: u64, path: &str) -> Result<u64> {
+        let limit = exec.max_stars;
+        let mut grid = 0;
         let points: u64 = source.meta("num_stars")?;
         let smooth = source.manifest.metadata["smooth_components"].as_array().map_or(0, Vec::len);
         let mut required = points.saturating_add(smooth as u64);
@@ -856,13 +870,24 @@ impl RecipeSource {
             let recipe: SourceRecipe = source.meta("source_recipe")?;
             let draws = recipe.pop_recipes.iter().fold(0u64, |n, r| n.saturating_add(r.recipe.total_draws()));
             required = required.max(recipe.spatial.generated_count() as u64).max(draws);
+            grid = match recipe.spatial {
+                PositionsRecipe::Sersic { r_eff_pix, num_effective_radii, count, sampler, .. } if count > 0 => {
+                    let side = spatial::sersic_grid_side(r_eff_pix, num_effective_radii)?;
+                    grid_bytes(side, side, Some(sampler), exec.max_grid_pixels, budget)
+                }
+                PositionsRecipe::Grid { grid_width, grid_height, count, sampler, .. } => {
+                    grid_bytes(grid_width, grid_height, (count > 0).then_some(sampler), exec.max_grid_pixels, budget)
+                }
+                _ => Ok(0),
+            }
+            .map_err(|e| e.at(path))?;
         }
         if required > limit {
             return Err(Error::new(ErrorCode::ResourceLimit, "Stored source replay exceeds execution.max_stars.")
-                .at("/source_artifact_id")
+                .at(path)
                 .with_details(json!({"required":required,"max_stars":limit})));
         }
-        Ok(())
+        Ok(grid)
     }
 
     pub fn try_load(l: &Loaded) -> Result<Option<RecipeSource>> {

@@ -47,6 +47,14 @@ fn missing_mist_data_is_typed_and_recoverable() {
     assert_eq!(err25["code"], "DATA_MISSING");
     assert_eq!(err25["details"]["version"], "2.5");
     assert_eq!(err25["details"]["fetch_request"]["operation"], "data.fetch");
+    for alpha in [0.0, 0.2] {
+        let mist = json!({"log_age_yr":10.0,"feh":-1.25,"alpha_enhancement":alpha,"photometric_systems":["LSST"]});
+        let err = e.err("isochrone.mist", mist);
+        let fetch = &err["details"]["fetch_request"]["request"];
+        assert_eq!(fetch["alpha_enhancements"], json!([alpha]));
+        assert_eq!(fetch["feh_values"], json!([-1.25]));
+        assert_eq!(err["details"]["missing_feh_alpha"], json!([[-1.25, alpha]]));
+    }
     // MIST v1.2 import, selection, and tamper detection still work when version="1.2".
     let req = json!({ "version": "1.2", "log_age_yr": 9.0, "feh": 0.0, "photometric_systems": ["LSST"] });
     let err = e.err("isochrone.mist", req.clone());
@@ -150,6 +158,7 @@ fn mist_v2_5_roman_alpha_enhanced_and_2d_interpolation() {
     assert_eq!(miss_slice["code"], "DATA_MISSING");
     assert_eq!(miss_slice["details"]["missing_alpha_enhancements"], json!([0.0]));
 
+    assert_eq!(miss_slice["details"]["fetch_request"]["request"]["feh_values"], json!([-1.5]));
     // 6. Roman_F* does NOT silently borrow 2018 WFIRST R062 Vega zero points on AB->Vega conversion.
     let bad_vega = e.err(
         "isochrone.mist",

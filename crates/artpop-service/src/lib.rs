@@ -366,7 +366,13 @@ impl Service {
             Error::invalid("/operation", format!("Unknown operation '{operation}'."))
                 .with_details(json!({ "available": registry::all().iter().map(|d| d.id).collect::<Vec<_>>() }))
         })?;
-        let (obj, exec) = self.prepare(request)?;
+        let (obj, mut exec) = self.prepare(request)?;
+        // Validation and estimates wrap the request. Honor compact output on either envelope.
+        if matches!(def.id, "system.validate" | "system.estimate")
+            && obj.get("request").is_some_and(|r| r.pointer("/execution/compact") == Some(&Value::Bool(true)))
+        {
+            exec.compact = true;
+        }
         let ctx = Ctx {
             svc: self,
             exec: exec.clone(),

@@ -5,7 +5,8 @@ use crate::codec::{
     source_bundle,
 };
 use crate::ops::population::{BuildRequest as PopBuild, IsochroneInput, SamplingOptions, build_population, put_population_ref};
-use crate::ops::spatial::load_grid;
+use crate::ops::spatial::{checked_grid, read_grid};
+use crate::recipe::grid_bytes;
 use crate::store::Member;
 use crate::types::{ArtifactInput, CatalogInput, Extinction, Geometry, ImfSpec, MagLimitSpec, Page, Quantity, Selection};
 use crate::{Ctx, OpOutput};
@@ -372,7 +373,8 @@ fn check_input(ctx: &Ctx, req: &BuildRequest) -> Result<Option<SourceData>> {
     Ok(None)
 }
 
-/// Check known geometry and sampling bounds without resolving MIST or drawing stars.
+/// Inspect the local isochrone without drawing stars or allocating grids.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn preflight_spatial(
     ctx: &Ctx,
     model: &SpatialModelSpec,
@@ -380,19 +382,15 @@ pub(super) fn preflight_spatial(
     offset: [f64; 2],
     outside: OutsidePolicy,
     population: &PopBuild,
+    budget: u64,
+    report: &mut Value,
 ) -> Result<Value> {
-    if !population.resolved && population.mag_limit.is_some() {
-        return Err(Error::invalid("/population/mag_limit", "Omit mag_limit when resolved is false."));
-    }
+    let sampled = super::system::plan_population(ctx, population, report).map_err(|e| e.under("/population"))?;
     let distance = crate::units::length_pc(&population.distance, "/population/distance")?;
-    artpop_core::error::require_positive(distance, "/population/distance/value", "Distance")?;
-    // A magnitude cut can make the entire population unresolved. In that
-    // case we cannot know whether a sampling grid is needed without the data.
-    let sampled = population.resolved && population.mag_limit.is_none();
-    let (_, _, _, _, meta) = build_spatial_recipe(
+    let (_, _, _, _, mut meta) = build_spatial_recipe(
         ctx,
         model,
-        usize::from(sampled),
+        sampled.map(usize::from),
         geometry,
         (offset[0], offset[1]),
         outside,
@@ -400,14 +398,21 @@ pub(super) fn preflight_spatial(
         artpop_core::rng::Seed(0),
         None,
         &[],
+        budget,
     )?;
+    let bytes = meta.as_object_mut().and_then(|m| m.remove("working_grid_bytes")).unwrap_or(json!(0));
+    if sampled.is_none() && bytes != 0 {
+        report["grid_conditional_on_resolved_stars"] = json!(true);
+    }
+    report["working_grid_bytes"] = json!(bytes);
     Ok(meta)
 }
 
-pub(super) fn preflight(ctx: &Ctx, req: BuildRequest) -> Result<()> {
+pub(super) fn preflight(ctx: &Ctx, req: BuildRequest, report: &mut Value) -> Result<()> {
     check_input(ctx, &req)?;
     if let (Some(PopulationInput::Build(pop)), Some(model)) = (&req.population, &req.spatial_model) {
-        preflight_spatial(ctx, model, &req.geometry, req.offset_pixels, req.outside, pop)?;
+        let meta = preflight_spatial(ctx, model, &req.geometry, req.offset_pixels, req.outside, pop, ctx.exec.max_memory_bytes, report)?;
+        report["spatial_model"] = meta;
     }
     Ok(())
 }
@@ -461,8 +466,18 @@ pub fn build(ctx: &Ctx, req: BuildRequest) -> Result<OpOutput> {
     };
     if let Some((rp, pop_id)) = maybe_recipe_pop {
         timings.lap("load_population");
-        let (rs, _prep) =
-            build_recipe_source(ctx, &rp, Some(&pop_id), &model, &req.geometry, req.offset_pixels, req.outside, req.label_type.as_deref(), req.smooth_light)?;
+        let (rs, _prep) = build_recipe_source(
+            ctx,
+            &rp,
+            Some(&pop_id),
+            &model,
+            &req.geometry,
+            req.offset_pixels,
+            req.outside,
+            req.label_type.as_deref(),
+            req.smooth_light,
+            ctx.exec.max_memory_bytes,
+        )?;
         timings.lap("sample_and_assemble");
         let mut res = recipe_source_summary(&rs);
         let (meta, members) = crate::recipe::source_recipe_bundle(
@@ -592,7 +607,7 @@ fn resolve_king_radii(
 pub fn build_spatial_recipe(
     ctx: &Ctx,
     model: &SpatialModelSpec,
-    n: usize,
+    count: Option<usize>,
     g: &Geometry,
     offset: (f64, f64),
     outside: OutsidePolicy,
@@ -600,9 +615,14 @@ pub fn build_spatial_recipe(
     seed: artpop_core::rng::Seed,
     stage: Option<&str>,
     keys: &[&str],
+    grid_budget: u64,
 ) -> Result<SpatialRecipeParts> {
     // Preflight shares units, model checks and shape metadata. Avoid materializing large grids.
     let checking = stage.is_none();
+    // Only an unavailable isochrone with a magnitude cut has an unknown count.
+    // Its sampler may never be needed, so report its cost without rejecting it.
+    let conditional = count.is_none();
+    let n = count.unwrap_or_default();
     let stage = stage.unwrap_or_default();
     let coords = g.coordinates;
     let (dx, dy) = offset;
@@ -618,7 +638,9 @@ pub fn build_spatial_recipe(
             let r_pc = distance_pc.map(|d| r_arcsec * d / 206_264.806_247_096_36);
             let theta_rad = crate::units::angle_rad(theta, "/spatial_model/position_angle")?;
             let r_pix = r_arcsec / ps;
-            let side = sersic_sampling_side(r_pix, *num_effective_radii, n > 0, ctx.exec.max_grid_pixels)?;
+            let (limit, budget) = if conditional { (u64::MAX, u64::MAX) } else { (ctx.exec.max_grid_pixels, grid_budget) };
+            let side = sersic_sampling_side(r_pix, *num_effective_radii, n > 0 || conditional, limit)?;
+            let bytes = side.map(|s| grid_bytes(s, s, Some(*sampler), limit, budget)).transpose()?.unwrap_or(0);
             // Validate Sersic parameters early (e.g. n <= 0 or ellip >= 1).
             let c = (side.unwrap_or(1) / 2) as f64;
             let grid_model = Model::Sersic { x0: c, y0: c, amplitude: 1.0, r_eff: r_pix, n: *sn, ellip: *ellipticity, theta: theta_rad };
@@ -643,7 +665,7 @@ pub fn build_spatial_recipe(
                 None,
                 Some(SmoothProfile::Sersic { r_eff_arcsec: r_arcsec, n: *sn, ellip: *ellipticity, theta_rad }),
                 Some(shape),
-                json!({ "kind": "sersic", "half_light_radius_pc": r_pc, "half_light_radius_arcsec": r_arcsec, "half_light_radius_pixels": r_pix, "grid_side": side, "sampler": sampler, "truncation": if side.is_some() { "square grid (ArtPop sersic_xy)" } else { "analytic, clipped to frame" } }),
+                json!({ "kind": "sersic", "working_grid_bytes": bytes, "half_light_radius_pc": r_pc, "half_light_radius_arcsec": r_arcsec, "half_light_radius_pixels": r_pix, "grid_side": side, "sampler": sampler, "truncation": if side.is_some() { "square grid (ArtPop sersic_xy)" } else { "analytic, clipped to frame" } }),
             )
         }
         SpatialModelSpec::Plummer { scale_radius } => {
@@ -790,7 +812,8 @@ pub fn build_spatial_recipe(
             }
             let half = (r_pix * *num_scale_radii).ceil() as usize;
             let side = half.saturating_mul(2).saturating_add(1).max(3);
-            spatial::checked_pixels(side, side, ctx.exec.max_grid_pixels)?;
+            let bytes = grid_bytes(side, side, (n > 0).then_some(*sampler), ctx.exec.max_grid_pixels, grid_budget)?;
+            let bytes = if conditional { bytes.saturating_add(sampler.working_bytes(side * side)) } else { bytes };
             let c = (side / 2) as f64;
             let grid_model = Model::Spiral {
                 x0: c,
@@ -810,26 +833,10 @@ pub fn build_spatial_recipe(
             };
             grid_model.validate("/spatial_model", 0)?;
             if checking {
-                return Ok((None, None, None, None, json!({"kind":"spiral","scale_radius_pixels":r_pix,"grid_side":side})));
+                return Ok((None, None, None, None, json!({"kind":"spiral","working_grid_bytes":bytes,"scale_radius_pixels":r_pix,"grid_side":side})));
             }
             let wg = spatial::WeightGrid::from_model(&grid_model, side, side, ctx.exec.max_grid_pixels)?;
-            let total_weight = wg.total;
-            let shape = Model::Spiral {
-                x0: shape_center.0,
-                y0: shape_center.1,
-                amplitude: 1.0,
-                scale_radius: r_pix,
-                arms: *arms,
-                pitch_deg: *pitch_deg,
-                arm_contrast: *arm_contrast,
-                ellip: *ellipticity,
-                theta: theta_rad,
-                inner_taper: *inner_taper,
-                clumpiness: *clumpiness,
-                outer_radius: *num_scale_radii,
-                arm_start_radius: *arm_start_radius,
-                flocculence: *flocculence,
-            };
+            let (shape, total_weight) = place_spiral(grid_model, shape_center, &wg, coords)?;
             let rec = crate::recipe::PositionsRecipe::Grid {
                 seed_hex,
                 stage: stage.into(),
@@ -870,11 +877,19 @@ pub fn build_spatial_recipe(
             (Some(rec), None, Some(SmoothProfile::Constant), Some(Model::Constant { amplitude: 1.0 }), json!({ "kind": "uniform" }))
         }
         SpatialModelSpec::Grid { grid, sampler } => {
+            let (loaded, _, bytes) = checked_grid(ctx, &grid.artifact_id, "/spatial_model/grid/artifact_id", Some(*sampler), count, grid_budget)?;
             if checking {
-                ctx.store().load(&grid.artifact_id, "/spatial_model/grid/artifact_id", &["spatial_grid"])?;
-                return Ok((None, None, None, None, json!({"kind":"grid","grid_artifact_id":grid.artifact_id})));
+                return Ok((
+                    None,
+                    None,
+                    None,
+                    None,
+                    json!({"kind":"grid","grid_artifact_id":grid.artifact_id,"grid_width":loaded.manifest.metadata["width"],
+                     "grid_height":loaded.manifest.metadata["height"],"working_grid_bytes":bytes}),
+                ));
             }
-            let (wg, gmeta) = load_grid(ctx, &grid.artifact_id, "/spatial_model/grid/artifact_id")?;
+            let wg = read_grid(&loaded)?;
+            let gmeta = loaded.manifest.metadata;
             let rec = crate::recipe::PositionsRecipe::Grid {
                 seed_hex,
                 stage: stage.into(),
@@ -911,6 +926,7 @@ pub fn build_recipe_source(
     outside: OutsidePolicy,
     label_type: Option<&str>,
     smooth_light: bool,
+    grid_budget: u64,
 ) -> Result<(crate::recipe::RecipeSource, crate::recipe::PreparedSpatial)> {
     let n = rp.num_stars;
     let d0 = rp.components[0].distance_pc;
@@ -920,7 +936,7 @@ pub fn build_recipe_source(
     let (rec_opt, grid_weights, profile, shape, model_meta) = build_spatial_recipe(
         ctx,
         model,
-        n,
+        Some(n),
         g,
         (offset_pixels[0], offset_pixels[1]),
         outside,
@@ -928,6 +944,7 @@ pub fn build_recipe_source(
         seed,
         Some("source.position"),
         &[],
+        grid_budget,
     )?;
     let spatial_rec = rec_opt.ok_or_else(|| Error::internal("Expected a spatial recipe."))?;
     // Validate label_type upfront so bad label names fail immediately.
@@ -1253,6 +1270,33 @@ fn uniform_population(
     Ok((p, r, iso_ref))
 }
 
+/// Normalize smooth spiral light over its full support at the detector's
+/// subpixel phase. Clipping to the actual frame happens only during rendering.
+fn place_spiral(mut model: Model, center: (f64, f64), grid: &spatial::WeightGrid, coords: spatial::Coordinates) -> Result<(Model, f64)> {
+    let Model::Spiral { x0, y0, scale_radius, ellip, .. } = &mut model else { unreachable!() };
+    let (dx, dy) = (center.0 - center.0.round(), center.1 - center.1.round());
+    let integrate = coords == spatial::Coordinates::PixelCentersV1;
+    let compact = integrate && *scale_radius * (1. - *ellip) <= 6.;
+    let total = if !compact && dx == 0. && dy == 0. {
+        grid.total
+    } else {
+        *x0 += dx;
+        *y0 += dy;
+        let prepared = model.prepare()?;
+        let mut row = vec![0.; grid.width];
+        let mut sum = 0.;
+        for y in 0..grid.height {
+            sum += if integrate { prepared.add_smooth_row_range(y as f64, 0, &mut row) } else { prepared.add_row_range(y as f64, 0, &mut row) };
+        }
+        artpop_core::error::require_positive(sum, "/spatial_model/scale_radius", "Sampled spiral weight")?;
+        sum
+    };
+    if let Model::Spiral { x0, y0, .. } = &mut model {
+        (*x0, *y0) = center;
+    }
+    Ok((model, total))
+}
+
 fn sersic_sampling_side(r_pix: f64, radii: f64, discrete: bool, max_pixels: u64) -> Result<Option<usize>> {
     artpop_core::error::require_positive(radii, "/spatial_model/num_effective_radii", "Number of effective radii")?;
     if !discrete {
@@ -1308,6 +1352,7 @@ pub fn sample_spatial(
             let grid_model = Model::Sersic { x0: c, y0: c, amplitude: 1.0, r_eff: r_pix, n: *sn, ellip: *ellipticity, theta: theta_rad };
             let pos = if n > 0 {
                 let side = side.expect("a sampled Sérsic model has a grid");
+                grid_bytes(side, side, Some(*sampler), ctx.exec.max_grid_pixels, ctx.exec.max_memory_bytes)?;
                 let grid = spatial::WeightGrid::from_model(&grid_model, side, side, ctx.exec.max_grid_pixels).map_err(|e| e.under("/spatial_model"))?;
                 spatial::sample_grid(&grid, *sampler, n, (g.width, g.height), (dx, dy), coords, req_outside, draws.unwrap())?
             } else {
@@ -1453,7 +1498,7 @@ pub fn sample_spatial(
             }
             let half = (r_pix * *num_scale_radii).ceil() as usize;
             let side = half.saturating_mul(2).saturating_add(1).max(3);
-            spatial::checked_pixels(side, side, ctx.exec.max_grid_pixels)?;
+            grid_bytes(side, side, (n > 0).then_some(*sampler), ctx.exec.max_grid_pixels, ctx.exec.max_memory_bytes)?;
             let c = (side / 2) as f64;
             let grid_model = Model::Spiral {
                 x0: c,
@@ -1473,27 +1518,11 @@ pub fn sample_spatial(
             };
             grid_model.validate("/spatial_model", 0)?;
             let wg = spatial::WeightGrid::from_model(&grid_model, side, side, ctx.exec.max_grid_pixels)?;
-            let total_weight = wg.total;
+            let (shape, total_weight) = place_spiral(grid_model, shape_center, &wg, coords)?;
             let pos = if n > 0 {
                 spatial::sample_grid(&wg, *sampler, n, (g.width, g.height), (dx, dy), coords, req_outside, draws.unwrap())?
             } else {
                 Positions::default()
-            };
-            let shape = Model::Spiral {
-                x0: shape_center.0,
-                y0: shape_center.1,
-                amplitude: 1.0,
-                scale_radius: r_pix,
-                arms: *arms,
-                pitch_deg: *pitch_deg,
-                arm_contrast: *arm_contrast,
-                ellip: *ellipticity,
-                theta: theta_rad,
-                inner_taper: *inner_taper,
-                clumpiness: *clumpiness,
-                outer_radius: *num_scale_radii,
-                arm_start_radius: *arm_start_radius,
-                flocculence: *flocculence,
             };
             (
                 pos,
@@ -1523,7 +1552,9 @@ pub fn sample_spatial(
             (pos, Some(SmoothProfile::Constant), Some(Model::Constant { amplitude: 1.0 }), json!({ "kind": "uniform" }))
         }
         SpatialModelSpec::Grid { grid, sampler } => {
-            let (wg, gmeta) = load_grid(ctx, &grid.artifact_id, "/spatial_model/grid/artifact_id")?;
+            let (loaded, _, _) = checked_grid(ctx, &grid.artifact_id, "/spatial_model/grid/artifact_id", Some(*sampler), Some(n), ctx.exec.max_memory_bytes)?;
+            let wg = read_grid(&loaded)?;
+            let gmeta = loaded.manifest.metadata;
             let pos = if n > 0 {
                 spatial::sample_grid(&wg, *sampler, n, (g.width, g.height), (dx, dy), coords, req_outside, draws.unwrap())?
             } else {

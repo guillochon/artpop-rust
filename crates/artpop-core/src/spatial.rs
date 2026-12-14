@@ -179,7 +179,7 @@ pub enum Model {
         clumpiness: f64,
         /// Optional smooth circular truncation radius in units of `scale_radius` (`0` = untapered).
         #[serde(default)]
-        #[serde(rename = "outer_radius_pixels")]
+        #[serde(rename = "num_scale_radii")]
         outer_radius: f64,
         /// Optional radius (in units of `scale_radius`) inside which spiral arm modulation smoothly fades to zero (`0` = disabled).
         #[serde(default)]
@@ -426,7 +426,7 @@ impl Model {
                     return Err(Error::invalid(&format!("{path}/clumpiness"), "Spiral clumpiness must be nonnegative."));
                 }
                 if *outer_radius < 0.0 {
-                    return Err(Error::invalid(&format!("{path}/outer_radius_pixels"), "Spiral outer_radius must be nonnegative."));
+                    return Err(Error::invalid(&format!("{path}/num_scale_radii"), "Spiral num_scale_radii must be nonnegative."));
                 }
                 if *arm_start_radius < 0.0 {
                     return Err(Error::invalid(&format!("{path}/arm_start_radius"), "Spiral arm_start_radius must be nonnegative."));
@@ -1176,6 +1176,12 @@ impl PreparedModel {
         };
         let (x0, y0, minor, metric, radius) = match self.kind {
             PreparedKind::Plummer { x0, y0, scale_radius, .. } => (x0, y0, scale_radius, [0.5, 0., 0., 0.5], 12.),
+            PreparedKind::Spiral { x0, y0, c_r, s_r, neg_s_b, c_b, .. } => {
+                let minor = 1. / neg_s_b.hypot(c_b);
+                let q = minor * c_r.hypot(s_r);
+                // Winding arms need finer angular sampling than monotonic profiles.
+                (x0, y0, minor, [c_r, s_r, neg_s_b, c_b].map(|x| x * minor * 0.1), (12. / q).min(128.))
+            }
             PreparedKind::King { x0, y0, c_r, s_r, neg_s_b, c_b, .. } => {
                 let minor = 1. / neg_s_b.hypot(c_b);
                 let q = minor * c_r.hypot(s_r);
@@ -1488,7 +1494,7 @@ pub fn checked_pixels(width: usize, height: usize, max_pixels: u64) -> Result<us
     let p = (width as u64).checked_mul(height as u64).ok_or_else(|| Error::new(ErrorCode::ResourceLimit, "Grid size overflows."))?;
     if p > max_pixels {
         return Err(Error::new(ErrorCode::ResourceLimit, format!("A {width}x{height} grid ({p} cells) exceeds the configured limit of {max_pixels} cells."))
-            .with_details(serde_json::json!({ "cells": p, "max_grid_pixels": max_pixels, "bytes_estimate": p * 8 })));
+            .with_details(serde_json::json!({ "cells": p, "max_grid_pixels": max_pixels, "bytes_estimate": p.saturating_mul(8) })));
     }
     Ok(p as usize)
 }
@@ -1582,6 +1588,20 @@ pub enum CategoricalMethod {
     Alias,
 }
 
+const MAX_GUIDE_BINS: usize = 1 << 17;
+
+impl CategoricalMethod {
+    /// Peak storage for building the sampler, excluding the input weights.
+    pub fn working_bytes(self, cells: usize) -> u64 {
+        let n = cells as u64;
+        match self {
+            Self::Cdf => n.saturating_mul(8).saturating_add(4 * (cells.clamp(1, MAX_GUIDE_BINS) as u64 + 1)),
+            // Probabilities, alias indices, and the two classification stacks.
+            Self::Alias => n.saturating_mul(12 + 2 * size_of::<usize>() as u64),
+        }
+    }
+}
+
 pub enum Categorical {
     Cdf {
         cdf: Vec<f64>,
@@ -1614,7 +1634,7 @@ impl Categorical {
                     cdf.push(acc);
                 }
                 let total = cdf[n - 1];
-                let guide_bins = n.clamp(1, 1 << 17); // up to 512 KiB guide table in L2/L3
+                let guide_bins = n.clamp(1, MAX_GUIDE_BINS); // up to 512 KiB guide table in L2/L3
                 let inv_g = total / guide_bins as f64;
                 let mut guide: Vec<u32> =
                     (0..guide_bins + 1).into_par_iter().with_min_len(1024).map(|k| cdf.partition_point(|c| *c <= k as f64 * inv_g) as u32).collect();

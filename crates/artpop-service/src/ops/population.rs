@@ -200,6 +200,43 @@ pub fn resolve_normalization(
     }
 }
 
+impl BuildRequest {
+    /// Validate even on a cold cache, before looking up the requested model.
+    pub(super) fn parameters(&self) -> Result<(artpop_core::imf::Imf, f64)> {
+        if !self.resolved && self.mag_limit.is_some() {
+            return Err(Error::invalid("/mag_limit", "Omit mag_limit when resolved is false (smooth-only mode)."));
+        }
+        if matches!(self.sampling.algorithm, SamplingAlgorithm::TabulatedInverse) && self.sampling.num_mass_edges < 3 {
+            return Err(Error::invalid("/sampling/num_mass_edges", "The tabulated inverse needs at least 3 mass edges."));
+        }
+        match &self.normalization {
+            CountOrMass::Count { value: 0 } => return Err(Error::invalid("/normalization/value", "Star count must be positive.")),
+            CountOrMass::CurrentMass { value, unit } => {
+                let mass = crate::units::mass_msun(&Quantity::new(*value, unit), "/normalization")?;
+                artpop_core::error::require_positive(mass, "/normalization/value", "Current mass")?;
+            }
+            _ => {}
+        }
+        artpop_core::error::require_positive(self.mass_tolerance, "/mass_tolerance", "Mass tolerance")?;
+        let distance = crate::units::length_pc(&self.distance, "/distance")?;
+        artpop_core::error::require_positive(distance, "/distance/value", "Distance")?;
+        Ok((self.imf.build()?, distance))
+    }
+
+    pub(super) fn magnitude_limit(&self, iso: &Isochrone) -> Result<Option<MagLimit>> {
+        self.mag_limit
+            .as_ref()
+            .map(|m| {
+                iso.filter_index(&m.band).map_err(|e| e.at("/mag_limit/band"))?;
+                if !m.magnitude.is_finite() {
+                    return Err(Error::nonfinite("/mag_limit/magnitude", "Magnitude limit must be finite."));
+                }
+                Ok(MagLimit { magnitude: m.magnitude, band: m.band.clone(), frame: m.frame })
+            })
+            .transpose()
+    }
+}
+
 pub fn build_recipe_population(
     ctx: &Ctx,
     req: &BuildRequest,
@@ -215,25 +252,11 @@ pub fn build_recipe_population_opt(
     stage_key: &str,
     persist_inline_iso: bool,
 ) -> Result<(crate::recipe::RecipePopulation, Option<String>, Option<crate::store::ArtifactRef>)> {
-    if !req.resolved && req.mag_limit.is_some() {
-        return Err(Error::invalid("/mag_limit", "Omit mag_limit when resolved is false (smooth-only mode)."));
-    }
+    let (imf, distance_pc) = req.parameters()?;
     let (iso, iso_id, iso_ref) = resolve_isochrone_opt(ctx, &req.isochrone, "/isochrone", persist_inline_iso)?;
-    let imf = req.imf.build()?;
-    let distance_pc = crate::units::length_pc(&req.distance, "/distance")?;
-    artpop_core::error::require_positive(distance_pc, "/distance/value", "Distance")?;
     let extinction = req.extinction_mag.resolve(&iso.filters, "/extinction_mag")?;
     let (normalization, norm_note) = resolve_normalization(&req.normalization, &iso, &imf, distance_pc, &extinction, req.add_remnants, &req.remnant_model)?;
-    let mag_limit = match &req.mag_limit {
-        Some(m) => {
-            iso.filter_index(&m.band).map_err(|e| e.at("/mag_limit/band"))?;
-            if !m.magnitude.is_finite() {
-                return Err(Error::nonfinite("/mag_limit/magnitude", "Magnitude limit must be finite."));
-            }
-            Some(MagLimit { magnitude: m.magnitude, band: m.band.clone(), frame: m.frame })
-        }
-        None => None,
-    };
+    let mag_limit = req.magnitude_limit(&iso)?;
     let label = req.label.clone().unwrap_or_else(|| "ssp".into());
     let spec = pop::BuildSpec {
         isochrone: &iso,

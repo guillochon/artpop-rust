@@ -280,5 +280,100 @@ fn stored_recipe_limits_count_stars_before_clipping() {
         "render":{"kind":"ideal"},"outputs":{"retain":[]},"execution":{"max_stars":100}});
     let err = e.err("system.validate", json!({"operation":"simulate","request":sim}));
     assert_eq!(err["code"], "RESOURCE_LIMIT");
-    assert_eq!(e.err("simulate", sim)["path"], "/source_artifact_id");
+    assert_eq!(e.err("simulate", sim.clone())["path"], "/source_artifact_id");
+    let mut direct = json!({"source":sim["source_artifact_id"],"bandpass":"LSST_g","execution":{"max_stars":100,"seed":32}});
+    assert_eq!(e.err("observe.ideal", direct.clone())["code"], "RESOURCE_LIMIT");
+    direct["instrument"] = json!({"kind":"instrumental","zero_points":{"LSST_g":25}});
+    direct["exposure_s"] = json!(100);
+    for errors in [true, false] {
+        direct["include_magnitude_errors"] = json!(errors);
+        assert_eq!(e.err("observe.artificial", direct.clone())["code"], "RESOURCE_LIMIT");
+    }
+}
+
+#[test]
+fn simulation_plans_sampling_grids_before_loading_or_rendering() {
+    let e = Env::new("grid-plan");
+    let iso = e.fixture_isochrone();
+    let grid = id(&e.ok("spatial.grid-build", json!({"width":17,"height":17,"model":{"kind":"constant","amplitude":1}})), "spatial_grid_artifact_id");
+    let mut req = json!({
+        "population":{"isochrone":iso,"normalization":{"kind":"count","value":1000},"distance":{"value":5,"unit":"Mpc"},"mag_limit":{"magnitude":55,"band":"LSST_i"}},
+        "source":{"geometry":{"width":63,"height":63,"pixel_scale_arcsec":0.2},"spatial_model":{"kind":"sersic","sersic_index":1,"effective_radius":{"value":250,"unit":"pc"}}},
+        "observations":[{"bandpass":"LSST_i"}],"render":{"kind":"ideal"},"execution":{"seed":100}
+    });
+    let estimate = |q: &Value| e.ok("system.estimate", json!({"operation":"simulate","request":q}))["result"].clone();
+    let limited = |q: &Value| {
+        for op in ["system.validate", "system.estimate"] {
+            assert_eq!(e.err(op, json!({"operation":"simulate","request":q}))["code"], "RESOURCE_LIMIT");
+        }
+        assert_eq!(e.err("simulate", q.clone())["code"], "RESOURCE_LIMIT");
+    };
+    let plan = estimate(&req);
+    assert_eq!(plan["framing"]["scale_crosses_edge"], true);
+    assert_eq!(plan["framing"]["subpixel_scale"], false);
+    let side = plan["spatial_model"]["grid_side"].as_u64().unwrap();
+    assert!(plan["working_grid_bytes"].as_u64().unwrap() > 16 * side * side);
+    req["execution"]["max_memory_bytes"] = json!(1048576);
+    limited(&req);
+    req["source"]["spatial_model"]["effective_radius"]["value"] = json!(0.5);
+    let small = estimate(&req);
+    assert_eq!(small["framing"]["scale_crosses_edge"], false);
+    assert_eq!(small["framing"]["subpixel_scale"], true);
+    req["source"]["spatial_model"]["effective_radius"]["value"] = json!(16);
+    for model in [req["source"]["spatial_model"].clone(), json!({"kind":"grid","grid":grid})] {
+        req["source"]["spatial_model"] = model;
+        req["execution"] = json!({"seed":100});
+        let stored = id(&e.ok("simulate", req.clone()), "source_artifact_id");
+        req["execution"]["max_grid_pixels"] = json!(100);
+        limited(&req);
+        let replay = json!({"source_artifact_id":stored,"observations":req["observations"],"render":req["render"],"execution":req["execution"]});
+        limited(&replay);
+        assert_eq!(e.err("observe.ideal", json!({"source":stored,"bandpass":"LSST_i","execution":req["execution"]}))["code"], "RESOURCE_LIMIT");
+    }
+    req["source"]["spatial_model"] = json!({"kind":"sersic","sersic_index":1,"effective_radius":{"value":250,"unit":"pc"}});
+    req["population"]["mag_limit"]["magnitude"] = json!(-100);
+    assert_eq!(estimate(&req)["working_grid_bytes"], 0);
+    e.ok("simulate", req.clone());
+    req["population"]["isochrone"] = json!({"kind":"mist","photometric_systems":["LSST"],"feh":-1.25,"log_age_yr":10.});
+    let cold = estimate(&req);
+    assert_eq!(cold["grid_conditional_on_resolved_stars"], true);
+    assert_eq!(cold["working_grid_bytes"], plan["working_grid_bytes"]);
+}
+
+#[test]
+fn smooth_spiral_flux_respects_subpixel_phase_and_frame_clipping() {
+    let e = Env::new("spiral-phase");
+    let evaluated = e.ok(
+        "spatial.evaluate",
+        json!({
+            "model":{"kind":"spiral","x_pixel":0,"y_pixel":0,"amplitude":1,"scale_radius_pixels":10,
+                     "arms":2, "pitch_deg":18, "arm_contrast":0, "ellipticity":0, "position_angle_rad":0, "num_scale_radii":5},
+            "x_pixels":[49,50],"y_pixels":[0,0]
+        }),
+    );
+    let values = &evaluated["result"]["values"];
+    assert!(values[0].as_f64().unwrap() > 0.);
+    assert_eq!(values[1], 0.);
+
+    let iso = e.fixture_isochrone();
+    let flux = |size: usize, r: f64, offset: f64| {
+        let src = e.ok(
+            "source.build",
+            json!({
+                "population":{"isochrone":iso,"resolved":false,"normalization":{"kind":"total_mag","band":"LSST_i","value":25}},
+                "geometry":{"width":size,"height":size,"pixel_scale_arcsec":1.},
+                "spatial_model":{"kind":"spiral","scale_radius":{"value":r,"unit":"arcsec"}},
+                "offset_pixels":[offset,0.],"execution":{"seed":1}
+            }),
+        );
+        ideal(&e, &id(&src, "source_artifact_id"), "LSST_i")
+    };
+    for scale in [0.25, 1.5] {
+        for (size, offset) in [(63, 0.), (64, 0.), (63, 0.3)] {
+            let f = flux(size, scale, offset);
+            assert!((f - 1.).abs() < 1e-8, "scale={scale} size={size} offset={offset} flux={f}");
+        }
+        let clipped = flux(63, scale, 31.5);
+        assert!(clipped > 0. && clipped < 1.);
+    }
 }

@@ -930,7 +930,7 @@ pub struct RgbOverrideFields {
     /// PSF-match narrower bands to the broadest band for chroma ONLY (luminance keeps full sharpness).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub psf_match_chroma: Option<bool>,
-    /// Optional white-balance strategy (`none`, `color` with per-band neutral `mags` map or array, `region` with optional `median_size`, `stars`, or `percentile`).
+    /// For color white balance, supply `reference_magnitudes` in band order or keyed by band name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub white_balance: Option<artpop_io::preview::WhiteBalance>,
     /// Set `true` to disable white balancing from a preset (equivalent to `white_balance: {"kind": "none"}`).

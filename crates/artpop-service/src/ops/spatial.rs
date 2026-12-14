@@ -90,13 +90,30 @@ pub struct GridBuildRequest {
 
 pub fn load_grid_from_store(store: &crate::store::Store, id: &str, pointer: &str) -> Result<(WeightGrid, Value)> {
     let l = store.load(id, pointer, &["spatial_grid"])?;
-    let img = read_image(&l, "weights")?;
-    let g = WeightGrid::from_weights(img.width, img.height, img.data)?;
+    let g = read_grid(&l)?;
     Ok((g, l.manifest.metadata.clone()))
 }
 
-pub fn load_grid(ctx: &Ctx, id: &str, pointer: &str) -> Result<(WeightGrid, Value)> {
-    load_grid_from_store(ctx.store(), id, pointer)
+pub(super) fn checked_grid(
+    ctx: &Ctx,
+    id: &str,
+    pointer: &str,
+    sampler: Option<CategoricalMethod>,
+    count: Option<usize>,
+    budget: u64,
+) -> Result<(crate::store::Loaded, CategoricalMethod, u64)> {
+    let l = ctx.store().load(id, pointer, &["spatial_grid"])?;
+    let method = sampler.unwrap_or(l.meta("sampler")?);
+    let (w, h) = (l.meta("width")?, l.meta("height")?);
+    let sampled = count.is_some_and(|n| n > 0);
+    let bytes = crate::recipe::grid_bytes(w, h, sampled.then_some(method), ctx.exec.max_grid_pixels, budget).map_err(|e| e.at(pointer))?;
+    let bytes = if count.is_none() { bytes.saturating_add(method.working_bytes(w * h)) } else { bytes };
+    Ok((l, method, bytes))
+}
+
+pub(super) fn read_grid(l: &crate::store::Loaded) -> Result<WeightGrid> {
+    let img = read_image(l, "weights")?;
+    WeightGrid::from_weights(img.width, img.height, img.data)
 }
 
 pub fn grid_build(ctx: &Ctx, req: GridBuildRequest) -> Result<OpOutput> {
@@ -186,8 +203,8 @@ pub fn sample(ctx: &Ctx, req: SampleRequest) -> Result<OpOutput> {
     let (recipe_opt, grid_opt, meta, inputs): (Option<crate::recipe::PositionsRecipe>, Option<WeightGrid>, Value, Vec<String>) =
         match (&req.grid, &req.distribution) {
             (Some(g), None) => {
-                let (grid, gmeta) = load_grid(ctx, &g.artifact_id, "/grid/artifact_id")?;
-                let method = req.sampler.unwrap_or_else(|| serde_json::from_value(gmeta["sampler"].clone()).unwrap_or(CategoricalMethod::Cdf));
+                let (l, method, _) = checked_grid(ctx, &g.artifact_id, "/grid/artifact_id", req.sampler, Some(n), ctx.exec.max_memory_bytes)?;
+                let grid = read_grid(&l)?;
                 let rec = crate::recipe::PositionsRecipe::Grid {
                     seed_hex: seed.to_hex(),
                     stage: "spatial.sample".into(),
@@ -207,7 +224,7 @@ pub fn sample(ctx: &Ctx, req: SampleRequest) -> Result<OpOutput> {
                 let (rec, grid_w, _, _, m) = crate::ops::source::build_spatial_recipe(
                     ctx,
                     d,
-                    n,
+                    Some(n),
                     &req.geometry,
                     offset,
                     req.outside,
@@ -215,6 +232,7 @@ pub fn sample(ctx: &Ctx, req: SampleRequest) -> Result<OpOutput> {
                     seed,
                     Some("spatial.sample"),
                     &["distribution"],
+                    ctx.exec.max_memory_bytes,
                 )?;
                 (rec, grid_w, m, vec![])
             }

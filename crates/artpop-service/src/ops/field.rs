@@ -228,6 +228,9 @@ impl Field {
     pub(super) fn points(&self, i: usize, band: &str, scale: f64, sampling: artpop_core::image::PointSampling, image: &mut Image) -> Result<f64> {
         let mut flux = 0.;
         let mut rng = self.seed.stream("field-stars-v1", &[]);
+        // A separate subpixel phase keeps the parent pixels, brightnesses
+        // and colors identical across bands and point-sampling choices.
+        let mut phase = self.seed.stream("field-star-phase-v1", &[]);
         for _ in 0..self.stars {
             let pixel = (rng.uniform() * image.data.len() as f64) as usize;
             let mag = magnitude(&mut rng, self.star_range, 0.19);
@@ -236,8 +239,17 @@ impl Field {
             let x = 1.438776877e7 / (750. * temp);
             let color = ratio.powi(3) * x.exp_m1() / (x * ratio).exp_m1();
             let signal = scale * 10f64.powf(-0.4 * mag) * color;
-            flux += signal;
-            image.data[pixel] += signal;
+            match sampling {
+                artpop_core::image::PointSampling::Nearest => {
+                    image.data[pixel] += signal;
+                    flux += signal;
+                }
+                artpop_core::image::PointSampling::Linear => {
+                    let x = (pixel % image.width) as f64 + phase.uniform() - 0.5;
+                    let y = (pixel / image.width) as f64 + phase.uniform() - 0.5;
+                    flux += image.add_linear_point(x, y, signal).0;
+                }
+            }
         }
         for c in &self.catalogs {
             if c.x.is_empty() {

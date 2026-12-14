@@ -3,7 +3,7 @@
 use crate::registry::{self, envelope_schema};
 use crate::types::CountOrMass;
 use crate::{Ctx, OpOutput};
-use artpop_core::error::{Error, Result};
+use artpop_core::error::{Error, ErrorCode, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -167,9 +167,7 @@ pub fn example(id: &str) -> Value {
         "system.validate" => {
             json!({ "schema_version": "1", "operation": "psf.build", "request": { "schema_version": "1", "kind": "moffat", "fwhm": { "value": 0.6, "unit": "arcsec" }, "pixel_scale_arcsec": 0.2 } })
         }
-        "system.estimate" => {
-            json!({ "schema_version": "1", "operation": "population.build", "request": { "schema_version": "1", "isochrone": { "artifact_id": "sha256:..." }, "normalization": { "kind": "count", "value": 1000000 } } })
-        }
+        "system.estimate" => json!({ "schema_version": "1", "operation": "population.build", "request": example("population.build") }),
         "system.citations" => json!({ "schema_version": "1", "artifact_ids": [] }),
         "data.list" => json!({ "schema_version": "1" }),
         "data.import" => json!({ "schema_version": "1", "path": "/path/to/MIST_v2.5_Roman" }),
@@ -380,7 +378,11 @@ pub fn validate(ctx: &Ctx, mut req: ValidateRequest) -> Result<OpOutput> {
             let catalog: super::catalog::CatalogRequest = crate::parse_request(resolved.clone(), "/request")?;
             catalog.scan(&nested, exec.max_stars, exec.max_memory_bytes, true, true).map_err(|e| e.under("/request"))?;
         }
-        "source.build" => super::source::preflight(&nested, crate::parse_request(resolved.clone(), "/request")?).map_err(|e| e.under("/request"))?,
+        "population.build" => {
+            let pop = crate::parse_request(resolved.clone(), "/request")?;
+            plan_population(&nested, &pop, &mut plan).map_err(|e| e.under("/request"))?;
+        }
+        "source.build" => super::source::preflight(&nested, crate::parse_request(resolved.clone(), "/request")?, &mut plan).map_err(|e| e.under("/request"))?,
         "simulate" => {
             plan = super::simulate::preflight(&nested, resolved.clone(), super::simulate::Action::Validate).map_err(|e| e.under("/request"))?;
         }
@@ -429,42 +431,45 @@ pub struct EstimateRequest {
     pub request: Value,
 }
 
-/// Best-effort exact population estimate when the referenced isochrone is available
-/// locally (reads in memory without persisting any artifacts).
-fn try_estimate_population(ctx: &Ctx, pop_val: &Value, max_stars: u64) -> Result<Value> {
-    let req: crate::ops::population::BuildRequest = serde_json::from_value(pop_val.clone()).map_err(|e| Error::invalid("/request", e.to_string()))?;
-    estimate_population(ctx, &req, max_stars)
-}
-
-// Use the same bound filter names as rendering, including imported isochrones.
-pub(super) fn estimate_simulation_stars(ctx: &Ctx, req: &super::population::BuildRequest, est: &mut Value) {
-    match estimate_population(ctx, req, ctx.exec.max_stars) {
-        Ok(exact) => {
-            est["exceeds_max_stars"] = exact["exceeds_max_stars"].clone();
-            est["stars"] = exact;
-        }
-        Err(reason) => {
-            ctx.warn("ESTIMATE_FALLBACK", format!("Using heuristic population estimate because exact isochrone analysis failed: {}", reason.message));
-            est["stars"] = match &req.normalization {
-                CountOrMass::Count { value } => json!({ "maximum": value }),
-                CountOrMass::CurrentMass { value, .. } => json!({ "approximate_total_before_mag_limit": (value / 0.30).ceil() as u64 }),
+/// Some(true/false) when local data determines whether a sampling table
+/// is needed. An uncached magnitude cut leaves the grid cost conditional.
+pub(super) fn plan_population(ctx: &Ctx, req: &super::population::BuildRequest, report: &mut Value) -> Result<Option<bool>> {
+    let max_stars = ctx.exec.max_stars;
+    let (imf, distance_pc) = req.parameters()?;
+    let iso = match super::population::resolve_isochrone_opt(ctx, &req.isochrone, "/isochrone", false) {
+        Ok((iso, _, _)) => iso,
+        Err(reason)
+            if reason.code == ErrorCode::ArtifactNotFound || (reason.code == ErrorCode::DataMissing && reason.details.get("fetch_request").is_some()) =>
+        {
+            ctx.warn("ESTIMATE_FALLBACK", format!("Local isochrone unavailable. Using a population estimate: {}", reason.message));
+            let count = match &req.normalization {
+                CountOrMass::Count { value } => {
+                    report["stars"] = json!({"minimum":0,"maximum":value});
+                    report["catalog_bytes_upper_bound"] = json!(value.saturating_mul(108));
+                    Some(*value)
+                }
+                CountOrMass::CurrentMass { value, .. } => {
+                    let n = (value / 0.30).ceil() as u64;
+                    report["stars"] = json!({"approximate_total_before_mag_limit":n});
+                    report["catalog_bytes_approximate"] = json!(n.saturating_mul(108));
+                    Some(n)
+                }
                 CountOrMass::TotalMag { value, band, .. } => {
-                    json!({ "note": format!("total_mag ({band} = {value}) requires resolving the isochrone locally") })
+                    report["stars"] = json!({"note":format!("total_mag ({band} = {value}) requires resolving the isochrone locally")});
+                    None
                 }
             };
+            if let Some(n) = count {
+                report["exceeds_max_stars"] = json!(req.resolved && n > max_stars);
+            }
+            return Ok(req.mag_limit.is_none().then_some(req.resolved));
         }
-    }
-}
-
-fn estimate_population(ctx: &Ctx, req: &super::population::BuildRequest, max_stars: u64) -> Result<Value> {
-    let (iso, _, _) = crate::ops::population::resolve_isochrone_opt(ctx, &req.isochrone, "/request/isochrone", false)?;
-    let imf = req.imf.build()?;
-    let distance_pc = crate::units::length_pc(&req.distance, "/request/distance")?;
-    artpop_core::error::require_positive(distance_pc, "/request/distance/value", "Distance")?;
-    let ext = req.extinction_mag.resolve(&iso.filters, "/request/extinction_mag")?;
+        Err(e) => return Err(e),
+    };
+    let ext = req.extinction_mag.resolve(&iso.filters, "/extinction_mag")?;
     let (norm, norm_note) =
         crate::ops::population::resolve_normalization(&req.normalization, &iso, &imf, distance_pc, &ext, req.add_remnants, &req.remnant_model)?;
-    let lim = req.mag_limit.as_ref().map(|m| artpop_core::population::MagLimit { magnitude: m.magnitude, band: m.band.clone(), frame: m.frame });
+    let lim = req.magnitude_limit(&iso)?;
     let est = artpop_core::population::estimate_population(
         &iso,
         &imf,
@@ -503,7 +508,11 @@ fn estimate_population(ctx: &Ctx, req: &super::population::BuildRequest, max_sta
     if let Some(note) = norm_note {
         out["target_total_mag"] = note;
     }
-    Ok(out)
+    let sampled = est.regime != artpop_core::population::SamplingRegime::Unresolved;
+    // Retain the typed sampling decision for grid planning.
+    report["exceeds_max_stars"] = out["exceeds_max_stars"].clone();
+    report["stars"] = out;
+    Ok(Some(sampled))
 }
 
 pub fn estimate(ctx: &Ctx, mut req: EstimateRequest) -> Result<OpOutput> {
@@ -515,54 +524,25 @@ pub fn estimate(ctx: &Ctx, mut req: EstimateRequest) -> Result<OpOutput> {
     let (obj, exec) = ctx.svc.prepare(req.request).map_err(|e| e.under("/request"))?;
     let resolved = (d.validate)(Value::Object(obj)).map_err(|e| e.under("/request"))?;
     let mut est = json!({ "operation": d.id, "cost": d.cost, "stochastic": d.stochastic });
-    if matches!(d.id, "simulate") {
-        let nested = Ctx {
-            svc: ctx.svc,
-            exec: exec.clone(),
-            operation: d.id,
-            warnings: Default::default(),
-            seed_used: Default::default(),
-            data_ids: Default::default(),
-        };
+    let nested =
+        Ctx { svc: ctx.svc, exec: exec.clone(), operation: d.id, warnings: Default::default(), seed_used: Default::default(), data_ids: Default::default() };
+    if d.id == "simulate" {
         let summary = super::simulate::preflight(&nested, resolved.clone(), super::simulate::Action::Estimate).map_err(|e| e.under("/request"))?;
-        ctx.warnings.borrow_mut().extend(nested.warnings.into_inner());
-        ctx.data_ids.borrow_mut().extend(nested.data_ids.into_inner());
+
         if let Value::Object(fields) = summary {
             est.as_object_mut().unwrap().extend(fields);
         }
     }
     let image_bytes = |w: u64, h: u64, planes: u64| w * h * 8 * planes;
     match d.id {
-        "population.build" => match try_estimate_population(ctx, &resolved, exec.max_stars) {
-            Ok(exact) => {
-                let kept = exact["expected_kept_stars"].as_u64().unwrap_or(0);
-                est["exceeds_max_stars"] = exact["exceeds_max_stars"].clone();
-                est["stars"] = exact;
+        "population.build" => {
+            let pop = crate::parse_request(resolved, "/request")?;
+            plan_population(&nested, &pop, &mut est).map_err(|e| e.under("/request"))?;
+            if let Some(kept) = est["stars"]["expected_kept_stars"].as_u64() {
                 est["recipe_artifact_bytes_approximate"] = json!(65_536u64);
-                est["materialized_catalog_bytes_approximate"] = json!(kept.saturating_mul(8 * 12 + 12));
+                est["materialized_catalog_bytes_approximate"] = json!(kept.saturating_mul(108));
             }
-            Err(reason) => {
-                ctx.warn("ESTIMATE_FALLBACK", format!("Using heuristic population estimate because exact isochrone analysis failed: {}", reason.message));
-                let norm: CountOrMass =
-                    serde_json::from_value(resolved["normalization"].clone()).map_err(|e| Error::invalid("/request/normalization", e.to_string()))?;
-                match norm {
-                    CountOrMass::Count { value } => {
-                        est["stars"] = json!({ "minimum": 0, "maximum": value });
-                        est["exceeds_max_stars"] = json!(value > exec.max_stars);
-                        est["catalog_bytes_upper_bound"] = json!(value * (8 * 12 + 12));
-                    }
-                    CountOrMass::CurrentMass { value, .. } => {
-                        let n = (value / 0.25).ceil() as u64;
-                        est["stars"] = json!({ "approximate": n, "note": "isochrone unavailable locally; pass an existing isochrone artifact or installed MIST grid for exact mag_limit-aware draw/keep counts" });
-                        est["exceeds_max_stars"] = json!(n > exec.max_stars);
-                        est["catalog_bytes_approximate"] = json!(n * (8 * 12 + 12));
-                    }
-                    CountOrMass::TotalMag { value, band, .. } => {
-                        est["stars"] = json!({ "note": format!("total_mag ({band} = {value}) requires resolving the isochrone locally to estimate mass and star counts") });
-                    }
-                }
-            }
-        },
+        }
         "source.catalog" => {
             let catalog: super::catalog::CatalogRequest = crate::parse_request(resolved, "/request")?;
             let (s, cost) = catalog.scan(ctx, exec.max_stars, exec.max_memory_bytes, true, true).map_err(|e| e.under("/request"))?;
@@ -574,21 +554,8 @@ pub fn estimate(ctx: &Ctx, mut req: EstimateRequest) -> Result<OpOutput> {
             let w = resolved.get("width").or_else(|| resolved.pointer("/geometry/width")).and_then(Value::as_u64).unwrap_or(0);
             let h = resolved.get("height").or_else(|| resolved.pointer("/geometry/height")).and_then(Value::as_u64).unwrap_or(0);
             est["image_pixels"] = json!(w * h);
-            est["grid_note"] = json!(
-                "Only discrete Sérsic sampling uses a grid of side 2*ceil(r_eff_pixels*num_effective_radii)+1; each cell costs 8 bytes (16 with the alias sampler)."
-            );
-            if d.id == "source.build"
-                && let Some(pop_val) = resolved.get("population").filter(|v| v.is_object() && v.get("artifact_id").is_none())
-            {
-                match try_estimate_population(ctx, pop_val, exec.max_stars) {
-                    Ok(exact) => {
-                        est["exceeds_max_stars"] = exact["exceeds_max_stars"].clone();
-                        est["stars"] = exact;
-                    }
-                    Err(reason) => {
-                        ctx.warn("ESTIMATE_FALLBACK", format!("Skipped exact inline population estimate: {}", reason.message));
-                    }
-                }
+            if d.id == "source.build" {
+                super::source::preflight(&nested, crate::parse_request(resolved, "/request")?, &mut est).map_err(|e| e.under("/request"))?;
             }
         }
         "observe.ideal" | "observe.artificial" | "image.convolve" | "image.histogram" => {
@@ -608,6 +575,8 @@ pub fn estimate(ctx: &Ctx, mut req: EstimateRequest) -> Result<OpOutput> {
         _ => {}
     }
     est["limits"] = serde_json::to_value(&exec).unwrap();
+    ctx.warnings.borrow_mut().extend(nested.warnings.into_inner());
+    ctx.data_ids.borrow_mut().extend(nested.data_ids.into_inner());
     Ok(OpOutput::new(est))
 }
 

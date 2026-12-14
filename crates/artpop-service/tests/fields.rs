@@ -184,3 +184,33 @@ fn field_catalog_rejects_duplicate_filter_aliases_before_sampling() {
     }
     assert_eq!(e.err("simulate", req)["path"], "/observations/1/bandpass");
 }
+
+#[test]
+fn generated_star_uses_the_same_subpixel_position_in_every_band() {
+    let e = Env::new("field-phase");
+    let mut r = scene();
+    r["field"] = json!({"seed":12,"stars_per_arcmin2":1,"galaxies_per_arcmin2":0,"dust_av":0});
+    r["catalog"]["sources"][0]["apparent_magnitudes"] = json!({"g":1000,"i":1000});
+    let render = |mut q: Value, sampling: &str| {
+        q["render"]["point_sampling"] = json!(sampling);
+        q["outputs"] = json!({"directory":e.path(sampling),"retain":[]});
+        let out = e.ok("simulate", q);
+        assert_eq!(out["result"]["stages"]["field"]["stars"], 1);
+        ["g", "i"].map(|band| {
+            let path = e.path(&format!("{sampling}/{band}_image.fits"));
+            let image = artpop_io::fits::read_image(std::path::Path::new(&path), None, None).unwrap().image;
+            let pixels = image.data.iter().filter(|v| **v > 0.).count();
+            let sum = image.sum();
+            let centroid = image.data.iter().enumerate().map(|(i, v)| v * i as f64).sum::<f64>() / sum;
+            (pixels, sum, centroid)
+        })
+    };
+    let nearest = render(r.clone(), "nearest");
+    let linear = render(r, "linear");
+    for i in 0..2 {
+        assert_eq!(nearest[i].0, 1);
+        assert_eq!(linear[i].0, 4);
+        assert!((linear[i].1 / nearest[i].1 - 1.).abs() < 1e-12);
+    }
+    assert!((linear[0].2 - linear[1].2).abs() < 1e-9);
+}

@@ -7,7 +7,7 @@
 //! disk I/O, and hashing by 60% while keeping every plane bit-identical on read
 //! and export.
 
-use crate::codec::{SourceLoad, image_member_owned, load_source_with, read_image};
+use crate::codec::{SourceLoad, image_member_owned, read_image, read_source_columns};
 use crate::ops::Timings;
 use crate::ops::image::{SmoothUnits, render_smooth, render_smooth_components};
 use crate::ops::imager::InstrumentSpec;
@@ -212,33 +212,39 @@ pub fn ideal(ctx: &Ctx, mut req: IdealRequest) -> Result<OpOutput> {
     super::psf::bind_reference(&mut req.psf, &req.bandpass).map_err(|e| e.under("/psf"))?;
     let t0 = std::time::Instant::now();
     let mut extra_arts = Vec::new();
-    if req.selection.is_all() {
-        let l = ctx.store().load(&req.source.artifact_id, "/source/artifact_id", &["source"])?;
-        if let Some(rs) = RecipeSource::try_load(&l)? {
-            let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            let resolved_psf = match req.psf.take() {
-                Some(spec) => Some(resolve_psf_spec(ctx, spec, rs.geometry.pixel_scale_arcsec, true, "/psf", &mut extra_arts)?.0),
-                None => None,
-            };
-            let units = SmoothUnits::Flux { zpt: req.output_zpt };
-            let r = render_recipe(
-                ctx,
-                &rs,
-                &req.source.artifact_id,
-                &req.bandpass,
-                10f64.powf(0.4 * req.output_zpt),
-                req.histogram_convention,
-                req.include_smooth.then_some(&units),
-                resolved_psf.as_ref(),
-                req.boundary,
-                req.convolution_method,
-            )?;
-            let mut out = finish_ideal(ctx, &req, r, load_ms, &rs.magnitude_system, &rs.geometry)?;
-            out.artifacts.extend(extra_arts);
-            return Ok(out);
-        }
+    let l = ctx.store().load(&req.source.artifact_id, "/source/artifact_id", &["source"])?;
+    RecipeSource::check_replay_limits(&l, &ctx.exec, ctx.exec.max_memory_bytes, "/source/artifact_id")?;
+    let recipe = RecipeSource::try_load(&l)?;
+    if req.selection.is_all()
+        && let Some(rs) = &recipe
+    {
+        let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let resolved_psf = match req.psf.take() {
+            Some(spec) => Some(resolve_psf_spec(ctx, spec, rs.geometry.pixel_scale_arcsec, true, "/psf", &mut extra_arts)?.0),
+            None => None,
+        };
+        let units = SmoothUnits::Flux { zpt: req.output_zpt };
+        let r = render_recipe(
+            ctx,
+            rs,
+            &req.source.artifact_id,
+            &req.bandpass,
+            10f64.powf(0.4 * req.output_zpt),
+            req.histogram_convention,
+            req.include_smooth.then_some(&units),
+            resolved_psf.as_ref(),
+            req.boundary,
+            req.convolution_method,
+        )?;
+        let mut out = finish_ideal(ctx, &req, r, load_ms, &rs.magnitude_system, &rs.geometry)?;
+        out.artifacts.extend(extra_arts);
+        return Ok(out);
     }
-    let s = load_source_with(ctx, &req.source.artifact_id, "/source/artifact_id", &SourceLoad::for_render(&req.bandpass, &req.selection))?;
+    let load = SourceLoad::for_render(&req.bandpass, &req.selection);
+    let s = match recipe {
+        Some(rs) => rs.materialize(&load, ctx.exec.max_grid_pixels)?,
+        None => read_source_columns(&l, &load)?,
+    };
     let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let resolved_psf = match req.psf.take() {
         Some(spec) => Some(resolve_psf_spec(ctx, spec, s.geometry.pixel_scale_arcsec, true, "/psf", &mut extra_arts)?.0),
@@ -466,37 +472,44 @@ pub fn artificial(ctx: &Ctx, mut req: ArtificialRequest) -> Result<OpOutput> {
     super::psf::bind_reference(&mut req.psf, &req.bandpass).map_err(|e| e.under("/psf"))?;
     let t0 = std::time::Instant::now();
     let mut extra_arts = Vec::new();
-    if req.selection.is_all() && !req.include_magnitude_errors {
-        let l = ctx.store().load(&req.source.artifact_id, "/source/artifact_id", &["source"])?;
-        if let Some(rs) = RecipeSource::try_load(&l)? {
-            let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
-            let resolved_psf = match req.psf.take() {
-                Some(spec) => Some(resolve_psf_spec(ctx, spec, rs.geometry.pixel_scale_arcsec, true, "/psf", &mut extra_arts)?.0),
-                None => None,
-            };
-            rs.band_index(&req.bandpass, "/bandpass")?;
-            let inst = observation_instrument(ctx, &req, &rs.magnitude_system)?;
-            let scale = inst.mag_count_scale(&req.bandpass, req.exposure_s)?;
-            let seed = ctx.seed()?;
-            let units = SmoothUnits::Counts { instrument: &inst, exposure_s: req.exposure_s, zpt: req.output_zpt };
-            let r = render_recipe(
-                ctx,
-                &rs,
-                &req.source.artifact_id,
-                &req.bandpass,
-                scale,
-                req.histogram_convention,
-                req.include_smooth.then_some(&units),
-                resolved_psf.as_ref(),
-                req.boundary,
-                req.convolution_method,
-            )?;
-            let mut out = finish_artificial(ctx, &req, r, load_ms, &rs.magnitude_system, &rs.geometry, &inst, seed, None)?;
-            out.artifacts.extend(extra_arts);
-            return Ok(out);
-        }
+    let l = ctx.store().load(&req.source.artifact_id, "/source/artifact_id", &["source"])?;
+    RecipeSource::check_replay_limits(&l, &ctx.exec, ctx.exec.max_memory_bytes, "/source/artifact_id")?;
+    let recipe = RecipeSource::try_load(&l)?;
+    if req.selection.is_all()
+        && !req.include_magnitude_errors
+        && let Some(rs) = &recipe
+    {
+        let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let resolved_psf = match req.psf.take() {
+            Some(spec) => Some(resolve_psf_spec(ctx, spec, rs.geometry.pixel_scale_arcsec, true, "/psf", &mut extra_arts)?.0),
+            None => None,
+        };
+        rs.band_index(&req.bandpass, "/bandpass")?;
+        let inst = observation_instrument(ctx, &req, &rs.magnitude_system)?;
+        let scale = inst.mag_count_scale(&req.bandpass, req.exposure_s)?;
+        let seed = ctx.seed()?;
+        let units = SmoothUnits::Counts { instrument: &inst, exposure_s: req.exposure_s, zpt: req.output_zpt };
+        let r = render_recipe(
+            ctx,
+            rs,
+            &req.source.artifact_id,
+            &req.bandpass,
+            scale,
+            req.histogram_convention,
+            req.include_smooth.then_some(&units),
+            resolved_psf.as_ref(),
+            req.boundary,
+            req.convolution_method,
+        )?;
+        let mut out = finish_artificial(ctx, &req, r, load_ms, &rs.magnitude_system, &rs.geometry, &inst, seed, None)?;
+        out.artifacts.extend(extra_arts);
+        return Ok(out);
     }
-    let s = load_source_with(ctx, &req.source.artifact_id, "/source/artifact_id", &SourceLoad::for_render(&req.bandpass, &req.selection))?;
+    let load = SourceLoad::for_render(&req.bandpass, &req.selection);
+    let s = match recipe {
+        Some(rs) => rs.materialize(&load, ctx.exec.max_grid_pixels)?,
+        None => read_source_columns(&l, &load)?,
+    };
     let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
     let resolved_psf = match req.psf.take() {
         Some(spec) => Some(resolve_psf_spec(ctx, spec, s.geometry.pixel_scale_arcsec, true, "/psf", &mut extra_arts)?.0),
