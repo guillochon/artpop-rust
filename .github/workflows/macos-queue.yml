@@ -1,0 +1,40 @@
+name: macOS queue limit
+
+on:
+  workflow_call:
+
+permissions:
+  actions: write
+
+jobs:
+  limit:
+    # Called only by the isolated macOS runs. Never cancel a required run.
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.macos_only == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - name: Cancel if GitHub cannot assign a macOS runner within five minutes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          while true; do
+            if ! job=$(gh api "$run/attempts/$GITHUB_RUN_ATTEMPT/jobs" --jq '
+              .jobs[] | select(any(.labels[]?; startswith("macos-"))) |
+              [.status, .created_at] | @tsv') || [[ -z "$job" ]]; then
+              sleep 5
+              continue
+            fi
+            read -r status created <<< "$job"
+            case "$status" in
+              queued|waiting|pending|requested) ;;
+              *) exit 0 ;;
+            esac
+            remaining=$(( $(date -d "$created" +%s) + 300 - $(date +%s) ))
+            if (( remaining <= 0 )); then
+              echo "::warning::No macOS runner after five minutes. Cancelling only this optional run."
+              gh api --method POST "$run/cancel"
+              exit 0
+            fi
+            sleep "$(( remaining < 15 ? remaining : 15 ))"
+          done

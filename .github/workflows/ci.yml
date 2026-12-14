@@ -1,28 +1,59 @@
 name: CI
+run-name: ${{ inputs.macos_only && 'Optional macOS CI' || 'CI' }} · ${{ github.ref_name }}
 
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      macos_only:
+        description: 'Run the optional macOS checks separately'
+        type: boolean
+        default: false
   schedule:
     - cron: '30 8 * * 1'
   pull_request:
     branches: [main]
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ inputs.macos_only && 'macos' || 'required' }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  queue-macos:
+    name: Request optional macOS checks
+    if: >-
+      !inputs.macos_only && (github.event_name != 'pull_request' ||
+      github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Start an independent run on this branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$BRANCH" -f macos_only=true ||
+            echo "::warning::Unable to request optional macOS CI."
+
+  macos-queue-limit:
+    if: inputs.macos_only
+    permissions:
+      actions: write
+    uses: ./.github/workflows/macos-queue.yml
+
   test:
     name: Test & Clippy (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: ${{ inputs.macos_only && 20 || 60 }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: ${{ fromJSON(inputs.macos_only && '["macos-latest"]' || '["ubuntu-latest","windows-latest"]') }}
 
     steps:
       - uses: actions/checkout@v4

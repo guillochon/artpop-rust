@@ -1,4 +1,5 @@
 name: Release
+run-name: ${{ inputs.macos_only && 'macOS packages' || 'Release' }} ${{ inputs.tag || github.ref_name }}
 
 on:
   push:
@@ -10,13 +11,17 @@ on:
         description: 'Existing release tag to build & publish (e.g. v0.2.0)'
         required: true
         type: string
+      macos_only:
+        description: 'Add macOS packages to an existing release'
+        type: boolean
+        default: false
       publish_pypi:
         description: 'Publish wheels and sdist to PyPI'
         required: false
         default: true
         type: boolean
       dry_run:
-        description: 'Build and verify all wheels and archives without publishing to GitHub Releases or PyPI'
+        description: 'Build and verify the selected packages without publishing'
         required: false
         default: false
         type: boolean
@@ -74,6 +79,7 @@ jobs:
 
   build:
     name: Build wheel & archive (${{ matrix.name }})
+    if: ${{ !inputs.macos_only }}
     needs: validate
     runs-on: ${{ matrix.os }}
     strategy:
@@ -94,13 +100,6 @@ jobs:
             manylinux: 2_28
             rust_targets: ""
             extra_target: ""
-          - name: macos
-            os: macos-15
-            target: aarch64-apple-darwin
-            maturin_target: ""
-            manylinux: ""
-            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
-            extra_target: x86_64-apple-darwin
           - name: windows-x86_64
             os: windows-latest
             target: x86_64-pc-windows-msvc
@@ -109,7 +108,7 @@ jobs:
             rust_targets: x86_64-pc-windows-msvc
             extra_target: ""
 
-    steps:
+    steps: &build_wheel
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.validate.outputs.tag }}
@@ -192,12 +191,14 @@ jobs:
       - name: Upload wheel(s)
         uses: actions/upload-artifact@v4
         with:
+          if-no-files-found: error
           name: wheels-${{ matrix.name }}
           path: dist-wheels/*.whl
 
       - name: Upload release archive(s)
         uses: actions/upload-artifact@v4
         with:
+          if-no-files-found: error
           name: release-${{ matrix.name }}
           path: |
             dist-archives/artpop-rust-*.tar.gz
@@ -205,7 +206,33 @@ jobs:
             dist-archives/artpop-rust-*.zip
             dist-archives/artpop-rust-*.zip.sha256
 
+  macos-queue-limit:
+    if: inputs.macos_only
+    needs: validate
+    permissions:
+      actions: write
+    uses: ./.github/workflows/macos-queue.yml
+
+  build-macos:
+    timeout-minutes: 20
+    name: Build macOS wheels and archives
+    if: inputs.macos_only
+    needs: validate
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - name: macos
+            os: macos-15
+            target: aarch64-apple-darwin
+            maturin_target: ""
+            manylinux: ""
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            extra_target: x86_64-apple-darwin
+    steps: *build_wheel
+
   build-sdist:
+    if: ${{ !inputs.macos_only }}
     name: Build source distribution
     needs: validate
     runs-on: ubuntu-latest
@@ -228,13 +255,18 @@ jobs:
       - name: Upload sdist
         uses: actions/upload-artifact@v4
         with:
+          if-no-files-found: error
           name: wheels-sdist
           path: dist/*.tar.gz
 
   publish:
     name: Publish GitHub Release
-    needs: [validate, build, build-sdist]
-    if: needs.validate.outputs.dry_run != 'true'
+    needs: [validate, build, build-sdist, build-macos]
+    # The two build paths are mutually exclusive. Require every selected job.
+    if: >-
+      !cancelled() && needs.validate.result == 'success' && needs.validate.outputs.dry_run != 'true' &&
+      ((inputs.macos_only && needs.build-macos.result == 'success') ||
+       (!inputs.macos_only && needs.build.result == 'success' && needs.build-sdist.result == 'success'))
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -271,7 +303,21 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.validate.outputs.tag }}
           REPO: ${{ github.repository }}
+          MACOS_ONLY: ${{ inputs.macos_only }}
         run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            # Preserve checksums from the other platform build, including on retries.
+            gh release download "${TAG}" -p SHA256SUMS.txt -o previous.txt
+            awk '!seen[$2]++' release-artifacts/SHA256SUMS.txt previous.txt | sort -k2 > SHA256SUMS.txt
+            rm release-artifacts/SHA256SUMS.txt
+            gh release upload "${TAG}" release-artifacts/* --clobber
+            gh release upload "${TAG}" SHA256SUMS.txt --clobber
+            exit 0
+          fi
+          if [ "$MACOS_ONLY" = true ]; then
+            echo "::error::The main release must exist before adding macOS packages."
+            exit 1
+          fi
           NOTES=$(cat <<EOF
           ## Install \`artpop-rust\` ${TAG}
 
@@ -303,25 +349,24 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/${REPO}/${TAG}/install.sh | sh -s -- --version ${TAG}
           \`\`\`
 
+          macOS packages are built separately when runners are available. Check the assets below for your platform.
+
           ### Checksums
           Verify the release archives against \`SHA256SUMS.txt\`. Native Python wheels (\`.whl\`) and sdist are also attached below.
           EOF
           )
-          if gh release view "${TAG}" >/dev/null 2>&1; then
-            gh release upload "${TAG}" release-artifacts/* --clobber
-          else
-            gh release create "${TAG}" release-artifacts/* \
-              --target "$(git rev-parse HEAD)" \
-              --verify-tag \
-              --title "artpop-rust ${TAG}" \
-              --notes "${NOTES}" \
-              --generate-notes
-          fi
+          gh release create "${TAG}" release-artifacts/* \
+            --target "$(git rev-parse HEAD)" \
+            --verify-tag \
+            --title "artpop-rust ${TAG}" \
+            --notes "${NOTES}" \
+            --generate-notes
 
   publish-pypi:
     name: Publish to PyPI
-    needs: [validate, build, build-sdist]
-    if: needs.validate.outputs.dry_run != 'true' && needs.validate.outputs.publish_pypi == 'true'
+    needs: [validate, publish]
+    if: >-
+      !cancelled() && needs.publish.result == 'success' && needs.validate.outputs.publish_pypi == 'true'
     runs-on: ubuntu-latest
     permissions:
       id-token: write
@@ -337,3 +382,23 @@ jobs:
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist
+
+  queue-macos:
+    name: Request optional macOS packages
+    needs: [validate, publish, publish-pypi]
+    if: >-
+      !cancelled() && !inputs.macos_only && needs.publish.result == 'success' &&
+      (needs.publish-pypi.result == 'success' || needs.validate.outputs.publish_pypi != 'true')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Start a separate run for the same tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          PYPI: ${{ needs.validate.outputs.publish_pypi }}
+        run: |
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" \
+            -f tag="$TAG" -f macos_only=true -f publish_pypi="$PYPI" ||
+            echo "::warning::Dispatch release.yml manually for $TAG with macos_only enabled."

@@ -27,7 +27,7 @@ The binary embeds `skills/*/SKILL.md`. Optional scripts are available in the rep
 
 ## Releases
 
-Cut releases from a clean, up-to-date `main` after CI passes.
+Cut releases from a clean, up-to-date `main` after CI passes. CI requests macOS separately for pushes to main and same-repository PRs. Optional macOS runs cancel after five minutes in the queue and allow 20 minutes for execution.
 
 ```bash
 git checkout main && git pull --ff-only origin main
@@ -35,7 +35,8 @@ tools/release.sh <patch|minor|major|X.Y.Z> --dry-run
 tools/release.sh <patch|minor|major|X.Y.Z>
 ```
 
-`tools/release.sh` bumps `Cargo.toml` + `Cargo.lock` (unless tagging the current version), runs clippy and tests (`--locked`), commits, creates annotated tag `vX.Y.Z`, and pushes atomically to trigger `.github/workflows/release.yml` (5-target binaries, `SHA256SUMS.txt`, and PyPI wheels/sdist).
+`tools/release.sh` checks the version, runs Clippy and tests, then pushes the commit and tag together. The [release workflow](.github/workflows/release.yml) publishes Linux, Windows and the source distribution to GitHub and PyPI. A separate run adds both macOS architectures when a runner is available.
 
-- Re-run a failed release job via GitHub Actions or `workflow_dispatch` with the existing `vX.Y.Z` tag for transient runner/network failures; code fixes require a new `patch` tag.
+- Retry a transient failure in the affected run. To add missing macOS packages manually, dispatch the release workflow from `main` with the existing tag and `macos_only` enabled. Keep the original PyPI setting.
+- For code fixes, cut a new patch release.
 - Never force-move a published tag; cut a `patch` release instead.
