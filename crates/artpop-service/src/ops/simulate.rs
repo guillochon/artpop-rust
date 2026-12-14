@@ -7,7 +7,7 @@
 //! concurrently, and support `outputs.retain` to optionally skip persisting
 //! intermediate artifacts when only final products/exports are needed.
 
-use crate::codec::{SourceData, SourceLoad, load_source_with};
+use crate::codec::{SourceData, SourceLoad, read_source_columns};
 use crate::ops::Timings;
 use crate::ops::catalog::{self, CatalogRequest};
 use crate::ops::artifact::{export_fits_slice_in_memory, stream_recipe_population_csv, write_atomic};
@@ -85,16 +85,14 @@ pub enum RenderKind {
 fn zpt27() -> f64 {
     27.0
 }
-fn wrap() -> Boundary {
-    Boundary::Wrap
-}
 
 #[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RenderSpec {
     pub kind: RenderKind,
-    #[serde(default = "wrap")]
-    pub boundary: Boundary,
+    /// Default to zero padding for a telescope preset, wrap otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boundary: Option<Boundary>,
     #[serde(default = "zpt27")]
     pub output_zpt: f64,
 }
@@ -138,7 +136,7 @@ pub struct SimulateRgbSpec {
     /// Output PNG filename inside `outputs.directory` (default: `"composite.png"`).
     #[serde(default = "default_rgb_filename")]
     pub filename: String,
-    /// Named rendering preset (`cluster`, `galaxy`, `wide_mosaic`, `lupton`; default: `galaxy`).
+    /// Named rendering preset (`balanced`, `cluster`, `galaxy`, `wide_mosaic`, `lupton`; default: `galaxy`).
     #[serde(default = "default_rgb_preset")]
     pub preset: RgbPreset,
     /// Optional ordered subset of observed bandpasses to composite (default: all observations).
@@ -259,13 +257,22 @@ pub struct OutputsSpec {
 pub struct RunRequest {
     pub population: PopulationRequest,
     pub source: SourceSpec,
-    /// Shared PSF (analytic spec or imported PSF artifact); `pixel_scale_arcsec` defaults to source geometry's.
+    /// Optional AB field stars, galaxies, CSV overlays and patchy foreground extinction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<super::field::FieldSpec>,
+    /// Shared PSF (analytic, per-band reference or imported PSF artifact); `pixel_scale_arcsec` defaults to source geometry's.
     #[serde(default)]
     pub psf: Option<PsfSpec>,
     #[serde(default)]
     pub instrument: Option<InstrumentSpec>,
+    /// Telescope calibration, sky, plate scale and per-band PSFs. Replaces instrument.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telescope: Option<super::telescope::Preset>,
+    #[serde(default)]
     pub observations: Vec<ObservationSpec>,
-    pub render: RenderSpec,
+    /// Telescope presets default to an artificial exposure and a zero-padded boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render: Option<RenderSpec>,
     #[serde(default)]
     pub outputs: OutputsSpec,
 }
@@ -294,12 +301,21 @@ impl<'de> Deserialize<'de> for SceneInput {
 pub struct SceneRequest {
     /// A source artifact ID or an inline source.catalog request (geometry and rows or csv).
     pub source: SceneInput,
+    /// Optional AB field stars, galaxies, CSV overlays and patchy foreground extinction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<super::field::FieldSpec>,
     #[serde(default)]
     pub psf: Option<PsfSpec>,
     #[serde(default)]
     pub instrument: Option<InstrumentSpec>,
+    /// Telescope calibration, sky, plate scale and per-band PSFs. Replaces instrument.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telescope: Option<super::telescope::Preset>,
+    #[serde(default)]
     pub observations: Vec<ObservationSpec>,
-    pub render: RenderSpec,
+    /// Telescope presets default to an artificial exposure and a zero-padded boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render: Option<RenderSpec>,
     /// As in simulate.run, excluding population CSV exports and population/isochrone retention.
     #[serde(default)]
     pub outputs: OutputsSpec,
@@ -307,10 +323,13 @@ pub struct SceneRequest {
 
 enum Input {
     Population(Box<(PopulationRequest, SourceSpec)>),
-    Scene(SceneInput),
+    Catalog(Box<CatalogRequest>),
+    Stored(Box<crate::store::Loaded>),
 }
 
 struct Plan {
+    field: Option<super::field::FieldSpec>,
+    telescope: Option<super::telescope::Preset>,
     input: Input,
     psf: Option<PsfSpec>,
     instrument: Option<InstrumentSpec>,
@@ -325,32 +344,65 @@ enum PreparedSource {
 }
 
 pub fn run(ctx: &Ctx, req: RunRequest) -> Result<OpOutput> {
-    render_plan(ctx, population_plan(req), false)
+    render_plan(ctx, population_plan(req)?, Action::Render)
 }
 
-fn population_plan(req: RunRequest) -> Plan {
-    let RunRequest { population, source, psf, instrument, observations, render, outputs } = req;
-    Plan { input: Input::Population(Box::new((population, source))), psf, instrument, observations, render, outputs }
+fn resolve_render(render: Option<RenderSpec>, telescope: bool) -> Result<RenderSpec> {
+    match render {
+        Some(r) => Ok(r),
+        None if telescope => Ok(RenderSpec { kind: RenderKind::Artificial, boundary: None, output_zpt: zpt27() }),
+        None => Err(Error::invalid("/render", "Supply a render specification or telescope preset.")),
+    }
+}
+
+impl RunRequest {
+    pub(crate) fn bind_filters(&mut self) -> Result<()> {
+        if let Some(preset) = &mut self.telescope {
+            preset.bind_columns(Some((&mut self.population, &mut self.source)), &mut self.observations, &mut self.outputs, None)?;
+        }
+        Ok(())
+    }
+}
+
+fn population_plan(mut req: RunRequest) -> Result<Plan> {
+    req.bind_filters()?;
+    let RunRequest { population, source, field, psf, instrument, observations, render, outputs, telescope } = req;
+    let render = resolve_render(render, telescope.is_some())?;
+    Ok(Plan { field, input: Input::Population(Box::new((population, source))), psf, instrument, observations, render, outputs, telescope })
 }
 
 pub fn scene(ctx: &Ctx, req: SceneRequest) -> Result<OpOutput> {
-    render_plan(ctx, scene_plan(req)?, false)
+    render_plan(ctx, scene_plan(ctx, req)?, Action::Render)
 }
 
-pub(super) fn preflight(ctx: &Ctx, op: &str, v: Value) -> Result<()> {
-    let plan = if op == "simulate.scene" { scene_plan(crate::parse_request(v, "")?)? } else { population_plan(crate::parse_request(v, "")?) };
-    render_plan(ctx, plan, true).map(|_| ())
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Action { Render, Validate, Estimate }
+
+pub(super) fn preflight(ctx: &Ctx, op: &str, v: Value, action: Action) -> Result<Value> {
+    let plan = if op == "simulate.scene" { scene_plan(ctx, crate::parse_request(v, "")?)? } else { population_plan(crate::parse_request(v, "")?)? };
+    render_plan(ctx, plan, action).map(|out| out.result)
 }
 
-fn scene_plan(req: SceneRequest) -> Result<Plan> {
-    let SceneRequest { source, psf, instrument, observations, render, outputs } = req;
+fn scene_plan(ctx: &Ctx, req: SceneRequest) -> Result<Plan> {
+    let SceneRequest { source, field, psf, instrument, observations, render, outputs, telescope } = req;
+    let render = resolve_render(render, telescope.is_some())?;
     if outputs.export_formats.contains(&ExportKind::Csv) {
         return Err(Error::invalid("/outputs/export_formats", "Population CSV export is only available with simulate.run."));
     }
     if outputs.retain.as_ref().is_some_and(|v| v.iter().any(|k| matches!(k, RetainKind::Isochrone | RetainKind::Population))) {
         return Err(Error::invalid("/outputs/retain", "A scene can retain source, psf and observations."));
     }
-    Ok(Plan { input: Input::Scene(source), psf, instrument, observations, render, outputs })
+    // Retain one manifest across filter binding, geometry checks and loading.
+    // A large catalog can carry thousands of component descriptions.
+    let input = match source {
+        SceneInput::Catalog(c) => Input::Catalog(c),
+        SceneInput::Artifact(a) => {
+            let source = ctx.store().load(&a.artifact_id, "/source/artifact_id", &["source"])?;
+            RecipeSource::check_replay_limit(&source, ctx.exec.max_stars)?;
+            Input::Stored(Box::new(source))
+        }
+    };
+    Ok(Plan { field, input, psf, instrument, observations, render, outputs, telescope })
 }
 
 fn prepare_population(
@@ -468,18 +520,108 @@ fn prepare_population(
     Ok((PreparedSource::Recipe(Box::new(rs), prep_spatial), src_id, rp, pop_ref))
 }
 
-fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput> {
+/// Read only the metadata needed for camera binding and early checks.
+/// Native MIST columns and missing zero points can change the final system.
+struct Photometry {
+    bands: Option<Vec<String>>,
+    system: Option<String>,
+}
+
+impl Input {
+    fn photometry(&self, ctx: &Ctx) -> Result<Photometry> {
+        use super::population::IsochroneInput;
+        let (bands, system) = match self {
+            Input::Population(build) => match &build.0.isochrone {
+                IsochroneInput::Artifact(a) => {
+                    let iso = ctx.store().load(&a.artifact_id, "/population/isochrone/artifact_id", &["isochrone"])?;
+                    (Some(iso.meta("filters")?), Some(iso.meta("magnitude_system")?))
+                }
+                IsochroneInput::Mist(m) => {
+                    let fixed = !m.magnitude_system.eq_ignore_ascii_case("native")
+                        && m.missing_zeropoint == super::isochrone::MissingZeropoint::Error;
+                    (m.filters.clone(), fixed.then(|| m.magnitude_system.clone()))
+                }
+            },
+            Input::Catalog(c) => {
+                let bands = c.rows.as_ref().and_then(|r| r.first()).map(|r| r.mags.keys().cloned().collect())
+                    .or_else(|| c.csv.as_ref().map(|v| v.magnitude_columns.keys().cloned().collect()));
+                (bands, Some(c.magnitude_system.clone()))
+            }
+            Input::Stored(source) => (Some(source.meta("bands")?), Some(source.meta("magnitude_system")?)),
+        };
+        Ok(Photometry { bands, system })
+    }
+}
+
+fn check_photometry(system: &str, field: bool, telescope: bool) -> Result<()> {
+    if !system.eq_ignore_ascii_case("AB") {
+        if field {
+            return Err(Error::new(artpop_core::ErrorCode::UnitMismatch, "A field requires a source in AB magnitudes.").at("/field"));
+        }
+        if telescope && system != "unspecified" {
+            return Err(Error::new(artpop_core::ErrorCode::UnitMismatch,
+                "Telescope calibrations use AB magnitudes. Supply source photometry in AB.").at("/telescope"));
+        }
+    }
+    Ok(())
+}
+
+// Resolve band names before constructing per-band PSFs. MIST short names
+// were expanded by population_plan, so only bind against imported columns.
+fn resolve_optics(ctx: &Ctx, req: &mut Plan, available: Option<&[String]>) -> Result<Option<Value>> {
+    let mut telescope_stage = None;
+    if let Some(telescope) = &mut req.telescope {
+        if let Some(names) = available
+            && !matches!(&req.input, Input::Population(p) if matches!(p.0.isochrone, super::population::IsochroneInput::Mist(_)))
+        {
+            let pop = match &mut req.input {
+                Input::Population(build) => Some((&mut build.0, &mut build.1)),
+                _ => None,
+            };
+            telescope.bind_columns(pop, &mut req.observations, &mut req.outputs, Some(names))?;
+        }
+        let (scale, stage) = telescope.apply(ctx, &mut req.observations, &mut req.instrument, req.psf.is_some())?;
+        match &mut req.input {
+            Input::Population(build) => { build.1.geometry.pixel_scale_arcsec.get_or_insert(scale); }
+            Input::Catalog(c) => { c.geometry.pixel_scale_arcsec.get_or_insert(scale); }
+            Input::Stored(_) => (),
+        }
+        if let Some(csv) = req.field.as_mut().and_then(|f| f.csv.as_mut()) {
+            telescope.bind_field_csv(csv, &req.observations)?;
+        }
+        telescope_stage = Some(stage);
+    }
+    // A top-level reference is a template. Materialize it once per actual
+    // observation, respecting any more specific per-band PSF override.
+    let reference = if matches!(req.psf, Some(PsfSpec::Build(super::psf::BuildRequest::Reference(_)))) {
+        req.psf.take()
+    } else { None };
+    for (i, obs) in req.observations.iter_mut().enumerate() {
+        if obs.psf.is_none() && let Some(PsfSpec::Build(super::psf::BuildRequest::Reference(template))) = &reference {
+            obs.psf = Some(PsfSpec::Build(super::psf::BuildRequest::Reference(template.clone())));
+        }
+        super::psf::bind_reference(&mut obs.psf, &obs.bandpass)
+            .map_err(|e| e.under(&format!("/observations/{i}/psf")))?;
+    }
+    Ok(telescope_stage)
+}
+
+fn render_plan(ctx: &Ctx, mut req: Plan, action: Action) -> Result<OpOutput> {
+    let validate_only = action != Action::Render;
+    let photometry = req.input.photometry(ctx)?;
+    let mut telescope_stage = resolve_optics(ctx, &mut req, photometry.bands.as_deref())?;
     let stored_geometry: Geometry;
     let (geometry, source_spec) = match &req.input {
         Input::Population(build) => (&build.1.geometry, Some(&build.1)),
-        Input::Scene(SceneInput::Catalog(c)) => (&c.geometry, None),
-        Input::Scene(SceneInput::Artifact(a)) => {
-            let source = ctx.store().load(&a.artifact_id, "/source/artifact_id", &["source"])?;
-            RecipeSource::check_replay_limit(&source, ctx.exec.max_stars)?;
+        Input::Catalog(c) => (&c.geometry, None),
+        Input::Stored(source) => {
             stored_geometry = source.meta("geometry")?;
             (&stored_geometry, None)
         }
     };
+    if let Some(stage) = telescope_stage.as_mut() {
+        stage["pixel_scale_arcsec"] = json!(geometry.pixel_scale("/source/geometry")?);
+    }
     if req.observations.is_empty() {
         return Err(Error::invalid("/observations", "Give at least one observation."));
     }
@@ -609,6 +751,31 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
             return Err(Error::invalid(&format!("/observations/{i}/exposure_s"), "Artificial observations need a positive exposure_s."));
         }
     }
+    // PSFs stay in memory together through the per-band render. Count a
+    // shared kernel once and each independently built or loaded override.
+    let kernel_bytes = |spec: &Option<PsfSpec>| match spec {
+        Some(PsfSpec::Build(psf)) => super::psf::preflight(ctx, psf, geometry.pixel_scale_arcsec),
+        Some(PsfSpec::Artifact(a)) => {
+            let l = ctx.store().load(&a.artifact_id, "/artifact_id", &["psf"])?;
+            Ok(l.meta::<u64>("width")?.saturating_mul(l.meta("height")?).saturating_mul(8))
+        }
+        None => Ok(0),
+    };
+    let mut psf_bytes = kernel_bytes(&req.psf).map_err(|e| e.under("/psf"))?;
+    for (i, obs) in req.observations.iter().enumerate() {
+        let bytes = kernel_bytes(&obs.psf).map_err(|e| e.under(&format!("/observations/{i}/psf")))?;
+        psf_bytes = psf_bytes.saturating_add(bytes);
+    }
+    let available = (ctx.exec.max_memory_bytes - working_image_bytes).checked_sub(psf_bytes)
+        .ok_or_else(|| Error::new(artpop_core::ErrorCode::ResourceLimit,
+            "Band images and PSFs together exceed execution.max_memory_bytes.").at("/observations"))?;
+    let calibrated = telescope_stage.is_some() && req.render.kind == RenderKind::Artificial;
+    if let Some(system) = &photometry.system {
+        check_photometry(system, req.field.is_some(), calibrated)?;
+    }
+    let field = req.field.take().map(|f| {
+        f.prepare(ctx, geometry, &req.observations, telescope_stage.as_ref(), validate_only, available)
+    }).transpose()?;
     // Resolve output directory and preflight `overwrite: false` BEFORE running heavy simulation stages.
     let out_dir_path: Option<(String, PathBuf)> = match &req.outputs.directory {
         Some(raw) => Some((raw.clone(), ctx.read_path(raw, "/outputs/directory")?)),
@@ -753,36 +920,37 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
     };
 
     if validate_only {
-        let validate_psf = |spec: &Option<PsfSpec>| match spec {
-            Some(PsfSpec::Build(psf)) => super::psf::preflight(ctx, psf, geometry.pixel_scale_arcsec),
-            Some(PsfSpec::Artifact(a)) => ctx.store().load(&a.artifact_id, "/artifact_id", &["psf"]).map(|_| ()),
-            None => Ok(()),
-        };
-        validate_psf(&req.psf).map_err(|e| e.under("/psf"))?;
-        for (i, obs) in req.observations.iter().enumerate() {
-            validate_psf(&obs.psf).map_err(|e| e.under(&format!("/observations/{i}/psf")))?;
-        }
-        let bands = match req.input {
+        let mut estimate = json!({
+            "image_pixels": pixels, "num_bands": num_bands,
+            "working_image_bytes": working_image_bytes, "working_psf_bytes": psf_bytes,
+        });
+        match req.input {
             Input::Population(build) => {
                 let (pop, source) = *build;
                 super::source::preflight_spatial(&source.spatial_model, &source.geometry, source.offset_pixels, source.outside, &pop, ctx.exec.max_grid_pixels)
                     .map_err(|e| if e.path.as_deref().is_some_and(|p| p.starts_with("/population")) { e } else { e.under("/source") })?;
-                match pop.isochrone {
-                    super::population::IsochroneInput::Mist(m) => m.filters,
-                    _ => None,
+                if action == Action::Estimate {
+                    super::system::estimate_simulation_stars(ctx, &pop, &mut estimate);
                 }
             }
-            Input::Scene(SceneInput::Catalog(c)) => Some(c.prepare(ctx, ctx.exec.max_stars).map_err(|e| e.under("/source"))?.bands),
-            Input::Scene(SceneInput::Artifact(a)) => Some(ctx.store().load(&a.artifact_id, "/source/artifact_id", &["source"])?.meta("bands")?),
-        };
-        if let Some(bands) = bands {
+            Input::Catalog(c) => {
+                let catalog = c.prepare(ctx, ctx.exec.max_stars).map_err(|e| e.under("/source"))?;
+                estimate["catalog_rows_retained"] = json!(catalog.components.len());
+            }
+            Input::Stored(_) => estimate["catalog_rows_retained"] = Value::Null,
+        }
+        if let Some(bands) = photometry.bands {
             for (i, obs) in req.observations.iter().enumerate() {
                 if artpop_core::filters::find_band(&bands, &obs.bandpass).is_none() {
                     return Err(Error::unknown_filter(&format!("/observations/{i}/bandpass"), &obs.bandpass, &bands));
                 }
             }
         }
-        return Ok(OpOutput::default());
+        if let Some(f) = field {
+            estimate["field"] = json!({"stars":f.info["stars"], "galaxies":f.info["galaxies"], "area_arcmin2":f.info["area_arcmin2"],
+                "csv_rows":f.info["csv"]["rows"], "working_bytes_estimate":f.info["working_bytes_estimate"]});
+        }
+        return Ok(OpOutput::new(estimate));
     }
 
     let retain_all = req.outputs.retain.is_none();
@@ -791,14 +959,17 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
     let mut artifacts = Vec::new();
     let mut stages = serde_json::Map::new();
 
-    let is_scene = matches!(req.input, Input::Scene(_));
+    if let Some(stage) = telescope_stage {
+        stages.insert("telescope".into(), stage);
+    }
+    let is_scene = !matches!(req.input, Input::Population(_));
     let (prepared, src_id, population_output) = match req.input {
         Input::Population(build) => {
             let (mut pop, source) = *build;
             let (prepared, id, rp, pop_id) = prepare_population(ctx, &mut pop, &source, &req.observations, retains, &mut stages, &mut artifacts)?;
             (prepared, id, Some((rp, pop_id)))
         }
-        Input::Scene(SceneInput::Catalog(c)) => {
+        Input::Catalog(c) => {
             let s = c.prepare(ctx, ctx.exec.max_stars).map_err(|e| e.under("/source"))?;
             let mut summary = catalog::summary(&s);
             let id = if retains(RetainKind::Source) {
@@ -812,16 +983,15 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
             stages.insert("source".into(), summary);
             (PreparedSource::Catalog(Box::new(s)), id, None)
         }
-        Input::Scene(SceneInput::Artifact(a)) => {
-            let id = a.artifact_id;
-            let l = ctx.store().load(&id, "/source/artifact_id", &["source"])?;
-            let (prepared, mut summary) = if let Some(rs) = RecipeSource::try_load(&l)? {
+        Input::Stored(source) => {
+            let id = source.manifest.artifact_id.clone();
+            let (prepared, mut summary) = if let Some(rs) = RecipeSource::try_load(&source)? {
                 let prep = rs.recipe.spatial.prepare(rs.grid_weights.as_ref(), ctx.exec.max_grid_pixels)?;
                 let summary = recipe_source_summary(&rs);
                 (PreparedSource::Recipe(Box::new(rs), prep), summary)
             } else {
                 let load = SourceLoad { bands: Some(req.observations.iter().map(|o| o.bandpass.clone()).collect()), ..Default::default() };
-                let s = load_source_with(ctx, &id, "/source/artifact_id", &load)?;
+                let s = read_source_columns(&source, &load)?;
                 let summary = catalog::summary(&s);
                 (PreparedSource::Catalog(Box::new(s)), summary)
             };
@@ -835,6 +1005,13 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
         PreparedSource::Catalog(s) => (&s.geometry, s.magnitude_system.as_str(), &s.bands, &s.smooth),
     };
 
+    // A MIST request can resolve to native or mixed photometry. Always
+    // inspect the actual system before fetching optics or adding AB light.
+    check_photometry(magnitude_system, field.is_some(), calibrated)?;
+    if let Some(f) = &field {
+        stages.insert("field".into(), f.info.clone());
+    }
+
     // 3. PSF(s): resolve shared PSF (analytic or imported artifact) plus any per-band overrides.
     let psf_in_mem: Option<(String, Image, Value)> = match req.psf.take() {
         Some(spec) => {
@@ -844,11 +1021,15 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
         }
         None => None,
     };
+    let mut reference_stages = Vec::new();
     let mut per_band_psfs: Vec<Option<(String, Image, Value)>> = Vec::with_capacity(req.observations.len());
     for (i, obs) in req.observations.iter_mut().enumerate() {
         let band_psf = match obs.psf.take() {
             Some(spec) => {
-                let (resolved, _) = resolve_psf_spec(ctx, spec, geometry.pixel_scale_arcsec, retains(RetainKind::Psf), &format!("/observations/{i}/psf"), &mut artifacts)?;
+                let (resolved, stage) = resolve_psf_spec(ctx, spec, geometry.pixel_scale_arcsec, retains(RetainKind::Psf), &format!("/observations/{i}/psf"), &mut artifacts)?;
+                if stage["kind"] == "reference" {
+                    reference_stages.push(json!({"bandpass":obs.bandpass,"psf":stage}));
+                }
                 Some(resolved)
             }
             None => None,
@@ -856,6 +1037,9 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
         per_band_psfs.push(band_psf);
     }
 
+    if !reference_stages.is_empty() {
+        stages.insert("reference_psfs".into(), Value::Array(reference_stages));
+    }
     let retain_obs = retains(RetainKind::Observations);
 
     // 4. Fused multi-band deposition (draws positions, masses, and isochrone
@@ -981,7 +1165,7 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
     let include_variance = req.outputs.include_variance;
     let overwrite = req.outputs.overwrite;
     let output_zpt = req.render.output_zpt;
-    let boundary = req.render.boundary;
+    let boundary = req.render.boundary.unwrap_or(if req.telescope.is_some() { Boundary::Fill } else { Boundary::Wrap });
     let render_kind = req.render.kind;
 
     let inline_meta_ref = inline_meta.as_ref();
@@ -1008,19 +1192,31 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
 
             let mut band_arts = Vec::new();
             let kernel = per_band_ref[i].as_ref().or(psf_ref);
-            let edge = if render_kind == RenderKind::Artificial && (st.deposited > 0 || inline_meta_ref.is_some()) {
-                kernel.map_or(0.0, |(_, k, _)| super::observe::point_edge_signal(&img, k))
+            // Attribute the light already in this frame, before the common
+            // extinction screen and PSF. Include source.inline_stars in the target.
+            let mut target_signal = st.deposited_signal;
+            let mut field_signal = 0.;
+            if let Some(f) = &field {
+                if inline_meta_ref.is_some() {
+                    target_signal = img.sum();
+                }
+                field_signal = f.points(i, &obs.bandpass, band_specs[i].1, &mut img)?;
+            }
+            let edge = if render_kind == RenderKind::Artificial && (st.deposited > 0 || inline_meta_ref.is_some() || field.is_some()) {
+                kernel.map_or(0.0, |(_, k, meta)| {
+                    let peak = field.as_ref().and_then(|f| f.screened_peak(i, &img));
+                    super::observe::point_edge_signal(&img, k, meta, peak)
+                })
             } else { 0.0 };
-            let smooth = match render_kind {
-                RenderKind::Ideal => {
-                    let units = SmoothUnits::Flux { zpt: output_zpt };
-                    render_smooth_components(store, smooth_components, geometry, &obs.bandpass, None, &units, &mut img).map_err(|e| e.under(&p))?
-                }
-                RenderKind::Artificial => {
-                    let units = SmoothUnits::Counts { instrument: inst_built.as_ref().unwrap(), exposure_s: obs.exposure_s.unwrap(), zpt: output_zpt };
-                    render_smooth_components(store, smooth_components, geometry, &obs.bandpass, None, &units, &mut img).map_err(|e| e.under(&p))?
-                }
+            let units = match render_kind {
+                RenderKind::Ideal => SmoothUnits::Flux { zpt: output_zpt },
+                RenderKind::Artificial => SmoothUnits::Counts { instrument: inst_built.as_ref().unwrap(), exposure_s: obs.exposure_s.unwrap(), zpt: output_zpt },
             };
+            let smooth = render_smooth_components(store, smooth_components, geometry, &obs.bandpass, None, &units, &mut img).map_err(|e| e.under(&p))?;
+            if let Some(f) = &field {
+                target_signal += super::field::smooth_flux(&smooth);
+                field_signal += f.finish(store, i, &obs.bandpass, &units, &mut img).map_err(|e| e.under("/field"))?;
+            }
             timings.lap("smooth");
 
             let mut inputs = vec![src_id.clone()];
@@ -1052,6 +1248,9 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
                         "boundary": boundary,
                         "planes": { "image": unit },
                     });
+                    if let Some(f) = &field {
+                        meta["field"] = f.info.clone();
+                    }
                     if let Some(im) = inline_meta_ref {
                         meta["inline_stars"] = im.clone();
                     }
@@ -1132,6 +1331,9 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
                         "noise": { "poisson": artpop_core::rng::POISSON_ALGORITHM, "normal": artpop_core::rng::NORMAL_ALGORITHM, "blocks": artpop_core::rng::BLOCK_ALGORITHM, "streams": ["observe.shot_noise/<band>/block<k>", "observe.read_noise/<band>/block<k>"] },
                         "planes": planes,
                     });
+                    if let Some(f) = &field {
+                        meta["field"] = f.info.clone();
+                    }
                     if let Some(im) = inline_meta_ref {
                         meta["inline_stars"] = im.clone();
                     }
@@ -1180,12 +1382,16 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
                 }
             };
 
+            if field.is_some() {
+                let total = target_signal + field_signal;
+                summary["field_flux_fraction_before_dust"] = json!((total > 0.).then(|| field_signal / total));
+            }
             // Large field catalogs can have tens of thousands of profiles.
             // Keep complete per-object diagnostics in retained observations.
             if is_scene && smooth.len() > 100 {
                 summary.as_object_mut().unwrap().remove("smooth_components");
                 summary["num_smooth_components"] = json!(smooth.len());
-                summary["smooth_flux_in_frame"] = json!(smooth.iter().filter_map(|v| v["captured_in_frame"].as_f64()).sum::<f64>());
+                summary["smooth_flux_in_frame"] = json!(super::field::smooth_flux(&smooth));
             }
             let mut entry = json!({ "bandpass": obs.bandpass, "observation_artifact_id": oid, "summary": summary });
             let keep_plane = |name: &str, default_on: bool| -> bool {
@@ -1303,6 +1509,18 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
         observations.push(band.entry);
         artifacts.extend(band.artifacts);
         rgb_planes.push(band.rgb);
+    }
+
+    if field.is_some() {
+        let dominant: Vec<_> = observations.iter().filter_map(|obs| {
+            let fraction = obs["summary"]["field_flux_fraction_before_dust"].as_f64()?;
+            (fraction > 0.8).then(|| format!("{} ({:.1}%)", obs["bandpass"].as_str().unwrap(), 100. * fraction))
+        }).collect();
+        if !dominant.is_empty() {
+            ctx.warn("FIELD_DOMINATES", format!(
+                "The field supplies over 80% of the in-frame light before foreground extinction and convolution in {}. Check the target luminosity, bright-star counts and field magnitude limits.",
+                dominant.join(", ")));
+        }
     }
 
     let mut rgb_preview_id: Option<String> = None;

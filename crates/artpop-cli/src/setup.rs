@@ -78,6 +78,16 @@ pub const BUNDLED_SKILLS: &[EmbeddedSkill] = &[
                 contents: include_str!("../../../skills/astro-scene-modeling/scripts/field_galaxies.py"),
                 executable: true,
             },
+            EmbeddedFile {
+                rel_path: "scripts/galaxy_structure.py",
+                contents: include_str!("../../../skills/astro-scene-modeling/scripts/galaxy_structure.py"),
+                executable: true,
+            },
+            EmbeddedFile {
+                rel_path: "scripts/match_psf.py",
+                contents: include_str!("../../../skills/astro-scene-modeling/scripts/match_psf.py"),
+                executable: true,
+            },
         ],
     },
     EmbeddedSkill {
@@ -805,6 +815,8 @@ mod tests {
         assert!(home.join(".agents/skills/simulate-astro-object/SKILL.md").is_file());
         assert!(home.join(".agents/skills/observatory-roman-wfi/scripts/fetch_roman_kit.py").is_file());
         assert!(home.join(".agents/skills/astro-scene-modeling/scripts/field_galaxies.py").is_file());
+        assert!(home.join(".agents/skills/astro-scene-modeling/scripts/galaxy_structure.py").is_file());
+        assert!(home.join(".agents/skills/astro-scene-modeling/scripts/match_psf.py").is_file());
         assert!(home.join(".cursor/skills/artpop-operator").exists());
         assert!(home.join(".claude/skills/astro-rgb-rendering").exists());
         assert!(home.join(".codex/skills/astro-scene-modeling").exists());

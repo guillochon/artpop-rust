@@ -5,7 +5,9 @@ description: Operate artpop-rust to simulate astronomical images and stellar pop
 
 # Operating `artpop-rust` (CLI & MCP)
 
-`artpop-rust` exposes 71 typed scientific operations over one registry served identically by CLI (`artpop-rust <domain> <action>`) and MCP (`artpop_<domain>_<action>`).
+`artpop-rust` exposes 73 typed scientific operations over one registry served identically by CLI (`artpop-rust <domain> <action>`) and MCP (`artpop_<domain>_<action>`).
+
+Use `telescope.list` offline to discover reference bands and detectors. For `simulate.run` and `simulate.scene` start with `telescope: {"instrument":"Roman_WFI","filters":["F062","F106","F184"],"exposure_s":900}` and a seed. This supplies a calibrated instrument, per-band PSFs, representative sky and detector noise. `telescope.fetch` preloads kernels and effective-area curves. `psf.build` also accepts `kind: "reference"` with an instrument and filter. Rubin and Subaru use offline analytic seeing. Space kernels are cached on first use.
 
 ## 1. Setup & Discovery
 
@@ -13,7 +15,7 @@ description: Operate artpop-rust to simulate astronomical images and stellar pop
   ```bash
   artpop-rust mcp config                  # JSON (default), or --style toml | command
   ```
-  Defaults: `stdio` transport, `--profile core` (25 high-level tools; all 71 remain callable by name, pass `--profile full` to list all 71), `~/.artpop-rust/artifacts`, `~/.artpop-rust/data`, and auto-allowed safe cwd (when not `/` or `$HOME`).
+  Defaults: `stdio` transport, `--profile core` (27 high-level tools; all 73 remain callable by name, pass `--profile full` to list all 73), `~/.artpop-rust/artifacts`, `~/.artpop-rust/data`, and auto-allowed safe cwd (when not `/` or `$HOME`).
 - **Same-session CLI execution:** When skills are installed mid-session (e.g. via `artpop-rust init ./artpop-rust-simulation`), drive `artpop-rust` immediately via CLI without restarting your client.
 - **Inspect schemas & examples before guessing field names:**
   - MCP: `artpop_system_schema` (`{"operation": "simulate.run"}`) or read resource `artpop://schemas/{operation}/1`.
@@ -36,10 +38,11 @@ description: Operate artpop-rust to simulate astronomical images and stellar pop
    - Pass a shared `psf` (analytic `kind: "moffat"|"gaussian"` OR `{"artifact_id": "sha256:..."}`) and/or per-band `observations[i].psf` overrides for wavelength-dependent space-telescope PSFs.
    - Set `render.boundary: "fill"` whenever bright stars have extended diffraction spikes (default `"wrap"` wraps spikes across opposite image edges).
    - Set `render.output_zpt` to match physical surface-brightness units when needed (e.g. `25.27` for `MJy/sr` at `0.11"/px`, `22.26` for `MJy/sr` at `0.44"/px`).
-   - Pass `outputs.rgb` (`{"filename": "out.png", "preset": "galaxy"|"cluster", "max_size": 1400}`) with `outputs.retain: []` to emit a clean auto-stretched shareable PNG directly without writing FITS files; add `outputs.export_formats: ["fits"]` and `outputs.fits_planes: ["image"]` only when FITS files are requested.
+   - Pass `outputs.rgb` (`{"filename": "out.png", "preset": "galaxy"|"cluster"|"balanced", "max_size": 1400}`) with `outputs.retain: []` to emit a clean auto-stretched shareable PNG directly without writing FITS files; add `outputs.export_formats: ["fits"]` and `outputs.fits_planes: ["image"]` only when FITS files are requested.
 2. **Multi-source sky scenes (cluster + background galaxies + bright foreground stars):**
    - For observed photometry, start with `artpop-rust example simulate.scene`. Supply `source.geometry` and `source.rows` for a small scene, or `source.csv` for a large numeric table. Each object has `x, y` and per-band apparent magnitudes. Add `r_eff_arcsec, n, q, theta_deg` for a smooth Sérsic profile. No isochrones are needed.
    - For mixed scenes, build the field once with `source.catalog`, synthesize stellar populations with `source.build`, then pass the `source.compose` artifact ID as `source` to `simulate.scene` with the usual observation and output options.
+   - Add a top-level `field` to either simulation for neighboring AB sources. Use `field.csv` for observed photometry. For an illustrative field choose `preset: "deep"` or `"galactic"` and check counts with `system.estimate`. Save `stages.field` with the request.
    - Combine same-geometry sources with `source.compose`, or observe specialized components separately (e.g. a bright foreground star with a large extended spider-spike PSF via `observe.ideal`) and add calibrated planes with `image.combine`.
 3. **Effective-area filter calibration:**
    Import observatory effective-area tables (in m²) via `filters.import` with `transmission_kind: "effective_area_m2"`, then reference that catalog in `instrument: {"kind": "filter_curves", "catalog": {"artifact_id": ...}}` — `artpop-rust` automatically computes and uses exact `synphot`-equivalent AB zero points.

@@ -9,8 +9,18 @@ Use this skill whenever simulating Nancy Grace Roman Space Telescope Wide Field 
 
 ## 1. Choosing a WFI point spread function
 
+For routine scenes, put this block alongside your source and outputs in `simulate.run` or `simulate.scene`. Omit the manual instrument, PSF and observation list. Adjust the example exposure and seed.
+
+```json
+{"telescope":{"instrument":"Roman_WFI","filters":["F062","F106","F184"],"exposure_s":1200},"execution":{"seed":42}}
+```
+
+The client fetches only the selected NASA GSFC simulated PSFs, defaults to SCA02 at 0.11 arcsec/pixel and uses pinned AB zero points. It assumes a single effective exposure and 1.5 times minimum zodiacal light plus thermal emission. Choose SCA09 or SCA18 via `telescope.detector`, rotate counterclockwise with `rotation_deg`, or try `variant: "extended"` for an extrapolated halo and rays around bright stars. Check the result at full resolution. Use a matched PSF and noise model for a drizzled coadd.
+
+To prefetch the native and 8× grids for offline use, run `artpop-rust telescope fetch --set instrument=Roman_WFI --set 'filters=["F062","F106","F184"]' --set psfs=both`. Set `curves=false` if you only want kernels. For a manual camera use `psf: {"kind":"reference","instrument":"Roman_WFI"}` in place of separate PSF imports.
+
 - **Offline approximation**. For a quick preview, use an inline pixel-integrated `{"kind":"diffraction","diameter_m":2.4,"filter":"F062","obscuration":0.32,"strut_angles_deg":[19,78,139,223,282,342],"width":101,"height":101}`. Set the filter for each observation, or substitute a measured `wavelength_nm` for `filter`. This illustrative pupil has six distinct spike axes. The older `spider_vanes` setting counts individual rays. Use `instrument: {"kind":"instrumental","zero_points":{"F062":26.607,"F106":26.352,"F184":25.913},"read_noise_electrons":5.6}` for the WFI02 example. The optical approximation omits wavelength averaging, aberrations, charge diffusion and drizzle. Inspect the brightest stars and check for `PSF_EDGE_VISIBLE`. A 101-pixel stamp is a starting point at the native detector scale.
-- **For realistic images prefer official NASA GSFC FITS PSFs and effective-area curves** (~101 MiB download). Run the bundled stdlib script (`scripts/fetch_roman_kit.py`, located alongside this `SKILL.md`) to download verified NASA GSFC PSFs, NASA Technical Information v1.6 effective areas & zero points, and optionally MIST v2.5 native AB Roman isochrones. By default it writes into `~/.artpop-rust/{artifacts,data}`, matching `artpop-rust mcp serve` and CLI defaults (override with `--artifact-dir` / `--data-dir` if customized):
+- **For original FITS files or a custom workflow, use the full NASA kit** (~101 MiB download). Run the bundled stdlib script (`scripts/fetch_roman_kit.py`, located alongside this `SKILL.md`) to download verified NASA GSFC PSFs, NASA Technical Information v1.6 effective areas & zero points, and optionally MIST v2.5 native AB Roman isochrones. By default it writes into `~/.artpop-rust/{artifacts,data}`, matching `artpop-rust mcp serve` and CLI defaults (override with `--artifact-dir` / `--data-dir` if customized):
 
 ```bash
 python3 <skill-dir>/scripts/fetch_roman_kit.py \

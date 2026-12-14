@@ -5,6 +5,8 @@
 //! and nested adaptive Gauss–Kronrod quadrature for Moffat profiles.
 
 pub mod diffraction;
+pub mod resample;
+pub mod spikes;
 pub mod wings;
 
 use crate::error::{Error, Result};
@@ -77,6 +79,35 @@ impl Default for KernelOptions {
     }
 }
 
+impl KernelOptions {
+    /// Validate dimensions and bound allocations before creating sample grids.
+    pub fn workspace_bytes(&self, width: usize, height: usize) -> Result<u64> {
+        if width.is_multiple_of(2) || height.is_multiple_of(2) {
+            return Err(Error::invalid("/width", "PSF dimensions must be positive odd integers."));
+        }
+        let pixels = width.saturating_mul(height);
+        if pixels > 25_000_000 {
+            return Err(Error::new(crate::error::ErrorCode::ResourceLimit, "PSF kernel is too large.").at("/width"));
+        }
+        let scratch = match self.mode {
+            Discretization::LinearInterp => (width + 1) * (height + 1),
+            Discretization::Oversample => {
+                let f = self.factor;
+                if f == 0 {
+                    return Err(Error::invalid("/factor", "Oversampling factor must be positive."));
+                }
+                if pixels.saturating_mul(f).saturating_mul(f) > 500_000_000 {
+                    return Err(Error::new(crate::error::ErrorCode::ResourceLimit,
+                        "Oversampling exceeds 500 million profile evaluations. Reduce factor or kernel size.").at("/factor"));
+                }
+                (width + height) * f
+            }
+            _ => 0,
+        };
+        Ok((pixels + scratch) as u64 * size_of::<f64>() as u64)
+    }
+}
+
 /// numpy.linspace values.
 fn linspace(start: f64, stop: f64, num: usize) -> Vec<f64> {
     if num == 1 {
@@ -89,10 +120,7 @@ fn linspace(start: f64, stop: f64, num: usize) -> Vec<f64> {
 }
 
 pub fn kernel(profile: &Profile, width: usize, height: usize, opts: &KernelOptions) -> Result<(Image, KernelInfo)> {
-    if width == 0 || height == 0 || width.is_multiple_of(2) || height.is_multiple_of(2) {
-        return Err(Error::invalid("/width", "PSF dimensions must be positive odd integers.")
-            .with_details(serde_json::json!({ "width": width, "height": height })));
-    }
+    opts.workspace_bytes(width, height)?;
     match *profile {
         Profile::Gaussian { sigma } => crate::error::require_positive(sigma, "/fwhm", "Gaussian width")?,
         Profile::Moffat { gamma, alpha } => {
@@ -134,9 +162,6 @@ pub fn kernel(profile: &Profile, width: usize, height: usize, opts: &KernelOptio
         }
         Discretization::Oversample => {
             let f = opts.factor;
-            if f == 0 {
-                return Err(Error::invalid("/factor", "Oversampling factor must be positive."));
-            }
             let ff = f as f64;
             let xs = linspace(-hx - 0.5 * (1.0 - 1.0 / ff), (hx + 1.0) - 0.5 * (1.0 + 1.0 / ff), width * f);
             let ys = linspace(-hy - 0.5 * (1.0 - 1.0 / ff), (hy + 1.0) - 0.5 * (1.0 + 1.0 / ff), height * f);
@@ -207,8 +232,13 @@ pub fn gaussian_blur(img: &Image, sigma_pix: f64) -> Result<Image> {
     if !sigma_pix.is_finite() || sigma_pix < 0.0 {
         return Err(Error::invalid("/gaussian_blur_sigma_pixels", "Gaussian blur sigma must be finite and nonnegative."));
     }
-    if sigma_pix == 0.0 {
+    // Below this threshold even the nearest off-center tap rounds to
+    // zero. Squaring a subnormal sigma would make the center weight NaN.
+    if sigma_pix < 0.025 {
         return Ok(img.clone());
+    }
+    if sigma_pix > img.width.max(img.height) as f64 {
+        return Err(Error::invalid("/gaussian_blur_sigma_pixels", "Blur sigma exceeds the PSF extent."));
     }
     let rad = (5.0 * sigma_pix).ceil().max(3.0) as usize;
     let mut k1 = vec![0.0f64; 2 * rad + 1];
@@ -375,42 +405,58 @@ pub fn measure_gaussian_fwhm_pix(img: &Image) -> f64 {
     (8.0 * std::f64::consts::LN_2).sqrt() * lo
 }
 
-/// Solve for the input-pixel Gaussian blur sigma so that after blurring and
-/// `bin_factor` block-sum binning, the PSF reaches `target_fwhm_out_pix`.
-pub fn solve_blur_sigma_for_fwhm(img: &Image, target_fwhm_out_pix: f64, bin_factor: usize) -> Result<(f64, Image)> {
-    crate::error::require_positive(target_fwhm_out_pix, "/target_fwhm", "Target FWHM")?;
-    let base = block_sum_bin(img, bin_factor)?;
-    let base_fwhm = measure_gaussian_fwhm_pix(&base);
-    if base_fwhm >= target_fwhm_out_pix {
-        return Ok((0.0, base));
-    }
-    let mut lo = 0.0f64;
-    let mut hi = (target_fwhm_out_pix * bin_factor as f64).max(1.0);
-    while hi < 200.0 {
-        let b = block_sum_bin(&gaussian_blur(img, hi)?, bin_factor)?;
-        if measure_gaussian_fwhm_pix(&b) >= target_fwhm_out_pix {
-            break;
-        }
-        hi *= 2.0;
-    }
-    let mut best = base;
-    let mut best_sig = 0.0;
-    for _ in 0..24 {
-        let mid = 0.5 * (lo + hi);
-        let b = block_sum_bin(&gaussian_blur(img, mid)?, bin_factor)?;
-        let f = measure_gaussian_fwhm_pix(&b);
-        best = b;
-        best_sig = mid;
-        if (f - target_fwhm_out_pix).abs() < 1e-3 {
-            break;
-        }
-        if f < target_fwhm_out_pix {
-            lo = mid;
+pub const BLUR_FIT_ITERATIONS: u64 = 20;
+pub const BLUR_FIT_TOLERANCE_PIXELS: f64 = 0.001;
+
+/// Fit in output pixels, returning the sigma in input pixels. Callers with
+/// large wings may pass a centered crop containing the fit and blur support.
+pub fn fit_blur_sigma(img: &Image, target: f64, bin_factor: usize) -> Result<f64> {
+    crate::error::require_positive(target, "/target_fwhm", "Target FWHM")?;
+    let measure = |image: &Image| -> Result<f64> {
+        if bin_factor == 1 {
+            Ok(measure_gaussian_fwhm_pix(image))
         } else {
-            hi = mid;
+            Ok(measure_gaussian_fwhm_pix(&block_sum_bin(image, bin_factor)?))
+        }
+    };
+    let native = measure(img)?;
+    if native >= target {
+        return Ok(0.);
+    }
+    // The fit threshold changes the sample set as sigma changes. Keep the
+    // closest measurable trial, including the unmodified PSF, across jumps.
+    let (mut lo, mut hi) = (0., (target * bin_factor as f64).max(1.));
+    let mut best = 0.;
+    let mut error = if native > 0. { target - native } else { f64::INFINITY };
+    for _ in 0..BLUR_FIT_ITERATIONS {
+        let sigma = (lo + hi) * 0.5;
+        let width = measure(&gaussian_blur(img, sigma)?)?;
+        if width > 0. && (width - target).abs() < error {
+            best = sigma;
+            error = (width - target).abs();
+            if error <= BLUR_FIT_TOLERANCE_PIXELS {
+                break;
+            }
+        }
+        if width < target {
+            lo = sigma;
+        } else {
+            hi = sigma;
         }
     }
-    Ok((best_sig, best))
+    // An undersampled input gives no baseline for claiming an improvement.
+    if native == 0. && error > BLUR_FIT_TOLERANCE_PIXELS {
+        return Ok(0.);
+    }
+    Ok(best)
+}
+
+/// Apply the fitted Gaussian blur and bin the result once at full size.
+pub fn solve_blur_sigma_for_fwhm(img: &Image, target_fwhm_out_pix: f64, bin_factor: usize) -> Result<(f64, Image)> {
+    let sigma = fit_blur_sigma(img, target_fwhm_out_pix, bin_factor)?;
+    let blurred = gaussian_blur(img, sigma)?;
+    let output = if bin_factor == 1 { blurred } else { block_sum_bin(&blurred, bin_factor)? };
+    Ok((sigma, output))
 }
 
 #[cfg(test)]

@@ -142,6 +142,9 @@ pub fn detect_observatory(prompt: &str) -> Option<&'static str> {
     if ["jwst", "nircam", "webb"].iter().any(|w| has_word(&lower, w)) {
         return Some("JWST");
     }
+    if has_word(&lower, "uvis") || has_word(&lower, "wfc3") {
+        return Some(if has_word(&lower, "ir") { "HST_WFC3_IR" } else { "HST_WFC3_UVIS" });
+    }
     if ["hubble", "hst", "acs", "hudf"].iter().any(|w| has_word(&lower, w)) {
         return Some("HST_ACS_WFC");
     }
@@ -209,9 +212,9 @@ fn needs_scene_checklist(lower: &str) -> bool {
 const SCENE_CHECKLIST: &[&str] = &[
     "Check background number counts and colors against the intended depth. `source.catalog` accepts observed-frame magnitudes directly. The optional `field_galaxies.py` samples a uniform field up to z = 2. Supply higher-redshift colors, intergalactic absorption and clustering externally.",
     "Convert physical half-light radii to angular sizes using the angular diameter distance at each redshift. With apparent magnitudes and `r_eff_arcsec`, omit any extra surface-brightness dimming.",
-    "Inspect the brightest star at full resolution in each band. Check PSF wings and spike directions. For `PSF_EDGE_VISIBLE`, prefer a wider measured PSF or try `psf.transform` with `{\"extend\":{\"size\":255}}` and inspect the extrapolation.",
+    "Match a processed observation with telescope.blur_sigma_pixels or target_fwhm_arcsec when measured. Inspect the brightest star at full resolution in each band. Check PSF wings and spike directions. For `PSF_EDGE_VISIBLE`, prefer a wider measured PSF or try `psf.transform` with `{\"extend\":{\"size\":255}}` and inspect the extrapolation.",
     "For galaxy clusters, decide whether to add globular clusters and ultra-diffuse galaxies. Supply their counts, positions and luminosities in the catalog or via `source.compose`.",
-    "Add foreground stars explicitly if the field needs them. Match their density and colors to the line of sight.",
+    "Add foreground stars explicitly if the field needs them. For quick illustrative context use field.preset=deep or galactic. For measured neighbors use field.csv and check the density and colors against the sightline.",
     "Save the request and response with the seed, input catalogs and PSFs. Record which scene components were approximated or omitted.",
 ];
 
@@ -278,6 +281,7 @@ fn is_cli_subcommand_token(tok: &str) -> bool {
             | "worker"
             | "data"
             | "simulate"
+            | "telescope"
             | "source"
             | "population"
             | "observe"
@@ -380,6 +384,20 @@ fn mist_fetch_cmd(cli_cmd: &str, system: &str) -> String {
     format!("{cli_cmd} data fetch --set photometric_system={system} --set rotation=0.4 --set 'alpha_enhancements=[0.0,0.4]'")
 }
 
+/// Use filter spellings that are also accepted by the corresponding MIST tables.
+fn telescope_snippet(obs: Option<&str>) -> Value {
+    let (instrument, filters, seconds) = match obs {
+        Some("Roman") => ("Roman_WFI", "F062 F106 F184", 1200),
+        Some("JWST") => ("JWST_NIRCam", "F090W F200W F444W", 1200),
+        Some("HST_ACS_WFC") => ("HST_ACS_WFC", "ACS_WFC_F606W ACS_WFC_F814W", 1200),
+        Some("HST_WFC3_UVIS") => ("HST_WFC3_UVIS", "WFC3_UVIS_F438W WFC3_UVIS_F555W WFC3_UVIS_F814W", 1200),
+        Some("HST_WFC3_IR") => ("HST_WFC3_IR", "WFC3_IR_F105W WFC3_IR_F125W WFC3_IR_F160W", 1200),
+        Some("HSC") => ("Subaru_HSC", "hsc_g hsc_r hsc_i", 900),
+        _ => ("Rubin_LSST", "LSST_g LSST_r LSST_i", 900),
+    };
+    json!({"instrument":instrument, "filters":filters.split_whitespace().collect::<Vec<_>>(), "exposure_s":seconds})
+}
+
 fn roman_observatory_hints() -> Value {
     // WFI02 pivot wavelengths in the bundled reference. The example pupil
     // approximates six distinct spike axes, not a calibrated optical model.
@@ -445,6 +463,7 @@ pub fn render_brief(opts: &GenerateOptions) -> (String, Value) {
     } else {
         &[]
     };
+    let telescope = out_of_scope_hint.is_none().then(|| telescope_snippet(detected_obs));
     let observatory_hints = if out_of_scope_hint.is_none() && detected_obs == Some("Roman") {
         Some(roman_observatory_hints())
     } else {
@@ -564,13 +583,21 @@ pub fn render_brief(opts: &GenerateOptions) -> (String, Value) {
             md.push('\n');
         }
         md.push_str("  ```\n");
+        md.push_str(&format!(
+            "- **Telescope preset** for `simulate.run` or `simulate.scene`. Start with this block and `execution.seed`. Match the filter names to the source and adjust the example exposure. Omit `instrument`, `observations`, `psf` and the pixel scale to take the defaults. Use `{cmd} telescope list --format text` to inspect bands and calibrations.\n  ```json\n  {}\n  ```\n",
+            json!({"telescope":telescope})
+        ));
         match detected_obs {
-            Some("JWST") => md.push_str("- **JWST** — Prefer a per-filter STPSF or [NIRCam library PSF](https://jwst-docs.stsci.edu/jwst-near-infrared-camera/nircam-performance/nircam-point-spread-functions) via `psf.import` and `psf.transform`. A circular diffraction pupil omits mirror segmentation.\n"),
-            Some("HST_ACS_WFC") => md.push_str("- **HST** — Prefer a position- and filter-matched [ACS empirical PSF](https://www.stsci.edu/hst/instrumentation/acs/data-analysis/psf). Extract one centered 2D kernel, import with `psf.import` and check the sampling with `psf.transform`.\n"),
-            _ => {}
+            Some("JWST") => md.push_str("- **JWST** uses a representative WebbPSF model. For a specific exposure, import a matching wavefront and field-position PSF. Mixed channels share the finest output scale.\n"),
+            Some("HST_ACS_WFC" | "HST_WFC3_IR" | "HST_WFC3_UVIS") => md.push_str("- **Hubble** uses empirical detector-sampled PSFs. Check detector, focus and sampling for the target exposure.\n"),
+            Some("Roman") => md.push_str("- **Roman WFI** uses NASA GSFC kernels on SCA02 by default. Adjust the detector and rotation as needed. For a drizzled coadd, check the final width at the chosen scale.\n"),
+            Some("HSC") => md.push_str("- **Seeing** comes from a per-band Moffat model. Set `telescope.seeing_fwhm_arcsec` for the target conditions.\n"),
+            _ => md.push_str("- **Rubin** combines Moffat seeing with four diffraction rays. Set `telescope.spike_rotations_deg` for known exposure angles or `diffraction_spikes: false` for seeing alone.\n"),
+        }
+        if preset == "cluster" {
+            md.push_str("- **Stellar light** — Use a MIST population with the cluster mass, age, distance, metallicity and extinction. Resolve the giant branch, keep `source.smooth_light: true` below the magnitude limit and compare integrated flux in the same angular aperture. Check `FIELD_DOMINATES` before changing the display stretch.\n");
         }
         if let Some(ref hints) = observatory_hints {
-            md.push_str("- **Roman WFI** — For realistic images prefer the NASA GSFC kernels and effective areas from `<workspace>/.agents/skills/observatory-roman-wfi/scripts/fetch_roman_kit.py` (~101 MiB). Use `psf.import` and `psf.transform` at the intended detector scale. The 0.26″ / 0.23″ / 0.19″ coadd widths are specific to the 0.11″/px reference. Recalibrate after resampling.\n");
             md.push_str("- **Offline alternative** — Use this illustrative 6-strut, 12-spoke diffraction pupil at 0.11″/px. It integrates detector pixels at each pivot wavelength and omits field aberrations, detector diffusion and drizzle.\n");
             md.push_str("  ```json\n");
             let roman_snip = serde_json::to_string_pretty(&json!({
@@ -753,6 +780,7 @@ pub fn render_brief(opts: &GenerateOptions) -> (String, Value) {
         "out_of_scope_hint": out_of_scope_hint,
         "scene_checklist": scene_checklist,
         "observatory_hints": observatory_hints,
+        "telescope_snippet": telescope,
         "output": resolved_output,
         "outputs_snippet": outputs_snippet,
         "workspace": {
@@ -800,6 +828,15 @@ mod tests {
     }
 
     #[test]
+    fn generated_telescopes_are_valid_presets() {
+        for prompt in ["Roman", "JWST", "Hubble", "WFC3/UVIS", "WFC3/IR", "Rubin", "Subaru", "a dwarf galaxy"] {
+            let block = telescope_snippet(detect_observatory(prompt));
+            serde_json::from_value::<artpop_service::ops::telescope::Preset>(block).unwrap();
+        }
+        assert_eq!(detect_observatory("HST WFC3/IR"), Some("HST_WFC3_IR"));
+    }
+
+    #[test]
     fn detect_observatory_and_out_of_scope_work_reliably() {
         assert_eq!(detect_observatory("an ancient globular cluster observed with the Roman Space Telescope"), Some("Roman"));
         assert_eq!(detect_observatory("a nearby dwarf spheroidal galaxy with Rubin/LSST"), Some("LSST"));
@@ -828,6 +865,7 @@ mod tests {
     fn rewrite_skill_cli_commands_adapts_commands_without_touching_prose_or_paths() {
         let sample = concat!(
             "`artpop-rust` simulates populations.\n",
+            "Run `artpop-rust telescope list`.\n",
             "  artpop-rust init ./artpop-rust-simulation\n",
             "  artpop-rust data fetch --set photometric_system=Roman --set rotation=0.4\n",
             "Run `artpop-rust skill observatory-roman-wfi` or `uvx artpop-rust clean`.\n",
@@ -835,6 +873,7 @@ mod tests {
         );
 
         let rewritten = rewrite_skill_cli_commands(sample, "uvx artpop-rust");
+        assert!(rewritten.contains("`uvx artpop-rust telescope list`"), "{rewritten}");
         assert!(rewritten.contains("`artpop-rust` simulates populations."), "{rewritten}");
         assert!(rewritten.contains("  uvx artpop-rust init ./artpop-rust-simulation"), "{rewritten}");
         assert!(rewritten.contains("  uvx artpop-rust data fetch --set photometric_system=Roman"), "{rewritten}");

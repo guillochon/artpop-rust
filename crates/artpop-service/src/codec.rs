@@ -493,6 +493,11 @@ pub fn load_source_from_store(store: &crate::store::Store, id: &str, pointer: &s
     if let Some(rs) = crate::recipe::RecipeSource::try_load(&l)? {
         return rs.materialize(load, max_grid_pixels);
     }
+    read_source_columns(&l, load)
+}
+
+/// Read a materialized source after the caller has ruled out a recipe.
+pub(crate) fn read_source_columns(l: &Loaded, load: &SourceLoad) -> Result<SourceData> {
     let bands: Vec<String> = l.meta("bands")?;
     let labels: Option<Labels> = l.meta("labels")?;
     let labels = match (labels, load.labels) {
@@ -517,16 +522,15 @@ pub fn load_source_from_store(store: &crate::store::Store, id: &str, pointer: &s
         y,
         inside,
         mags,
-        component: if load.component { u32_or_zero(&l, "component", n)? } else { Vec::new() },
-        star_index: if load.star_index { u64_or_identity(&l, "star_index", n)? } else { Vec::new() },
+        component: if load.component { u32_or_zero(l, "component", n)? } else { Vec::new() },
+        star_index: if load.star_index { u64_or_identity(l, "star_index", n)? } else { Vec::new() },
         bands,
         labels,
         smooth: l.meta("smooth_components")?,
         components: l.meta("components")?,
         provenance: l.manifest.metadata.get("provenance").cloned().unwrap_or(Value::Null),
     };
-    let n = s.x.len();
-    if s.y.len() != n || s.inside.len() != n || (load.component && s.component.len() != n) || (load.star_index && s.star_index.len() != n) || s.mags.iter().zip(&wanted).any(|(m, w)| *w && m.len() != n) {
+    if s.x.len() != n || s.y.len() != n || s.inside.len() != n || (load.component && s.component.len() != n) || (load.star_index && s.star_index.len() != n) || s.mags.iter().zip(&wanted).any(|(m, w)| *w && m.len() != n) {
         return Err(Error::new(ErrorCode::DataCorrupt, "Source columns have inconsistent lengths."));
     }
     Ok(s)

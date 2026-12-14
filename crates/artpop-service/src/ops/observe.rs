@@ -65,11 +65,13 @@ pub struct IdealRequest {
 
 /// Estimate the brightest individual PSF cutoff *before* adding diffuse
 /// light. Multiple points in one detector pixel act as a single source.
-pub(super) fn point_edge_signal(points: &Image, psf: &Image) -> f64 {
+pub(super) fn point_edge_signal(points: &Image, psf: &Image, meta: &Value, screened_peak: Option<f64>) -> f64 {
     if psf.width < 3 || psf.height < 3 {
         return 0.0;
     }
-    let mut edge: f64 = 0.0;
+    // Native reference stamps can have a rotated boundary inside the
+    // enclosing grid. Analytic and imported stamps use the array edges.
+    let mut edge = meta["boundary_peak"].as_f64().unwrap_or_default();
     for (y, row) in psf.data.chunks_exact(psf.width).enumerate() {
         if y == 0 || y + 1 == psf.height {
             edge = row.iter().fold(edge, |m, v| m.max(v.abs()));
@@ -80,7 +82,7 @@ pub(super) fn point_edge_signal(points: &Image, psf: &Image) -> f64 {
     if edge == 0.0 {
         return 0.0;
     }
-    let peak = points.data.iter().copied().fold(0.0, f64::max);
+    let peak = screened_peak.unwrap_or_else(|| points.data.iter().copied().fold(0.0, f64::max));
     peak * edge / psf.sum().abs()
 }
 
@@ -130,7 +132,7 @@ fn render(
     stats["marked_outside_excluded"] = json!(marked_outside);
     timings.lap("deposit");
     let edge = if st.deposited > 0 && ctx.operation == "observe.artificial" {
-        psf.map_or(0.0, |(_, k, _)| point_edge_signal(&img, k))
+        psf.map_or(0.0, |(_, k, meta)| point_edge_signal(&img, k, meta, None))
     } else { 0.0 };
     let mut smooth = Vec::new();
     if let Some(units) = smooth_units {
@@ -178,7 +180,7 @@ fn render_recipe(
     stats["marked_outside_excluded"] = json!(marked_outside);
     timings.lap("deposit");
     let edge = if st.deposited > 0 && ctx.operation == "observe.artificial" {
-        psf.map_or(0.0, |(_, k, _)| point_edge_signal(&img, k))
+        psf.map_or(0.0, |(_, k, meta)| point_edge_signal(&img, k, meta, None))
     } else { 0.0 };
     let mut smooth = Vec::new();
     if let Some(units) = smooth_units {
@@ -291,6 +293,7 @@ pub fn ideal_from_recipe(
 }
 
 pub fn ideal(ctx: &Ctx, mut req: IdealRequest) -> Result<OpOutput> {
+    super::psf::bind_reference(&mut req.psf, &req.bandpass).map_err(|e| e.under("/psf"))?;
     let t0 = std::time::Instant::now();
     let mut extra_arts = Vec::new();
     if req.selection.is_all() {
@@ -579,6 +582,7 @@ fn finish_artificial(
 }
 
 pub fn artificial(ctx: &Ctx, mut req: ArtificialRequest) -> Result<OpOutput> {
+    super::psf::bind_reference(&mut req.psf, &req.bandpass).map_err(|e| e.under("/psf"))?;
     let t0 = std::time::Instant::now();
     let mut extra_arts = Vec::new();
     if req.selection.is_all() && !req.include_magnitude_errors {

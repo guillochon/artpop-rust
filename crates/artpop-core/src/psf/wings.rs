@@ -83,7 +83,10 @@ impl Extension {
         self.validate(input.width, input.height, max_bytes)?;
         let mid = input.width / 2;
         let peak = input.get(mid, mid);
-        if !peak.is_finite() || peak <= 0.0 || input.data.iter().any(|&v| !(0.0..=peak).contains(&v)) {
+        // Overlap resampling can leave a flat-topped peak a few ulps above
+        // the central value. Keep rejecting genuinely off-center kernels.
+        let ceiling = peak * (1.0 + 32.0 * f64::EPSILON);
+        if !peak.is_finite() || peak <= 0.0 || input.data.iter().any(|&v| !(0.0..=ceiling).contains(&v)) {
             return Err(Error::invalid("", "Use an unsigned square PSF with its peak at the center."));
         }
         // Sample well inside the last detector pixel, where the delivered

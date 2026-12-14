@@ -106,6 +106,8 @@ pub enum BuildRequest {
     Moffat(AnalyticRequest),
     /// Monochromatic pupil FFT with square-pixel integration and optional Gaussian jitter.
     Diffraction(DiffractionRequest),
+    /// Pinned instrument kernel or analytic ground seeing, matched to each band.
+    Reference(super::telescope::Reference),
 }
 
 // The registry adds its two envelope fields and additionalProperties=false at
@@ -130,35 +132,37 @@ fn build_schema(schema: &mut schemars::Schema) {
             }
         }
     }
-    properties.insert("kind".into(), json!({"type":"string","enum":["gaussian","moffat","diffraction"]}));
+    properties.insert("kind".into(), json!({"type":"string","enum":["gaussian","moffat","diffraction","reference"]}));
     schema.insert("type".into(), json!("object"));
     schema.insert("required".into(), json!(["kind"]));
     schema.insert("properties".into(), Value::Object(properties));
     schema.insert("additionalProperties".into(), json!(false));
 }
 
-fn apply_spider_spikes(
-    k: &mut Image,
-    vanes: Option<usize>,
-    frac: Option<f64>,
-    angle_deg: f64,
-) -> Result<Option<Value>> {
+fn validate_spider(p: &AnalyticRequest) -> Result<()> {
+    let (vanes, frac, angle_deg) = (p.spider_vanes, p.spider_fraction, p.spider_angle_deg);
     let Some(n_vanes) = vanes else {
         if frac.is_some() {
             return Err(Error::invalid("/spider_fraction", "spider_fraction requires spider_vanes to be set."));
         }
-        return Ok(None);
+        return Ok(());
     };
     if !(2..=16).contains(&n_vanes) {
         return Err(Error::invalid("/spider_vanes", "spider_vanes must be between 2 and 16."));
     }
-    let f = frac.unwrap_or(0.03);
-    if !(f.is_finite() && f > 0.0 && f < 0.5) {
+    if frac.is_some_and(|f| !(f > 0.0 && f < 0.5)) {
         return Err(Error::invalid("/spider_fraction", "spider_fraction must lie strictly in (0, 0.5)."));
     }
     if !angle_deg.is_finite() {
         return Err(Error::nonfinite("/spider_angle_deg", "spider_angle_deg must be finite."));
     }
+    Ok(())
+}
+
+fn apply_spider_spikes(k: &mut Image, p: &AnalyticRequest) -> Option<Value> {
+    let n_vanes = p.spider_vanes?;
+    let f = p.spider_fraction.unwrap_or(0.03);
+    let angle_deg = p.spider_angle_deg;
     let (w, h) = (k.width, k.height);
     let (cx, cy) = ((w / 2) as f64, (h / 2) as f64);
     let r_max = cx.min(cy).max(4.0);
@@ -225,7 +229,7 @@ fn apply_spider_spikes(
             }
         }
     }
-    Ok(Some(json!({ "vanes": n_vanes, "fraction": f, "angle_deg": angle_deg })))
+    Some(json!({ "vanes": n_vanes, "fraction": f, "angle_deg": angle_deg }))
 }
 
 /// An inline PSF build request OR an existing imported PSF artifact (`"sha256:..."` or `{"artifact_id": "..."}`).
@@ -247,6 +251,15 @@ impl<'de> Deserialize<'de> for PsfSpec {
             BuildRequest::deserialize(v).map(PsfSpec::Build).map_err(serde::de::Error::custom)
         }
     }
+}
+
+/// Bind only instrument references. Explicit optical wavelengths and reusable
+/// user kernels can still be shared across different bands.
+pub(super) fn bind_reference(spec: &mut Option<PsfSpec>, band: &str) -> Result<()> {
+    if let Some(PsfSpec::Build(BuildRequest::Reference(reference))) = spec {
+        reference.bind(band)?;
+    }
+    Ok(())
 }
 
 /// Resolve an artifact or inline PSF specification into `(psf_id, kernel, metadata)` and stage summary.
@@ -290,7 +303,7 @@ pub fn resolve_psf_spec(
             } else {
                 "ephemeral-psf".into()
             };
-            stage["psf_artifact_id"] = json!(pid);
+            if retain_psf { stage["psf_artifact_id"] = json!(pid); }
             Ok(((pid, k, meta), stage))
         }
     }
@@ -328,33 +341,49 @@ fn resolve_pupil(p: &DiffractionRequest, default_pixel_scale: Option<f64>) -> Re
     Ok((pupil, scale))
 }
 
-pub(super) fn preflight(ctx: &Ctx, req: &BuildRequest, default_scale: Option<f64>) -> Result<()> {
-    match req {
+impl AnalyticRequest {
+    fn plan(&self, ctx: &Ctx, default_scale: Option<f64>, moffat: bool) -> Result<(f64, KernelOptions)> {
+        let scale = self.pixel_scale_arcsec.or(default_scale);
+        if let Some(s) = scale {
+            artpop_core::error::require_positive(s, "/pixel_scale_arcsec", "Pixel scale")?;
+        }
+        let fwhm = crate::units::fwhm_pixels(&self.fwhm, scale, "/fwhm")?;
+        if moffat && self.alpha <= 1.0 {
+            return Err(Error::invalid("/alpha", "Moffat alpha must exceed 1 for a normalizable profile."));
+        }
+        let opts = KernelOptions { mode: self.mode, factor: self.factor, rel_tol: self.integration_rel_tol, ..Default::default() };
+        let mut bytes = opts.workspace_bytes(self.width, self.height)?;
+        validate_spider(self)?;
+        if self.spider_vanes.is_some() {
+            bytes = bytes.max(16 * (self.width * self.height) as u64);
+        }
+        if bytes > ctx.exec.max_memory_bytes {
+            return Err(Error::new(ErrorCode::ResourceLimit, "Analytic PSF exceeds max_memory_bytes.").at("/width"));
+        }
+        Ok((fwhm, opts))
+    }
+}
+
+/// Validate build work and return the bytes retained by the final kernel.
+pub(super) fn preflight(ctx: &Ctx, req: &BuildRequest, default_scale: Option<f64>) -> Result<u64> {
+    let pixels = match req {
+        BuildRequest::Reference(p) => return p.preflight(ctx, default_scale),
         BuildRequest::Diffraction(p) => {
             let (pupil, scale) = resolve_pupil(p, default_scale)?;
             pupil.fft_sizes(p.width, p.height, scale, ctx.exec.max_memory_bytes)?;
+            p.width * p.height
         }
         BuildRequest::Gaussian(p) | BuildRequest::Moffat(p) => {
-            crate::units::fwhm_pixels(&p.fwhm, p.pixel_scale_arcsec.or(default_scale), "/fwhm")?;
-            if matches!(req, BuildRequest::Moffat(_)) && p.alpha <= 1.0 {
-                return Err(Error::invalid("/alpha", "Moffat alpha must exceed 1 for a normalizable profile."));
-            }
-            if p.width.is_multiple_of(2) || p.height.is_multiple_of(2) {
-                return Err(Error::invalid("/width", "PSF dimensions must be positive odd integers."));
-            }
-            if p.width.saturating_mul(p.height) > 25_000_000 {
-                return Err(Error::new(ErrorCode::ResourceLimit, "PSF kernel is too large.").at("/width"));
-            }
-            if p.mode == Discretization::Oversample && p.factor == 0 {
-                return Err(Error::invalid("/factor", "Oversampling factor must be positive."));
-            }
+            p.plan(ctx, default_scale, matches!(req, BuildRequest::Moffat(_)))?;
+            p.width * p.height
         }
-    }
-    Ok(())
+    };
+    Ok((pixels * size_of::<f64>()) as u64)
 }
 
 fn make_kernel(ctx: &Ctx, req: BuildRequest, default_pixel_scale: Option<f64>) -> Result<(Image, Value, Value)> {
     let (k, mut meta, mut stage) = match req {
+        BuildRequest::Reference(p) => p.make(ctx, default_pixel_scale)?,
         BuildRequest::Diffraction(p) => {
             let (pupil, scale) = resolve_pupil(&p, default_pixel_scale)?;
             let (k, info) = pupil.kernel(p.width, p.height, scale, ctx.exec.max_memory_bytes)?;
@@ -373,19 +402,11 @@ fn make_kernel(ctx: &Ctx, req: BuildRequest, default_pixel_scale: Option<f64>) -
         }
         BuildRequest::Gaussian(ref p) | BuildRequest::Moffat(ref p) => {
             let ps = p.pixel_scale_arcsec.or(default_pixel_scale);
-            let fwhm = crate::units::fwhm_pixels(&p.fwhm, ps, "/fwhm")?;
-            let profile = if matches!(req, BuildRequest::Gaussian(_)) {
-                Profile::gaussian_from_fwhm(fwhm)
-            } else {
-                Profile::moffat_from_fwhm(fwhm, p.alpha)
-            };
-            if p.width.saturating_mul(p.height) > 25_000_000 {
-                return Err(Error::new(ErrorCode::ResourceLimit, "PSF kernel is too large.").at("/width"));
-            }
-            let opts =
-                KernelOptions { mode: p.mode, factor: p.factor, rel_tol: p.integration_rel_tol, ..Default::default() };
+            let moffat = matches!(req, BuildRequest::Moffat(_));
+            let (fwhm, opts) = p.plan(ctx, default_pixel_scale, moffat)?;
+            let profile = if moffat { Profile::moffat_from_fwhm(fwhm, p.alpha) } else { Profile::gaussian_from_fwhm(fwhm) };
             let (mut k, info) = kernel(&profile, p.width, p.height, &opts)?;
-            let spider = apply_spider_spikes(&mut k, p.spider_vanes, p.spider_fraction, p.spider_angle_deg)?;
+            let spider = apply_spider_spikes(&mut k, p);
             if fwhm < 2.5 && matches!(p.mode, Discretization::Center | Discretization::LinearInterp) {
                 ctx.warn("PSF_UNDERSAMPLED", format!("PSF FWHM is {fwhm:.3} pixels. Use mode=integrate or mode=oversample with factor=10 to integrate over detector pixels."));
             }
@@ -516,8 +537,8 @@ pub fn import(ctx: &Ctx, req: ImportRequest) -> Result<OpOutput> {
     }
     let sum = img.sum();
     let k = if req.normalize {
-        if sum.abs() < 1.0 / 100.0 {
-            return Err(Error::invalid("/normalize", "The kernel sum is too close to zero to normalize.")
+        if !sum.is_finite() || sum.abs() < 1.0 / 100.0 {
+            return Err(Error::invalid("/normalize", "The kernel sum must be finite and sufficiently far from zero to normalize.")
                 .with_details(json!({ "sum": sum })));
         }
         Image { data: img.data.iter().map(|v| v / sum).collect(), ..img }
@@ -607,7 +628,13 @@ pub(super) fn transform_input(ctx: &Ctx, req: &TransformRequest) -> Result<crate
     if req.bin_factor == 0 || req.bin_factor > w.min(h) {
         return Err(Error::invalid("/bin_factor", "Use a positive factor that fits inside the PSF."));
     }
+    if req.gaussian_blur_sigma_pixels.is_some_and(|s| s > w.max(h) as f64) {
+        return Err(Error::invalid("/gaussian_blur_sigma_pixels", "Blur sigma exceeds the PSF extent."));
+    }
     let binned = [w / req.bin_factor, h / req.bin_factor];
+    if req.target_fwhm_pixels.is_some_and(|t| t > binned[0].max(binned[1]) as f64) {
+        return Err(Error::invalid("/target_fwhm_pixels", "Target FWHM exceeds the binned PSF extent."));
+    }
     let [cw, ch] = req.crop_size.unwrap_or(binned);
     if cw == 0 || ch == 0 || cw > binned[0] || ch > binned[1] {
         return Err(Error::invalid("/crop_size", "Use a positive crop within the binned PSF."));
@@ -618,21 +645,23 @@ pub(super) fn transform_input(ctx: &Ctx, req: &TransformRequest) -> Result<crate
     Ok(l)
 }
 
+// A zero from the Gaussian fitter means insufficient samples.
+pub(super) fn measured_width(ctx: &Ctx, width: f64) -> Option<f64> {
+    if width > 0. && width.is_finite() {
+        Some(width)
+    } else {
+        ctx.warn("PSF_UNDERSAMPLED", "Too few samples across the PSF core for a Gaussian FWHM fit. The measured width is unavailable.");
+        None
+    }
+}
+
 pub fn transform(ctx: &Ctx, req: TransformRequest) -> Result<OpOutput> {
     let l = transform_input(ctx, &req)?;
     let src = read_image(&l, "kernel")?;
     let src_ps = l.manifest.metadata.get("pixel_scale_arcsec").and_then(Value::as_f64);
     let out_ps = src_ps.map(|ps| ps * req.bin_factor as f64);
     let (applied_sigma, mut k) = if let Some(target) = req.target_fwhm_pixels {
-        let (sig, binned) = artpop_core::psf::solve_blur_sigma_for_fwhm(&src, target, req.bin_factor)?;
-        if sig == 0.0 {
-            let native = artpop_core::psf::measure_gaussian_fwhm_pix(&binned);
-            ctx.warn(
-                "TARGET_UNREACHABLE",
-                format!("Input PSF native post-bin FWHM ({native:.3} px) already meets or exceeds target_fwhm_pixels ({target:.3} px); applied blur sigma = 0."),
-            );
-        }
-        (sig, binned)
+        artpop_core::psf::solve_blur_sigma_for_fwhm(&src, target, req.bin_factor)?
     } else {
         let sig = req.gaussian_blur_sigma_pixels.unwrap_or(0.0);
         let blurred = artpop_core::psf::gaussian_blur(&src, sig)?;
@@ -650,15 +679,20 @@ pub fn transform(ctx: &Ctx, req: TransformRequest) -> Result<OpOutput> {
     }
     let sum = k.sum();
     if req.normalize {
-        if sum.abs() < 1.0 / 100.0 {
-            return Err(Error::invalid("/normalize", "Transformed kernel sum is too close to zero to normalize.")
+        if !sum.is_finite() || sum.abs() < 1.0 / 100.0 {
+            return Err(Error::invalid("/normalize", "Transformed kernel sum must be finite and sufficiently far from zero to normalize.")
                 .with_details(json!({ "sum": sum })));
         }
         for v in &mut k.data {
             *v /= sum;
         }
     }
-    let measured_fwhm = artpop_core::psf::measure_gaussian_fwhm_pix(&k);
+    let measured_fwhm = measured_width(ctx, artpop_core::psf::measure_gaussian_fwhm_pix(&k));
+    if let Some(target) = req.target_fwhm_pixels
+        && measured_fwhm.is_none_or(|width| (width - target).abs() > artpop_core::psf::BLUR_FIT_TOLERANCE_PIXELS)
+    {
+        ctx.warn("TARGET_UNREACHABLE", format!("Could not match target_fwhm_pixels ({target:.3} px). Blur cannot sharpen the PSF. Inspect measured_fwhm_pixels."));
+    }
     if k.width.is_multiple_of(2) || k.height.is_multiple_of(2) {
         ctx.warn(
             "EVEN_KERNEL",

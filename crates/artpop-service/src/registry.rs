@@ -27,6 +27,7 @@ pub const PRODUCE: Effects = Effects { read_only: false, writes_artifacts: true,
 pub const EXPORT: Effects = Effects { read_only: false, writes_artifacts: false, writes_files: true, network: false, destructive: false, idempotent: false };
 /// Writes into the configured data cache.
 pub const DATA: Effects = Effects { read_only: false, writes_artifacts: false, writes_files: true, network: false, destructive: false, idempotent: true };
+pub const REFERENCE: Effects = Effects { network: true, writes_files: true, ..PRODUCE };
 pub const NETWORK: Effects = Effects { read_only: false, writes_artifacts: false, writes_files: true, network: true, destructive: false, idempotent: true };
 /// Job control (state changes in the job store).
 pub const JOB: Effects = Effects { read_only: false, writes_artifacts: true, writes_files: false, network: false, destructive: false, idempotent: false };
@@ -174,7 +175,9 @@ fn build() -> Vec<OperationDef> {
         op!("spatial.evaluate", spatial::EvaluateRequest, spatial::evaluate, QUERY, false, "light", "Evaluate Sérsic, Plummer, constant, ring, Gaussian, or summed models at points or on a grid."),
         op!("spatial.grid-build", spatial::GridBuildRequest, spatial::grid_build, PRODUCE, false, "moderate", "Build a validated probability grid from supplied weights or a model, entirely in Rust."),
         op!("spatial.sample", spatial::SampleRequest, spatial::sample, PRODUCE, true, "moderate", "Sample positions from a grid, Sérsic, Plummer, or uniform distribution with offsets and outside policy."),
-        op!("psf.build", psf::BuildRequest, psf::build, PRODUCE, false, "light", "Pixel-integrated monochromatic diffraction PSF with optional obstruction, struts and jitter, or Gaussian/Moffat with configurable sampling."),
+        op!("telescope.list", telescope::ListRequest, telescope::list, QUERY, false, "light", "List reference bands, detectors, PSF availability, sampling, AB zero points and nominal sky and noise offline."),
+        op!("telescope.fetch", telescope::FetchRequest, telescope::fetch, Effects { writes_artifacts: true, ..NETWORK }, false, "light", "Cache selected PSF grids and import effective area curves for offline use."),
+        op!("psf.build", psf::BuildRequest, psf::build, REFERENCE, false, "light", "Instrument references by filter, pixel-integrated monochromatic diffraction PSF with optional obstruction, struts and jitter, or Gaussian/Moffat with configurable sampling."),
         op!("psf.import", psf::ImportRequest, psf::import, PRODUCE, false, "light", "Import an empirical PSF from FITS, an image artifact, or inline values."),
         op!("psf.transform", psf::TransformRequest, psf::transform, PRODUCE, false, "light", "Blur, bin or crop a PSF and optionally extend its halo and fixed-width spikes before normalization."),
         op!("imager.inspect", imager::InspectRequest, imager::inspect, QUERY, false, "light", "Validate an instrument description and report bands, aperture area, and calibration mode."),
@@ -187,8 +190,8 @@ fn build() -> Vec<OperationDef> {
         op!("image.preview", image::PreviewRequest, image::preview, PRODUCE, false, "light", "Percentile-clipped PNG preview of an image or observation plane."),
         op!("image.rgb", image::RgbRequest, image::rgb, PRODUCE, false, "light", "Asinh/HDR RGB composite PNG from three RGB planes or N wavelength-ordered bands (OKLab saturation, Malin diffuse HDR, PSF-matched chroma, white balancing)."),
         op!("plot.render", image::PlotRequest, image::plot, PRODUCE, false, "light", "SVG color-magnitude, HR, spatial, or IMF plot."),
-        op!("observe.ideal", observe::IdealRequest, observe::ideal, PRODUCE, false, "moderate", "Noise-free observation: stars and smooth light in flux units, optionally PSF-convolved."),
-        op!("observe.artificial", observe::ArtificialRequest, observe::artificial, PRODUCE, true, "heavy", "Detector observation: expected counts, sky, Poisson and read noise, calibrated image, variances."),
+        op!("observe.ideal", observe::IdealRequest, observe::ideal, REFERENCE, false, "moderate", "Noise-free observation: stars and smooth light in flux units, optionally PSF-convolved."),
+        op!("observe.artificial", observe::ArtificialRequest, observe::artificial, REFERENCE, true, "heavy", "Detector observation: expected counts, sky, Poisson and read noise, calibrated image, variances."),
         op!("observation.inspect", observe::InspectRequest, observe::inspect, QUERY, false, "light", "Observation metadata, plane statistics, and bounded cutouts."),
         // Persistence and orchestration.
         op!("artifact.list", artifact::ListRequest, artifact::list, QUERY, false, "light", "List stored artifacts (optionally by kind)."),
@@ -196,8 +199,16 @@ fn build() -> Vec<OperationDef> {
         op!("artifact.import", artifact::ImportRequest, artifact::import, PRODUCE, false, "moderate", "Import a FITS image, CSV catalog/positions, or portable bundle directory as a validated artifact."),
         op!("artifact.export", artifact::ExportRequest, artifact::export, EXPORT, false, "moderate", "Export an artifact member to FITS, CSV, JSON, PNG/SVG, or a portable bundle directory."),
         op!("artifact.clone", artifact::CloneRequest, artifact::clone, PRODUCE, false, "light", "Return an alias for an immutable artifact, optionally exporting a physical copy."),
-        op!("simulate.scene", simulate::SceneRequest, simulate::scene, PRODUCE, true, "heavy", "Render a source artifact or inline observed catalog in multiple bands with optional PSFs, detector noise and RGB/FITS output. Only artificial observations need a seed."),
-        op!("simulate.run", simulate::RunRequest, simulate::run, PRODUCE, true, "heavy", "End-to-end: population, source, PSF, and one or more observations with exports."),
+        op!("simulate.scene", simulate::SceneRequest, simulate::scene, REFERENCE, true, "heavy", "Render a source artifact or inline observed catalog in multiple bands with optional field stars, background galaxies, dust, PSFs, noise and RGB/FITS output. Seed artificial observations and generated fields."),
+        OperationDef {
+            // Estimates consume the resolved population directly, before a render plan exists.
+            validate: |v| {
+                let mut req: simulate::RunRequest = crate::parse_request(v, "")?;
+                req.bind_filters()?;
+                Ok(serde_json::to_value(req).unwrap_or(Value::Null))
+            },
+            ..op!("simulate.run", simulate::RunRequest, simulate::run, REFERENCE, true, "heavy", "Render a stellar population, optional field layers, telescope optics and one or more observations with exports.")
+        },
         op!("job.submit", jobs::SubmitRequest, jobs::submit, JOB, false, "light", "Submit a producing operation as a durable background job (idempotency keys supported)."),
         op!("job.status", jobs::StatusRequest, jobs::status, QUERY, false, "light", "State, stage, and timing of a job."),
         op!("job.cancel", jobs::CancelRequest, jobs::cancel, JOB, false, "light", "Request cooperative cancellation of a job."),

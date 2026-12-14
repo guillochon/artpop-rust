@@ -44,7 +44,7 @@ def bandpasses(specs):
             # Same format as fetch_roman_kit.py. Only relative response matters.
             data = np.genfromtxt(curve, delimiter=",", names=True)
             wave, trans = data["wave"], data["trans"]
-            if not np.isfinite(data.view(float)).all() or np.any(trans < 0):
+            if not np.isfinite(wave).all() or not np.isfinite(trans).all() or np.any(trans < 0):
                 raise ValueError(f"{curve} needs finite wavelengths and nonnegative responses")
             response = filters.FilterResponse(
                 wave * u.um, trans, dict(group_name="custom", band_name=f"band{len(bands)}")

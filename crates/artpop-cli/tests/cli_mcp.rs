@@ -47,6 +47,29 @@ fn sample_request() -> Value {
 }
 
 #[test]
+fn preflight_accepts_a_simulation_file_and_preserves_explicit_envelopes() {
+    let d = Dir::new("preflight");
+    let run = json!({"source":{"geometry":{"width":45,"height":49},"rows":[{"x":10,"y":12,"mags":{"g":19}}]},
+        "telescope":{"instrument":"Rubin_LSST","filters":["g"],"exposure_s":100},"execution":{"seed":30}});
+    std::fs::write(d.0.join("scene.json"), run.to_string()).unwrap();
+    for (action, flag, value) in [("estimate", "--operation", "simulate.scene"), ("validate", "--set", "operation=simulate.scene")] {
+        let out = Command::new(BIN)
+            .current_dir(&d.0)
+            .args(["--artifact-dir", "art", "--offline", "system", action, flag, value, "--input", "scene.json",
+                "--override", "source.geometry.width=51"])
+            .output().unwrap();
+        let env: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(out.status.success(), "{env}");
+        let mut expected = run.clone();
+        expected["source"]["geometry"]["width"] = json!(51);
+        let (code, wrapped, _) = invoke(&d.0, &format!("system.{action}"),
+            json!({"schema_version":"1","operation":"simulate.scene","request":expected}));
+        assert_eq!(code, 0, "{wrapped}");
+        assert_eq!(env["result"], wrapped["result"]);
+    }
+}
+
+#[test]
 fn exit_codes_and_clean_streams() {
     let d = Dir::new("exit");
     let (code, env, stderr) = invoke(&d.0, "imf.sample", sample_request());
@@ -84,10 +107,9 @@ fn slow_psf() -> Value {
 }
 
 fn long_psf() -> Value {
-    // Brute-force oversampling (401 x 401 pixels x 400^2 sub-samples, about
-    // 2.6e10 evaluations): minutes of CPU in any build profile, so the job is
-    // still running when the test kills its worker. It never completes here.
-    json!({ "schema_version": "1", "kind": "moffat", "fwhm": { "value": 40, "unit": "pixel" }, "width": 401, "height": 401, "mode": "oversample", "factor": 400 })
+    // 402 million Moffat evaluations give the worker time to be interrupted
+    // in release builds while remaining inside the 500 million sample limit.
+    json!({ "schema_version": "1", "kind": "moffat", "fwhm": { "value": 40, "unit": "pixel" }, "width": 401, "height": 401, "mode": "oversample", "factor": 50 })
 }
 
 #[test]
@@ -154,7 +176,7 @@ async fn mcp_session_matches_cli_artifacts() {
     let info = client.peer_info().unwrap();
     assert_eq!(info.server_info.as_ref().unwrap().name, "artpop-rust");
     let tools = client.list_all_tools().await.unwrap();
-    assert_eq!(tools.len(), 71);
+    assert_eq!(tools.len(), 73);
     let t = tools.iter().find(|t| t.name == "artpop_population_build").unwrap();
     assert!(t.output_schema.is_some());
     assert_eq!(t.input_schema["additionalProperties"], json!(false));
@@ -214,7 +236,7 @@ fn mcp_protocol_revisions_negotiate() {
         ]);
         let init = msgs.iter().find(|m| m["id"] == 1).unwrap();
         assert_eq!(init["result"]["protocolVersion"], v);
-        assert_eq!(msgs.iter().find(|m| m["id"] == 2).unwrap()["result"]["tools"].as_array().unwrap().len(), 71);
+        assert_eq!(msgs.iter().find(|m| m["id"] == 2).unwrap()["result"]["tools"].as_array().unwrap().len(), 73);
     }
     let meta = json!({ "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": { "name": "raw", "version": "0" }, "io.modelcontextprotocol/clientCapabilities": {} });
     let msgs = run(&[
@@ -436,7 +458,7 @@ async fn mcp_core_profile_and_config_defaults() {
     let cmd_txt = String::from_utf8(cmd_out.stdout).unwrap();
     assert!(cmd_txt.trim().ends_with("mcp serve"), "{cmd_txt}");
 
-    // Default `mcp serve` uses `--profile core` (25 tools), defaults data/artifacts to $ARTPOP_HOME,
+    // Default `mcp serve` uses `--profile core` (27 tools), defaults data/artifacts to $ARTPOP_HOME,
     // and still executes non-core operations if called directly by name.
     let transport = TokioChildProcess::new(tokio::process::Command::new(BIN).configure(|c| {
         c.env("ARTPOP_HOME", &fake_home);
@@ -448,6 +470,8 @@ async fn mcp_core_profile_and_config_defaults() {
     assert_eq!(tools.len(), artpop_mcp::CORE_OPERATIONS.len());
     assert!(tools.iter().any(|t| t.name == "artpop_simulate_run"));
     assert!(tools.iter().any(|t| t.name == "artpop_psf_transform"));
+    assert!(tools.iter().any(|t| t.name == "artpop_telescope_list"));
+    assert!(tools.iter().any(|t| t.name == "artpop_telescope_fetch"));
     assert!(tools.iter().any(|t| t.name == "artpop_source_catalog"));
     assert!(tools.iter().any(|t| t.name == "artpop_simulate_scene"));
     assert!(tools.iter().any(|t| t.name == "artpop_artifact_import"));
@@ -1234,4 +1258,14 @@ fn parallel_batch_errors_are_ordered_and_never_wait_for_more_input() {
             }
         }
     }
+}
+
+#[test]
+fn telescope_table_includes_all_bands_and_flags_missing_kernels() {
+    let output = Command::new(BIN).args(["--offline", "telescope", "list", "--format", "text"]).output().unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(text.matches("Roman_WFI").count(), 24);
+    assert_eq!(text.matches("supply PSF").count(), 7);
+    assert!(text.contains("JWST_NIRCam") && text.contains("Subaru_HSC") && text.contains("moffat"));
 }

@@ -52,7 +52,7 @@ pub fn capabilities(ctx: &Ctx, req: CapabilitiesRequest) -> Result<OpOutput> {
             "mass_stopping": ["whole_batch", "nearest_target"],
             "grid_samplers": ["cdf", "alias"],
             "coordinate_conventions": ["pixel-centers-v1", "artpop-0.1.2"],
-            "psf_profiles": ["gaussian", "moffat", "diffraction"],
+            "psf_profiles": ["gaussian", "moffat", "diffraction", "reference"],
             "psf_discretization": ["center", "linear_interp", "oversample", "integrate"],
             "convolution": { "boundaries": ["wrap", "fill"], "methods": ["auto", "direct", "fft"] },
             "interpolation": ["linear", "nearest", "nearest-up", "previous", "next", "zero", "slinear", "quadratic", "cubic", "integer spline order"],
@@ -169,6 +169,8 @@ pub fn example(id: &str) -> Value {
         "source.query" => json!({ "schema_version": "1", "artifact_id": "sha256:...", "columns": ["x", "y", "LSST_i"], "page": { "limit": 10 } }),
         "spatial.grid-build" => json!({ "schema_version": "1", "weights_yx": [[0, 1], [2, 3]], "width": 2, "height": 2 }),
         "spatial.sample" => json!({ "schema_version": "1", "distribution": { "kind": "uniform" }, "count": 100000, "geometry": { "width": 501, "height": 501 }, "execution": seed }),
+        "telescope.list" => json!({"schema_version":"1","instrument":"Roman_WFI"}),
+        "telescope.fetch" => json!({"schema_version":"1","instrument":"Roman_WFI","filters":["F062","F106","F184"],"psfs":"both"}),
         "psf.build" => json!({ "schema_version": "1", "kind": "moffat", "fwhm": { "value": 0.6, "unit": "arcsec" }, "pixel_scale_arcsec": 0.2, "width": 41, "height": 41 }),
         "psf.import" => json!({ "schema_version": "1", "fits": { "path": "psf.fits", "extname": "DET_SAMP" }, "normalize": true }),
         "psf.transform" => json!({ "schema_version": "1", "psf": { "artifact_id": "sha256:..." }, "target_fwhm_pixels": 2.36, "bin_factor": 8, "normalize": true }),
@@ -297,8 +299,12 @@ pub fn validate(ctx: &Ctx, mut req: ValidateRequest) -> Result<OpOutput> {
         warnings: Default::default(), seed_used: Default::default(), data_ids: Default::default(),
     };
     match d.id {
-        "psf.build" => super::psf::preflight(&nested, &crate::parse_request(resolved.clone(), "/request")?, None)
-            .map_err(|e| e.under("/request"))?,
+        "telescope.fetch" => crate::parse_request::<super::telescope::FetchRequest>(resolved.clone(), "/request")?
+            .preflight(&nested).map_err(|e| e.under("/request"))?,
+        "psf.build" => {
+            super::psf::preflight(&nested, &crate::parse_request(resolved.clone(), "/request")?, None)
+                .map_err(|e| e.under("/request"))?;
+        }
         "psf.transform" => {
             super::psf::transform_input(&nested, &crate::parse_request(resolved.clone(), "/request")?)
                 .map_err(|e| e.under("/request"))?;
@@ -309,13 +315,17 @@ pub fn validate(ctx: &Ctx, mut req: ValidateRequest) -> Result<OpOutput> {
         }
         "source.build" => super::source::preflight(&nested, crate::parse_request(resolved.clone(), "/request")?, exec.max_grid_pixels)
             .map_err(|e| e.under("/request"))?,
-        "simulate.run" | "simulate.scene" => super::simulate::preflight(&nested, d.id, resolved.clone()).map_err(|e| e.under("/request"))?,
+        "simulate.run" | "simulate.scene" => {
+            super::simulate::preflight(&nested, d.id, resolved.clone(), super::simulate::Action::Validate).map_err(|e| e.under("/request"))?;
+        }
         _ => {}
     }
     let mut warnings = Vec::new();
-    let needs_seed = match d.id {
-        "simulate.scene" => resolved.pointer("/render/kind").and_then(Value::as_str) == Some("artificial"),
-        "simulate.run" => resolved["population"]["resolved"] != false || resolved["render"]["kind"] == "artificial",
+    let field_seed = resolved.get("field").is_some_and(|f| f.is_object() && f["seed"].is_null() &&
+        (!f["preset"].is_null() || ["dust_av","stars_per_arcmin2","galaxies_per_arcmin2"].iter().any(|k| f[k].as_f64().is_some_and(|v| v>0.0))));
+    let needs_seed = field_seed || match d.id {
+        "simulate.scene" => resolved.pointer("/render/kind").and_then(Value::as_str).unwrap_or("artificial") == "artificial",
+        "simulate.run" => resolved["population"]["resolved"] != false || resolved["render"]["kind"] != "ideal",
         "population.build" => resolved["resolved"] != false,
         "source.build" => resolved.get("uniform_surface_brightness").is_some() ||
             resolved.get("population").is_some_and(|p| p["resolved"] != false),
@@ -353,6 +363,28 @@ pub struct EstimateRequest {
 fn try_estimate_population(ctx: &Ctx, pop_val: &Value, max_stars: u64) -> Result<Value> {
     let req: crate::ops::population::BuildRequest =
         serde_json::from_value(pop_val.clone()).map_err(|e| Error::invalid("/request", e.to_string()))?;
+    estimate_population(ctx, &req, max_stars)
+}
+
+// Use the same bound filter names as rendering, including imported isochrones.
+pub(super) fn estimate_simulation_stars(ctx: &Ctx, req: &super::population::BuildRequest, est: &mut Value) {
+    match estimate_population(ctx, req, ctx.exec.max_stars) {
+        Ok(exact) => {
+            est["exceeds_max_stars"] = exact["exceeds_max_stars"].clone();
+            est["stars"] = exact;
+        }
+        Err(reason) => {
+            ctx.warn("ESTIMATE_FALLBACK", format!("Using heuristic population estimate because exact isochrone analysis failed: {}", reason.message));
+            est["stars"] = match &req.normalization {
+                CountOrMass::Count { value } => json!({ "maximum": value }),
+                CountOrMass::CurrentMass { value, .. } => json!({ "approximate_total_before_mag_limit": (value / 0.30).ceil() as u64 }),
+                CountOrMass::TotalMag { value, band, .. } => json!({ "note": format!("total_mag ({band} = {value}) requires resolving the isochrone locally") }),
+            };
+        }
+    }
+}
+
+fn estimate_population(ctx: &Ctx, req: &super::population::BuildRequest, max_stars: u64) -> Result<Value> {
     let (iso, _, _) = crate::ops::population::resolve_isochrone_opt(ctx, &req.isochrone, "/request/isochrone", false)?;
     let imf = req.imf.build()?;
     let distance_pc = crate::units::length_pc(&req.distance, "/request/distance")?;
@@ -414,6 +446,19 @@ pub fn estimate(ctx: &Ctx, mut req: EstimateRequest) -> Result<OpOutput> {
     let (obj, exec) = ctx.svc.prepare(req.request).map_err(|e| e.under("/request"))?;
     let resolved = (d.validate)(Value::Object(obj)).map_err(|e| e.under("/request"))?;
     let mut est = json!({ "operation": d.id, "cost": d.cost, "stochastic": d.stochastic });
+    if matches!(d.id, "simulate.run" | "simulate.scene") {
+        let nested = Ctx {
+            svc: ctx.svc, exec: exec.clone(), operation: d.id,
+            warnings: Default::default(), seed_used: Default::default(), data_ids: Default::default(),
+        };
+        let summary = super::simulate::preflight(&nested, d.id, resolved.clone(), super::simulate::Action::Estimate)
+            .map_err(|e| e.under("/request"))?;
+        ctx.warnings.borrow_mut().extend(nested.warnings.into_inner());
+        ctx.data_ids.borrow_mut().extend(nested.data_ids.into_inner());
+        if let Value::Object(fields) = summary {
+            est.as_object_mut().unwrap().extend(fields);
+        }
+    }
     let image_bytes = |w: u64, h: u64, planes: u64| w * h * 8 * planes;
     match d.id {
         "population.build" => {
@@ -447,25 +492,11 @@ pub fn estimate(ctx: &Ctx, mut req: EstimateRequest) -> Result<OpOutput> {
                 }
             }
         }
-        "source.catalog" | "simulate.scene" => {
-            let source = if d.id == "source.catalog" { &resolved } else { &resolved["source"] };
-            let (geometry, rows) = if let Some(id) = source["artifact_id"].as_str() {
-                let l = ctx.store().load(id, "/request/source/artifact_id", &["source"])?;
-                (l.meta::<crate::types::Geometry>("geometry")?, None)
-            } else {
-                let catalog: super::catalog::CatalogRequest = crate::parse_request(source.clone(), "/request")?;
-                let s = catalog.prepare(ctx, exec.max_stars).map_err(|e| e.under("/request"))?;
-                (s.geometry, Some(s.components.len()))
-            };
-            let pixels = geometry.width as u64 * geometry.height as u64;
-            est["image_pixels"] = json!(pixels);
-            est["catalog_rows_retained"] = json!(rows);
-            if d.id == "simulate.scene" {
-                let nb = resolved["observations"].as_array().map_or(0, Vec::len) as u64;
-                let planes = if resolved["render"]["kind"] == "artificial" { 2 } else { 1 };
-                est["num_bands"] = json!(nb);
-                est["working_image_bytes"] = json!(pixels * 8 * nb * planes);
-            }
+        "source.catalog" => {
+            let catalog: super::catalog::CatalogRequest = crate::parse_request(resolved, "/request")?;
+            let s = catalog.prepare(ctx, exec.max_stars).map_err(|e| e.under("/request"))?;
+            est["image_pixels"] = json!(s.geometry.width as u64 * s.geometry.height as u64);
+            est["catalog_rows_retained"] = json!(s.components.len());
         }
         "spatial.grid-build" | "spatial.sample" | "source.build" => {
             let w = resolved.get("width").or_else(|| resolved.pointer("/geometry/width")).and_then(Value::as_u64).unwrap_or(0);
@@ -493,29 +524,6 @@ pub fn estimate(ctx: &Ctx, mut req: EstimateRequest) -> Result<OpOutput> {
             }
         }
         "simulate.run" => {
-            let w = resolved.pointer("/source/geometry/width").and_then(Value::as_u64).unwrap_or(0);
-            let h = resolved.pointer("/source/geometry/height").and_then(Value::as_u64).unwrap_or(0);
-            let nb = resolved.get("observations").and_then(Value::as_array).map_or(0, Vec::len) as u64;
-            let planes_per_band = if resolved.pointer("/render/kind").and_then(Value::as_str) == Some("artificial") { 2 } else { 1 };
-            est["image_pixels"] = json!(w * h);
-            est["num_bands"] = json!(nb);
-            est["working_image_bytes"] = json!(image_bytes(w, h, nb * planes_per_band));
-            match try_estimate_population(ctx, &resolved["population"], exec.max_stars) {
-                Ok(exact) => {
-                    est["exceeds_max_stars"] = exact["exceeds_max_stars"].clone();
-                    est["stars"] = exact;
-                }
-                Err(reason) => {
-                    ctx.warn("ESTIMATE_FALLBACK", format!("Using heuristic population estimate because exact isochrone analysis failed: {}", reason.message));
-                    if let Ok(norm) = serde_json::from_value::<CountOrMass>(resolved["population"]["normalization"].clone()) {
-                        est["stars"] = match norm {
-                            CountOrMass::Count { value } => json!({ "maximum": value }),
-                            CountOrMass::CurrentMass { value, .. } => json!({ "approximate_total_before_mag_limit": (value / 0.30).ceil() as u64 }),
-                            CountOrMass::TotalMag { value, band, .. } => json!({ "note": format!("total_mag ({band} = {value}) requires resolving the isochrone locally") }),
-                        };
-                    }
-                }
-            }
             est["note"] = json!("simulate.run uses streaming O(1)-RAM multi-band deposition; pass outputs.retain=[] with outputs.rgb to skip disk artifacts.");
         }
         _ => {}

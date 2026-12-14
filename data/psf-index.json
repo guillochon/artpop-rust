@@ -1,0 +1,2011 @@
+{
+  "entries": [
+    {
+      "attribution": "NASA and STScI, HST ACS PSF library",
+      "citation": "Anderson & King, ACS ISR 2006-01 and Anderson, ACS ISR 2022-02",
+      "description": "STScI post-SM4 STDPSF WFC2 grid (x, y) = (2168, 1024). Empirical stellar ePSF, no single SED or observation-specific focus. 4x grid sampled at pixel centers over 25x25 pixels, negative residuals clipped, unit sum. Nominal plate scale, no drizzle.",
+      "detector": "WFC2",
+      "documentation_url": "https://www.stsci.edu/hst/instrumentation/acs/data-analysis/psf",
+      "filter": "F606W",
+      "instrument": "HST_ACS_WFC",
+      "kind": "empirical",
+      "native": {
+        "asset": "HST_ACS_WFC-WFC2-F606W-native.f64.zst",
+        "bytes": 5000,
+        "input_sum": 1.0,
+        "sha256": "4c127a8d8207c01a1f023339a70287a3fcec94437874e7f3ef39a0d67b42cc62",
+        "shape": [
+          25,
+          25
+        ],
+        "wire_bytes": 2986,
+        "wire_sha256": "933b259a0f58c3b069305364a08fd9620a01cbcbdcd5ac6d9eb5959072381fea"
+      },
+      "original": {
+        "asset": "HST_ACS_WFC-WFC2-F606W.fits.zst",
+        "bytes": 3677760,
+        "sha256": "6f0438f15faa7d6abe3924cc3b43073d8e46047a27abe96fbce6d2553c70a1d4",
+        "wire_bytes": 2078478,
+        "wire_sha256": "0c5b477a9dcd1d2fd1e79d886403e5a9aa03542410060ab9ab55f2c99c2a690c"
+      },
+      "oversample": 1,
+      "oversampled": null,
+      "pixel_scale_arcsec": 0.05,
+      "source_filename": "STDPSF_ACSWFC_F606W_SM4.fits",
+      "source_url": "https://www.stsci.edu/files/live/sites/www/files/home/hst/instrumentation/acs/data-analysis/psf/_documents/STDPSF_ACSWFC_F606W_SM4.fits",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, HST ACS PSF library",
+      "citation": "Anderson & King, ACS ISR 2006-01 and Anderson, ACS ISR 2022-02",
+      "description": "STScI post-SM4 STDPSF WFC2 grid (x, y) = (2168, 1024). Empirical stellar ePSF, no single SED or observation-specific focus. 4x grid sampled at pixel centers over 25x25 pixels, negative residuals clipped, unit sum. Nominal plate scale, no drizzle.",
+      "detector": "WFC2",
+      "documentation_url": "https://www.stsci.edu/hst/instrumentation/acs/data-analysis/psf",
+      "filter": "F814W",
+      "instrument": "HST_ACS_WFC",
+      "kind": "empirical",
+      "native": {
+        "asset": "HST_ACS_WFC-WFC2-F814W-native.f64.zst",
+        "bytes": 5000,
+        "input_sum": 1.0,
+        "sha256": "af185159d6ea80ff9c8f475721e6f5b61d35d964ae44683141d7ae792f35d352",
+        "shape": [
+          25,
+          25
+        ],
+        "wire_bytes": 2973,
+        "wire_sha256": "76bfc1831a7188a9645576a3e46398cf05c3c0883ac8f751dab15d94b3ff8640"
+      },
+      "original": {
+        "asset": "HST_ACS_WFC-WFC2-F814W.fits.zst",
+        "bytes": 3677760,
+        "sha256": "d09d51358aa69f8adf85d180a3c6a8eb18d770812cd9db6f0bba5c243836c503",
+        "wire_bytes": 2048390,
+        "wire_sha256": "0b004dfc191f0649703d09dd65242953db3f677f2b8b232fffcede77aab60515"
+      },
+      "oversample": 1,
+      "oversampled": null,
+      "pixel_scale_arcsec": 0.05,
+      "source_filename": "STDPSF_ACSWFC_F814W_SM4.fits",
+      "source_url": "https://www.stsci.edu/files/live/sites/www/files/home/hst/instrumentation/acs/data-analysis/psf/_documents/STDPSF_ACSWFC_F814W_SM4.fits",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, HST WFC3 PSF library",
+      "citation": "Anderson, WFC3 ISR 2016-12",
+      "description": "STScI STDPSF IR grid (x, y) = (507, 507). Empirical stellar ePSF, no single SED or observation-specific focus. 4x grid sampled at pixel centers over 25x25 pixels, negative residuals clipped, unit sum. Nominal plate scale, no drizzle.",
+      "detector": "IR",
+      "documentation_url": "https://www.stsci.edu/hst/instrumentation/wfc3/data-analysis/psf",
+      "filter": "F105W",
+      "instrument": "HST_WFC3_IR",
+      "kind": "empirical",
+      "native": {
+        "asset": "HST_WFC3_IR-IR-F105W-native.f64.zst",
+        "bytes": 5000,
+        "input_sum": 0.9999999999999998,
+        "sha256": "ec2da7f7a115546d5b8bc775265b2043c3858bdcd8718d57af1dd28be31b1f5d",
+        "shape": [
+          25,
+          25
+        ],
+        "wire_bytes": 2552,
+        "wire_sha256": "7b4b9c7e25cf1543d07ff714ce83a5d3464e35258c5a5438a52630f182be3194"
+      },
+      "original": {
+        "asset": "HST_WFC3_IR-IR-F105W.fits.zst",
+        "bytes": 371520,
+        "sha256": "ffa1d22b05161a8d6414bd892e9f53175b7aead2d97d245ef46f00e336129cbb",
+        "wire_bytes": 262593,
+        "wire_sha256": "d7d027341a20d5775a2cd4f5937e2ffad1073ca0d7ec421bb22eee88defc45b0"
+      },
+      "oversample": 1,
+      "oversampled": null,
+      "pixel_scale_arcsec": 0.13,
+      "source_filename": "PSFSTD_WFC3IR_F105W.fits",
+      "source_url": "https://www.stsci.edu/files/live/sites/www/files/home/hst/instrumentation/wfc3/data-analysis/psf/_documents/PSFSTD_WFC3IR_F105W.fits",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, HST WFC3 PSF library",
+      "citation": "Anderson, WFC3 ISR 2016-12",
+      "description": "STScI STDPSF IR grid (x, y) = (507, 507). Empirical stellar ePSF, no single SED or observation-specific focus. 4x grid sampled at pixel centers over 25x25 pixels, negative residuals clipped, unit sum. Nominal plate scale, no drizzle.",
+      "detector": "IR",
+      "documentation_url": "https://www.stsci.edu/hst/instrumentation/wfc3/data-analysis/psf",
+      "filter": "F110W",
+      "instrument": "HST_WFC3_IR",
+      "kind": "empirical",
+      "native": {
+        "asset": "HST_WFC3_IR-IR-F110W-native.f64.zst",
+        "bytes": 5000,
+        "input_sum": 1.0,
+        "sha256": "750c8a0444856c54287bb01bd58bc5d28e944905e9329d19d47551ba39593c7c",
+        "shape": [
+          25,
+          25
+        ],
+        "wire_bytes": 2588,
+        "wire_sha256": "6fc88761a07f1a492af2564e6a76dc5bb71f6902705e51969c93705441d7c55f"
+      },
+      "original": {
+        "asset": "HST_WFC3_IR-IR-F110W.fits.zst",
+        "bytes": 371520,
+        "sha256": "2f573f992cefbb3fd49e3f2575db30ea8e27619c072b22b04a420fb4f7ab4f2d",
+        "wire_bytes": 262550,
+        "wire_sha256": "742385599be3673e441e7578659797b8f3e078735f8d97a897c0bd6175e6c69c"
+      },
+      "oversample": 1,
+      "oversampled": null,
+      "pixel_scale_arcsec": 0.13,
+      "source_filename": "PSFSTD_WFC3IR_F110W.fits",
+      "source_url": "https://www.stsci.edu/files/live/sites/www/files/home/hst/instrumentation/wfc3/data-analysis/psf/_documents/PSFSTD_WFC3IR_F110W.fits",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, HST WFC3 PSF library",
+      "citation": "Anderson, WFC3 ISR 2016-12",
+      "description": "STScI STDPSF IR grid (x, y) = (507, 507). Empirical stellar ePSF, no single SED or observation-specific focus. 4x grid sampled at pixel centers over 25x25 pixels, negative residuals clipped, unit sum. Nominal plate scale, no drizzle.",
+      "detector": "IR",
+      "documentation_url": "https://www.stsci.edu/hst/instrumentation/wfc3/data-analysis/psf",
+      "filter": "F125W",
+      "instrument": "HST_WFC3_IR",
+      "kind": "empirical",
+      "native": {
+        "asset": "HST_WFC3_IR-IR-F125W-native.f64.zst",
+        "bytes": 5000,
+        "input_sum": 1.0,
+        "sha256": "4a47ccc7090bf91b1dad66f1aa3276dfd2e0a2f701fe8dfe5e942c5351cbab1a",
+        "shape": [
+          25,
+          25
+        ],
+        "wire_bytes": 2634,
+        "wire_sha256": "b4f08f400f1da1009f3135cb76325066e52445140dea0f4a59a277cc6c48508a"
+      },
+      "original": {
+        "asset": "HST_WFC3_IR-IR-F125W.fits.zst",
+        "bytes": 371520,
+        "sha256": "2a3ea9c40dbe42ea9855cc04c52428f4114d916013b9d2babef8f7f3d8457763",
+        "wire_bytes": 262099,
+        "wire_sha256": "2db2aacec8efcd92131dd52d753065ac5816d59e3f51a183c4cbfbb4d2d48e76"
+      },
+      "oversample": 1,
+      "oversampled": null,
+      "pixel_scale_arcsec": 0.13,
+      "source_filename": "PSFSTD_WFC3IR_F125W.fits",
+      "source_url": "https://www.stsci.edu/files/live/sites/www/files/home/hst/instrumentation/wfc3/data-analysis/psf/_documents/PSFSTD_WFC3IR_F125W.fits",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, HST WFC3 PSF library",
+      "citation": "Anderson, WFC3 ISR 2016-12",
+      "description": "STScI STDPSF IR grid (x, y) = (507, 507). Empirical stellar ePSF, no single SED or observation-specific focus. 4x grid sampled at pixel centers over 25x25 pixels, negative residuals clipped, unit sum. Nominal plate scale, no drizzle.",
+      "detector": "IR",
+      "documentation_url": "https://www.stsci.edu/hst/instrumentation/wfc3/data-analysis/psf",
+      "filter": "F140W",
+      "instrument": "HST_WFC3_IR",
+      "kind": "empirical",
+      "native": {
+        "asset": "HST_WFC3_IR-IR-F140W-native.f64.zst",
+        "bytes": 5000,
+        "input_sum": 1.0,
+        "sha256": "648a6aca88c5fd80c00c8446bafd3437c530c0ddb602f743b0c1b8162f1365fd",
+        "shape": [
+          25,
+          25
+        ],
+        "wire_bytes": 2686,
+        "wire_sha256": "5b44eb34c17eacecee8602d0b701836652a28cae38c3839011bf62967920756f"
+      },
+      "original": {
+        "asset": "HST_WFC3_IR-IR-F140W.fits.zst",
+        "bytes": 371520,
+        "sha256": "1140d20cc97a5de8cf646dcd07f0389bf7ba0f9c07d573d0f802f51d9998f5f8",
+        "wire_bytes": 262060,
+        "wire_sha256": "68eb1bd3e541b6db0b6d0907bd173e22e4e53cf13d031aa7ba1375827d6464ea"
+      },
+      "oversample": 1,
+      "oversampled": null,
+      "pixel_scale_arcsec": 0.13,
+      "source_filename": "PSFSTD_WFC3IR_F140W.fits",
+      "source_url": "https://www.stsci.edu/files/live/sites/www/files/home/hst/instrumentation/wfc3/data-analysis/psf/_documents/PSFSTD_WFC3IR_F140W.fits",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, HST WFC3 PSF library",
+      "citation": "Anderson, WFC3 ISR 2016-12",
+      "description": "STScI STDPSF IR grid (x, y) = (507, 507). Empirical stellar ePSF, no single SED or observation-specific focus. 4x grid sampled at pixel centers over 25x25 pixels, negative residuals clipped, unit sum. Nominal plate scale, no drizzle.",
+      "detector": "IR",
+      "documentation_url": "https://www.stsci.edu/hst/instrumentation/wfc3/data-analysis/psf",
+      "filter": "F160W",
+      "instrument": "HST_WFC3_IR",
+      "kind": "empirical",
+      "native": {
+        "asset": "HST_WFC3_IR-IR-F160W-native.f64.zst",
+        "bytes": 5000,
+        "input_sum": 1.0,
+        "sha256": "e808c8f673e4678719f3cde5ede32f17860ba3b38d426f42a9b8ca61e98c9463",
+        "shape": [
+          25,
+          25
+        ],
+        "wire_bytes": 2510,
+        "wire_sha256": "6fd6663ebd30afa1e52bd8ac02a78c8e9fec4f723f7578cc80040832501c7e92"
+      },
+      "original": {
+        "asset": "HST_WFC3_IR-IR-F160W.fits.zst",
+        "bytes": 371520,
+        "sha256": "35d89436ea0900fd2725220a30808b54f53202cbc8ca38e43e1db7764c147a61",
+        "wire_bytes": 262190,
+        "wire_sha256": "2a9f529cafc2cdb814d696905f8d55e2c7aa80c578e9b25824ca7822b5e2b298"
+      },
+      "oversample": 1,
+      "oversampled": null,
+      "pixel_scale_arcsec": 0.13,
+      "source_filename": "PSFSTD_WFC3IR_F160W.fits",
+      "source_url": "https://www.stsci.edu/files/live/sites/www/files/home/hst/instrumentation/wfc3/data-analysis/psf/_documents/PSFSTD_WFC3IR_F160W.fits",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, HST WFC3 PSF library",
+      "citation": "Anderson et al., WFC3 ISR 2015-08 and Anderson, WFC3 ISR 2022-05",
+      "description": "STScI STDPSF UVIS2 grid (x, y) = (2048, 682). Empirical stellar ePSF, no single SED or observation-specific focus. 4x grid sampled at pixel centers over 25x25 pixels, negative residuals clipped, unit sum. Nominal plate scale, no drizzle.",
+      "detector": "UVIS2",
+      "documentation_url": "https://www.stsci.edu/hst/instrumentation/wfc3/data-analysis/psf",
+      "filter": "F275W",
+      "instrument": "HST_WFC3_UVIS",
+      "kind": "empirical",
+      "native": {
+        "asset": "HST_WFC3_UVIS-UVIS2-F275W-native.f64.zst",
+        "bytes": 5000,
+        "input_sum": 1.0,
+        "sha256": "966562b5337e724c28ce902b8efdcf956a02f16b5988291481c23836c5d2a47e",
+        "shape": [
+          25,
+          25
+        ],
+        "wire_bytes": 3085,
+        "wire_sha256": "e3519133cc3bb13c02b3eb56779150a34ecedc7e6c32547051864c6c2a07b0b3"
+      },
+      "original": {
+        "asset": "HST_WFC3_UVIS-UVIS2-F275W.fits.zst",
+        "bytes": 2292480,
+        "sha256": "03dd7eab6b9aa617f509e4a3f765493df2ee4a7fe09b35e8ee8d1d358339c763",
+        "wire_bytes": 1526807,
+        "wire_sha256": "febeee5f86d76c8e99ba7d57817d5da80cf6e37bda697b5ca0c00dcadc8efc91"
+      },
+      "oversample": 1,
+      "oversampled": null,
+      "pixel_scale_arcsec": 0.04,
+      "source_filename": "PSFSTD_WFC3UV_F275W.fits",
+      "source_url": "https://www.stsci.edu/files/live/sites/www/files/home/hst/instrumentation/wfc3/data-analysis/psf/_documents/PSFSTD_WFC3UV_F275W.fits",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, HST WFC3 PSF library",
+      "citation": "Anderson et al., WFC3 ISR 2015-08 and Anderson, WFC3 ISR 2022-05",
+      "description": "STScI STDPSF UVIS2 grid (x, y) = (2048, 682). Empirical stellar ePSF, no single SED or observation-specific focus. 4x grid sampled at pixel centers over 25x25 pixels, negative residuals clipped, unit sum. Nominal plate scale, no drizzle.",
+      "detector": "UVIS2",
+      "documentation_url": "https://www.stsci.edu/hst/instrumentation/wfc3/data-analysis/psf",
+      "filter": "F336W",
+      "instrument": "HST_WFC3_UVIS",
+      "kind": "empirical",
+      "native": {
+        "asset": "HST_WFC3_UVIS-UVIS2-F336W-native.f64.zst",
+        "bytes": 5000,
+        "input_sum": 1.0,
+        "sha256": "ed1478b56d6d1d59a52f304c3e00232a6e30276387e6ce964afcce4179c848f4",
+        "shape": [
+          25,
+          25
+        ],
+        "wire_bytes": 3329,
+        "wire_sha256": "6e10e0c7990636ee2be0445c9ac07c2fc33d46ff46f8ab78b84238b20fd16bc0"
+      },
+      "original": {
+        "asset": "HST_WFC3_UVIS-UVIS2-F336W.fits.zst",
+        "bytes": 2292480,
+        "sha256": "7055c97181b748ea0f81ef0390d3dbc78b62609b19e9921512e886b92552433c",
+        "wire_bytes": 1517456,
+        "wire_sha256": "baefed517dd6dbd27c8d1ee18a8bc55c7447aea300239a3d9b631e6f1333a077"
+      },
+      "oversample": 1,
+      "oversampled": null,
+      "pixel_scale_arcsec": 0.04,
+      "source_filename": "PSFSTD_WFC3UV_F336W.fits",
+      "source_url": "https://www.stsci.edu/files/live/sites/www/files/home/hst/instrumentation/wfc3/data-analysis/psf/_documents/PSFSTD_WFC3UV_F336W.fits",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, HST WFC3 PSF library",
+      "citation": "Anderson et al., WFC3 ISR 2015-08 and Anderson, WFC3 ISR 2022-05",
+      "description": "STScI STDPSF UVIS2 grid (x, y) = (2048, 682). Empirical stellar ePSF, no single SED or observation-specific focus. 4x grid sampled at pixel centers over 25x25 pixels, negative residuals clipped, unit sum. Nominal plate scale, no drizzle.",
+      "detector": "UVIS2",
+      "documentation_url": "https://www.stsci.edu/hst/instrumentation/wfc3/data-analysis/psf",
+      "filter": "F438W",
+      "instrument": "HST_WFC3_UVIS",
+      "kind": "empirical",
+      "native": {
+        "asset": "HST_WFC3_UVIS-UVIS2-F438W-native.f64.zst",
+        "bytes": 5000,
+        "input_sum": 1.0000000000000002,
+        "sha256": "72b84441388430359c91ca4268a950f787816755bb2413f078e91fee92ef2b64",
+        "shape": [
+          25,
+          25
+        ],
+        "wire_bytes": 3439,
+        "wire_sha256": "7d6282d9510b324499e819bcbfe6b02c25be62fa5dddfdf2f16537d6bae54656"
+      },
+      "original": {
+        "asset": "HST_WFC3_UVIS-UVIS2-F438W.fits.zst",
+        "bytes": 2292480,
+        "sha256": "4cea9761f1395013fdc3d8132ebaee3ee94d7ae5b2c2b084cab4c59788384241",
+        "wire_bytes": 1508628,
+        "wire_sha256": "27c123d0a2b2fc92cf7ffb883dd88a461aafb9e201d994f91b26d2a7faf3319c"
+      },
+      "oversample": 1,
+      "oversampled": null,
+      "pixel_scale_arcsec": 0.04,
+      "source_filename": "PSFSTD_WFC3UV_F438W.fits",
+      "source_url": "https://www.stsci.edu/files/live/sites/www/files/home/hst/instrumentation/wfc3/data-analysis/psf/_documents/PSFSTD_WFC3UV_F438W.fits",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, HST WFC3 PSF library",
+      "citation": "Anderson et al., WFC3 ISR 2015-08 and Anderson, WFC3 ISR 2022-05",
+      "description": "STScI STDPSF UVIS2 grid (x, y) = (2048, 682). Empirical stellar ePSF, no single SED or observation-specific focus. 4x grid sampled at pixel centers over 25x25 pixels, negative residuals clipped, unit sum. Nominal plate scale, no drizzle.",
+      "detector": "UVIS2",
+      "documentation_url": "https://www.stsci.edu/hst/instrumentation/wfc3/data-analysis/psf",
+      "filter": "F555W",
+      "instrument": "HST_WFC3_UVIS",
+      "kind": "empirical",
+      "native": {
+        "asset": "HST_WFC3_UVIS-UVIS2-F555W-native.f64.zst",
+        "bytes": 5000,
+        "input_sum": 0.9999999999999999,
+        "sha256": "ed5e974777a7e8cfda4de9c40c9ab1f40e48f37ea0ec08f4487bbeda81112a43",
+        "shape": [
+          25,
+          25
+        ],
+        "wire_bytes": 3465,
+        "wire_sha256": "72d5592ba274af0e2b612109fa9705ae4c11165940a290e4340307606e6b0ddf"
+      },
+      "original": {
+        "asset": "HST_WFC3_UVIS-UVIS2-F555W.fits.zst",
+        "bytes": 2289600,
+        "sha256": "b2b5dc4e4acb1513a9fbede76c65f889392f907fd4cbf01886cebdc6b584b03b",
+        "wire_bytes": 1501778,
+        "wire_sha256": "662e531d870deaa2716bf238d79f99c18ce9abaf16d56aa790422a1028280343"
+      },
+      "oversample": 1,
+      "oversampled": null,
+      "pixel_scale_arcsec": 0.04,
+      "source_filename": "PSFSTD_WFC3UV_F555W.fits",
+      "source_url": "https://www.stsci.edu/files/live/sites/www/files/home/hst/instrumentation/wfc3/data-analysis/psf/_documents/PSFSTD_WFC3UV_F555W.fits",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, HST WFC3 PSF library",
+      "citation": "Anderson et al., WFC3 ISR 2015-08 and Anderson, WFC3 ISR 2022-05",
+      "description": "STScI STDPSF UVIS2 grid (x, y) = (2048, 682). Empirical stellar ePSF, no single SED or observation-specific focus. 4x grid sampled at pixel centers over 25x25 pixels, negative residuals clipped, unit sum. Nominal plate scale, no drizzle.",
+      "detector": "UVIS2",
+      "documentation_url": "https://www.stsci.edu/hst/instrumentation/wfc3/data-analysis/psf",
+      "filter": "F606W",
+      "instrument": "HST_WFC3_UVIS",
+      "kind": "empirical",
+      "native": {
+        "asset": "HST_WFC3_UVIS-UVIS2-F606W-native.f64.zst",
+        "bytes": 5000,
+        "input_sum": 1.0,
+        "sha256": "3ed95eff2f54622b690757dbaf857980d6ee9e977a9104166feb36fd931e1197",
+        "shape": [
+          25,
+          25
+        ],
+        "wire_bytes": 3462,
+        "wire_sha256": "1bddc4de3be72dfe9f08ebcdba5e08846977653373abcab4d2973338150387c5"
+      },
+      "original": {
+        "asset": "HST_WFC3_UVIS-UVIS2-F606W.fits.zst",
+        "bytes": 2292480,
+        "sha256": "9f95973f41d9dc1be1e12ac34cc0a21e210b1edd62e65f54f201b364912f8feb",
+        "wire_bytes": 1505658,
+        "wire_sha256": "1d6b53e9a83707ebcc569a1824fe25a9861f5064811bb8be9b9f849cccaefd3e"
+      },
+      "oversample": 1,
+      "oversampled": null,
+      "pixel_scale_arcsec": 0.04,
+      "source_filename": "PSFSTD_WFC3UV_F606W.fits",
+      "source_url": "https://www.stsci.edu/files/live/sites/www/files/home/hst/instrumentation/wfc3/data-analysis/psf/_documents/PSFSTD_WFC3UV_F606W.fits",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, HST WFC3 PSF library",
+      "citation": "Anderson et al., WFC3 ISR 2015-08 and Anderson, WFC3 ISR 2022-05",
+      "description": "STScI STDPSF UVIS2 grid (x, y) = (2048, 682). Empirical stellar ePSF, no single SED or observation-specific focus. 4x grid sampled at pixel centers over 25x25 pixels, negative residuals clipped, unit sum. Nominal plate scale, no drizzle.",
+      "detector": "UVIS2",
+      "documentation_url": "https://www.stsci.edu/hst/instrumentation/wfc3/data-analysis/psf",
+      "filter": "F814W",
+      "instrument": "HST_WFC3_UVIS",
+      "kind": "empirical",
+      "native": {
+        "asset": "HST_WFC3_UVIS-UVIS2-F814W-native.f64.zst",
+        "bytes": 5000,
+        "input_sum": 1.0,
+        "sha256": "638506b79dea3ece04ad40b6d51570c6042932a5085cab39576bd3d87e723068",
+        "shape": [
+          25,
+          25
+        ],
+        "wire_bytes": 3232,
+        "wire_sha256": "34746eb69b903f1f0b44a46cdb1ca8383ddef9233c61f11cc57485fd3769756a"
+      },
+      "original": {
+        "asset": "HST_WFC3_UVIS-UVIS2-F814W.fits.zst",
+        "bytes": 2292480,
+        "sha256": "faf0285ad01f9f5507e7bd2b9f73408f8821461174303e5399a303ad3b80bc4e",
+        "wire_bytes": 1228165,
+        "wire_sha256": "db3933a62373b6e914ebca3bf43fe0884cd0aaab3d60e3db020d4af10956efce"
+      },
+      "oversample": 1,
+      "oversampled": null,
+      "pixel_scale_arcsec": 0.04,
+      "source_filename": "PSFSTD_WFC3UV_F814W.fits",
+      "source_url": "https://www.stsci.edu/files/live/sites/www/files/home/hst/instrumentation/wfc3/data-analysis/psf/_documents/PSFSTD_WFC3UV_F814W.fits",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, JWST NIRCam simulated PSF library",
+      "citation": "WebbPSF, Perrin (2011, JWST-STScI-002469) and Perrin et al. (2012, 2014)",
+      "description": "WebbPSF 1.1.0, NRCA1 (1024.5, 1024.5), Castelli & Kurucz G0V, JWST_OTE_OPD_cycle1_example_2022-07-30.fits, 0.8 mas rms jitter per axis. Telescope-relative, undistorted OVERSAMP, centered 159-pixel field integrated 4x4 at pixel-center phase. Single wavefront realization, no drizzle.",
+      "detector": "A1",
+      "documentation_url": "https://jwst-docs.stsci.edu/jwst-near-infrared-camera/nircam-performance/nircam-point-spread-functions",
+      "filter": "F070W",
+      "instrument": "JWST_NIRCam",
+      "kind": "simulated",
+      "native": {
+        "asset": "JWST_NIRCam-A1-F070W-native.f64.zst",
+        "bytes": 202248,
+        "input_sum": 0.9999999999999998,
+        "sha256": "af3505e24808e864ba185557eecf041a1bc38e29384689953f55b293b41d1e55",
+        "shape": [
+          159,
+          159
+        ],
+        "wire_bytes": 191358,
+        "wire_sha256": "ad29fd0d758b55470b69844dd436630bba88882855a3ece5c7e0edbe5128488a"
+      },
+      "original": {
+        "asset": "JWST_NIRCam-A1-F070W.fits.zst",
+        "bytes": 28270080,
+        "sha256": "d77f2dbad16a3ab9a257226e3f577329ce38922a1aedbb2ed2ba2a89490c8135",
+        "wire_bytes": 26640953,
+        "wire_sha256": "4d837d26e24c2d0de9720d2f712b68ea10d6c18f58426bfc42021c6458183038"
+      },
+      "oversample": 4,
+      "oversampled": {
+        "asset": "JWST_NIRCam-A1-F070W-optical.f64.zst",
+        "bytes": 3235968,
+        "input_sum": 1.0,
+        "sha256": "d3cdbf22a7e30915785c0554bdb217c16392a24a52e3f796ced7fd1996ffad4b",
+        "shape": [
+          636,
+          636
+        ],
+        "wire_bytes": 3049549,
+        "wire_sha256": "4f695635e9d149eafe8dcaa2d872f0ee0a54a7a35c254b509e5b727b04752a1f"
+      },
+      "pixel_scale_arcsec": 0.0311,
+      "retained_fraction": 0.9961975413564854,
+      "source_filename": "PSF_NIRCam_in_flight_opd_filter_F070W.fits",
+      "source_url": "https://stsci.app.box.com/index.php?rm=box_download_shared_file&shared_name=t72skn3c5zyas4n0jkh76q88qxcr9hip&file_id=f_1025336165425",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, JWST NIRCam simulated PSF library",
+      "citation": "WebbPSF, Perrin (2011, JWST-STScI-002469) and Perrin et al. (2012, 2014)",
+      "description": "WebbPSF 1.1.0, NRCA1 (1024.5, 1024.5), Castelli & Kurucz G0V, JWST_OTE_OPD_cycle1_example_2022-07-30.fits, 0.8 mas rms jitter per axis. Telescope-relative, undistorted OVERSAMP, centered 159-pixel field integrated 4x4 at pixel-center phase. Single wavefront realization, no drizzle.",
+      "detector": "A1",
+      "documentation_url": "https://jwst-docs.stsci.edu/jwst-near-infrared-camera/nircam-performance/nircam-point-spread-functions",
+      "filter": "F090W",
+      "instrument": "JWST_NIRCam",
+      "kind": "simulated",
+      "native": {
+        "asset": "JWST_NIRCam-A1-F090W-native.f64.zst",
+        "bytes": 202248,
+        "input_sum": 1.0,
+        "sha256": "8c6728c53948321d2dad57550e3e71d4d6f9d6bb26fd55a4d13844feaf19e6a2",
+        "shape": [
+          159,
+          159
+        ],
+        "wire_bytes": 191272,
+        "wire_sha256": "7a52a3a4a646081fe7628a5c85cb2e5642dbfd90ddbf88bdb27fe7e9aec3e886"
+      },
+      "original": {
+        "asset": "JWST_NIRCam-A1-F090W.fits.zst",
+        "bytes": 28270080,
+        "sha256": "fa5c97d26947ab9a50650da7fa0bf7874bb875f5d3a1469eb80cfdbb3cbc8679",
+        "wire_bytes": 26625583,
+        "wire_sha256": "e88945189324313b0061ee9353a5e0bbea0a7d9e379d5a0e7925e0fc1c7990ef"
+      },
+      "oversample": 4,
+      "oversampled": {
+        "asset": "JWST_NIRCam-A1-F090W-optical.f64.zst",
+        "bytes": 3235968,
+        "input_sum": 1.0,
+        "sha256": "b6a41fec5934f3ab38412ca9c7de9a74d9f4c99fe7274fc6e32665a49ae73b11",
+        "shape": [
+          636,
+          636
+        ],
+        "wire_bytes": 3048475,
+        "wire_sha256": "7441b122650f71636fa57e7eb374fae87d4ccbe19d37f5863b7ca39cf1a85f65"
+      },
+      "pixel_scale_arcsec": 0.0311,
+      "retained_fraction": 0.9957650818282198,
+      "source_filename": "PSF_NIRCam_in_flight_opd_filter_F090W.fits",
+      "source_url": "https://stsci.app.box.com/index.php?rm=box_download_shared_file&shared_name=t72skn3c5zyas4n0jkh76q88qxcr9hip&file_id=f_1025334063534",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, JWST NIRCam simulated PSF library",
+      "citation": "WebbPSF, Perrin (2011, JWST-STScI-002469) and Perrin et al. (2012, 2014)",
+      "description": "WebbPSF 1.1.0, NRCA1 (1024.5, 1024.5), Castelli & Kurucz G0V, JWST_OTE_OPD_cycle1_example_2022-07-30.fits, 0.8 mas rms jitter per axis. Telescope-relative, undistorted OVERSAMP, centered 159-pixel field integrated 4x4 at pixel-center phase. Single wavefront realization, no drizzle.",
+      "detector": "A1",
+      "documentation_url": "https://jwst-docs.stsci.edu/jwst-near-infrared-camera/nircam-performance/nircam-point-spread-functions",
+      "filter": "F115W",
+      "instrument": "JWST_NIRCam",
+      "kind": "simulated",
+      "native": {
+        "asset": "JWST_NIRCam-A1-F115W-native.f64.zst",
+        "bytes": 202248,
+        "input_sum": 0.9999999999999998,
+        "sha256": "8cf24f139dd797d5d06a393bb04ec656dad90b8f79bcb394749659718dd2349c",
+        "shape": [
+          159,
+          159
+        ],
+        "wire_bytes": 191317,
+        "wire_sha256": "4291078aecb25400904c5a033ce60163baf24c762e697ecc3bb95c2c36c40a5f"
+      },
+      "original": {
+        "asset": "JWST_NIRCam-A1-F115W.fits.zst",
+        "bytes": 28270080,
+        "sha256": "44450743b0a373283e75da063dad054f330e35a419935f54db174197bfcc9bc5",
+        "wire_bytes": 26604089,
+        "wire_sha256": "9c83534501b467e43d531e4b0119fd19fc11a83d3929dcce900fd5182a71334e"
+      },
+      "oversample": 4,
+      "oversampled": {
+        "asset": "JWST_NIRCam-A1-F115W-optical.f64.zst",
+        "bytes": 3235968,
+        "input_sum": 0.9999999999999998,
+        "sha256": "199b0d71728e01ef3f5a3b3f84432dd5f0213bf972d2c14525ca4d0d1f849047",
+        "shape": [
+          636,
+          636
+        ],
+        "wire_bytes": 3046971,
+        "wire_sha256": "d50c4fffcb4170e22be39221fd5d149ede5ba40d2b2aa3cb1aa129bd8c0aec74"
+      },
+      "pixel_scale_arcsec": 0.0311,
+      "retained_fraction": 0.994920949016162,
+      "source_filename": "PSF_NIRCam_in_flight_opd_filter_F115W.fits",
+      "source_url": "https://stsci.app.box.com/index.php?rm=box_download_shared_file&shared_name=t72skn3c5zyas4n0jkh76q88qxcr9hip&file_id=f_1025332149199",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, JWST NIRCam simulated PSF library",
+      "citation": "WebbPSF, Perrin (2011, JWST-STScI-002469) and Perrin et al. (2012, 2014)",
+      "description": "WebbPSF 1.1.0, NRCA1 (1024.5, 1024.5), Castelli & Kurucz G0V, JWST_OTE_OPD_cycle1_example_2022-07-30.fits, 0.8 mas rms jitter per axis. Telescope-relative, undistorted OVERSAMP, centered 159-pixel field integrated 4x4 at pixel-center phase. Single wavefront realization, no drizzle.",
+      "detector": "A1",
+      "documentation_url": "https://jwst-docs.stsci.edu/jwst-near-infrared-camera/nircam-performance/nircam-point-spread-functions",
+      "filter": "F150W",
+      "instrument": "JWST_NIRCam",
+      "kind": "simulated",
+      "native": {
+        "asset": "JWST_NIRCam-A1-F150W-native.f64.zst",
+        "bytes": 202248,
+        "input_sum": 0.9999999999999998,
+        "sha256": "1bd39644ce6f96b006202216c431ea4a59e0552c1258fbe8b533f575e29e9f4b",
+        "shape": [
+          159,
+          159
+        ],
+        "wire_bytes": 191279,
+        "wire_sha256": "97a8bb3d9ac90b4304f238879286c825f65b9ebbdec50caab62cb407e92364fd"
+      },
+      "original": {
+        "asset": "JWST_NIRCam-A1-F150W.fits.zst",
+        "bytes": 28270080,
+        "sha256": "7c0c806dc79c395b43c014f70667ffa5853bdb0dfd309534bc5be6fe93cf8772",
+        "wire_bytes": 26568920,
+        "wire_sha256": "fa4bfc9eea722f411a157f7a68683bcaa452751cbc4518e85282780b21e9b93f"
+      },
+      "oversample": 4,
+      "oversampled": {
+        "asset": "JWST_NIRCam-A1-F150W-optical.f64.zst",
+        "bytes": 3235968,
+        "input_sum": 1.0,
+        "sha256": "bcb561cd30ab9b23ce6151f638408bd73a78682b128291ce6a591eacb42c6545",
+        "shape": [
+          636,
+          636
+        ],
+        "wire_bytes": 3046656,
+        "wire_sha256": "99f3d6c01eb0e990431619e5bdeffb2b5f35b295850ca83d16762fa72cdcbd67"
+      },
+      "pixel_scale_arcsec": 0.0311,
+      "retained_fraction": 0.994002709637554,
+      "source_filename": "PSF_NIRCam_in_flight_opd_filter_F150W.fits",
+      "source_url": "https://stsci.app.box.com/index.php?rm=box_download_shared_file&shared_name=t72skn3c5zyas4n0jkh76q88qxcr9hip&file_id=f_1025347215541",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, JWST NIRCam simulated PSF library",
+      "citation": "WebbPSF, Perrin (2011, JWST-STScI-002469) and Perrin et al. (2012, 2014)",
+      "description": "WebbPSF 1.1.0, NRCA1 (1024.5, 1024.5), Castelli & Kurucz G0V, JWST_OTE_OPD_cycle1_example_2022-07-30.fits, 0.8 mas rms jitter per axis. Telescope-relative, undistorted OVERSAMP, centered 159-pixel field integrated 4x4 at pixel-center phase. Single wavefront realization, no drizzle.",
+      "detector": "A1",
+      "documentation_url": "https://jwst-docs.stsci.edu/jwst-near-infrared-camera/nircam-performance/nircam-point-spread-functions",
+      "filter": "F150W2",
+      "instrument": "JWST_NIRCam",
+      "kind": "simulated",
+      "native": {
+        "asset": "JWST_NIRCam-A1-F150W2-native.f64.zst",
+        "bytes": 202248,
+        "input_sum": 1.0000000000000002,
+        "sha256": "37af6e236de457198d3b3fe8bbfc5f0dd0584b2fdd7b989a4a64f25d651c3884",
+        "shape": [
+          159,
+          159
+        ],
+        "wire_bytes": 191330,
+        "wire_sha256": "f038e2ebde5f7665f78a42d04faf854b46523e6787c6fcb72338b0a779c31c69"
+      },
+      "original": {
+        "asset": "JWST_NIRCam-A1-F150W2.fits.zst",
+        "bytes": 28284480,
+        "sha256": "25a1809ff76161bde8e3bc11d6bd18b2a93a3d577888543085e32c6d9e3842cc",
+        "wire_bytes": 26545199,
+        "wire_sha256": "78b4f48a4c269b80cc50f6f0f64ef37f69b66f972cf569eb1614a7f031931b5d"
+      },
+      "oversample": 4,
+      "oversampled": {
+        "asset": "JWST_NIRCam-A1-F150W2-optical.f64.zst",
+        "bytes": 3235968,
+        "input_sum": 1.0,
+        "sha256": "e0a79e506dc5263d6037b642f8c2de8d94514581f3e7c8225ce0864759e59f8a",
+        "shape": [
+          636,
+          636
+        ],
+        "wire_bytes": 3045396,
+        "wire_sha256": "a166f6c5843ac4d94394e98730de1cff14f6e5751e62a132a9ad8175af5e7d7d"
+      },
+      "pixel_scale_arcsec": 0.0311,
+      "retained_fraction": 0.9939358466622061,
+      "source_filename": "PSF_NIRCam_in_flight_opd_filter_F150W2.fits",
+      "source_url": "https://stsci.app.box.com/index.php?rm=box_download_shared_file&shared_name=t72skn3c5zyas4n0jkh76q88qxcr9hip&file_id=f_1025339438572",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, JWST NIRCam simulated PSF library",
+      "citation": "WebbPSF, Perrin (2011, JWST-STScI-002469) and Perrin et al. (2012, 2014)",
+      "description": "WebbPSF 1.1.0, NRCA1 (1024.5, 1024.5), Castelli & Kurucz G0V, JWST_OTE_OPD_cycle1_example_2022-07-30.fits, 0.8 mas rms jitter per axis. Telescope-relative, undistorted OVERSAMP, centered 159-pixel field integrated 4x4 at pixel-center phase. Single wavefront realization, no drizzle.",
+      "detector": "A1",
+      "documentation_url": "https://jwst-docs.stsci.edu/jwst-near-infrared-camera/nircam-performance/nircam-point-spread-functions",
+      "filter": "F200W",
+      "instrument": "JWST_NIRCam",
+      "kind": "simulated",
+      "native": {
+        "asset": "JWST_NIRCam-A1-F200W-native.f64.zst",
+        "bytes": 202248,
+        "input_sum": 1.0,
+        "sha256": "18ee55ccfd096c94ea2e6e7936d4c9d4165bb9c2cc8abc5c6dc0fa8f864eabef",
+        "shape": [
+          159,
+          159
+        ],
+        "wire_bytes": 191171,
+        "wire_sha256": "81e6e894c19dd495397483c948cc9b2b33620957930af8659a36d9368d4c4bd1"
+      },
+      "original": {
+        "asset": "JWST_NIRCam-A1-F200W.fits.zst",
+        "bytes": 28270080,
+        "sha256": "3b98266507af8e10157c515ae47ed3b9ec357a5d39d59e004cd780689873b2fb",
+        "wire_bytes": 26545251,
+        "wire_sha256": "f6697056e9170e3a6d0a1ebff8bb3e81ac58d75947723cb73e1003d0eb6aebd7"
+      },
+      "oversample": 4,
+      "oversampled": {
+        "asset": "JWST_NIRCam-A1-F200W-optical.f64.zst",
+        "bytes": 3235968,
+        "input_sum": 1.0,
+        "sha256": "72919039daee875d5036e78f9ccf70ad1b432774dd2b1bb2a6828fb4a0c27ddc",
+        "shape": [
+          636,
+          636
+        ],
+        "wire_bytes": 3047196,
+        "wire_sha256": "e13b9435024da91469e02f4008a30187591b8e6146eb0073af270413ec926b06"
+      },
+      "pixel_scale_arcsec": 0.0311,
+      "retained_fraction": 0.9928834293947388,
+      "source_filename": "PSF_NIRCam_in_flight_opd_filter_F200W.fits",
+      "source_url": "https://stsci.app.box.com/index.php?rm=box_download_shared_file&shared_name=t72skn3c5zyas4n0jkh76q88qxcr9hip&file_id=f_1025339832742",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, JWST NIRCam simulated PSF library",
+      "citation": "WebbPSF, Perrin (2011, JWST-STScI-002469) and Perrin et al. (2012, 2014)",
+      "description": "WebbPSF 1.1.0, NRCA5 (1024.0, 1024.0), Castelli & Kurucz G0V, JWST_OTE_OPD_cycle1_example_2022-07-30.fits, 0.8 mas rms jitter per axis. Telescope-relative, undistorted OVERSAMP, centered 159-pixel field integrated 4x4 at pixel-center phase. Single wavefront realization, no drizzle.",
+      "detector": "A5",
+      "documentation_url": "https://jwst-docs.stsci.edu/jwst-near-infrared-camera/nircam-performance/nircam-point-spread-functions",
+      "filter": "F277W",
+      "instrument": "JWST_NIRCam",
+      "kind": "simulated",
+      "native": {
+        "asset": "JWST_NIRCam-A5-F277W-native.f64.zst",
+        "bytes": 202248,
+        "input_sum": 1.0,
+        "sha256": "8cb365c1365fdbeb2741cc0c590631216042ec5a249780e2f3dbb7eca106bba7",
+        "shape": [
+          159,
+          159
+        ],
+        "wire_bytes": 191144,
+        "wire_sha256": "754d2e8475d1420946d7e81e206d7c25cd7b0a42e5009fb2f9ae4e7e400bdc8d"
+      },
+      "original": {
+        "asset": "JWST_NIRCam-A5-F277W.fits.zst",
+        "bytes": 6940800,
+        "sha256": "dd052a1133672cbaab4e245733850e44338186b8a4dfa7af67516f8c4b1dcfb1",
+        "wire_bytes": 6476552,
+        "wire_sha256": "d64a973eab7a96efe9080c631d31fa1f73d3d958f89afb9a9b86ed24f5830d00"
+      },
+      "oversample": 4,
+      "oversampled": {
+        "asset": "JWST_NIRCam-A5-F277W-optical.f64.zst",
+        "bytes": 3235968,
+        "input_sum": 0.9999999999999998,
+        "sha256": "038ae2568e70bce71d58087a358153daf843a9e2104f1ed446f0e159cd8c3fce",
+        "shape": [
+          636,
+          636
+        ],
+        "wire_bytes": 3048543,
+        "wire_sha256": "d73a011c5bdc8fb51beee134a90231e88dc76ed583fa374307b4a255db585d21"
+      },
+      "pixel_scale_arcsec": 0.063,
+      "retained_fraction": 1.0,
+      "source_filename": "PSF_NIRCam_in_flight_opd_filter_F277W.fits",
+      "source_url": "https://stsci.app.box.com/index.php?rm=box_download_shared_file&shared_name=t72skn3c5zyas4n0jkh76q88qxcr9hip&file_id=f_1025332264870",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, JWST NIRCam simulated PSF library",
+      "citation": "WebbPSF, Perrin (2011, JWST-STScI-002469) and Perrin et al. (2012, 2014)",
+      "description": "WebbPSF 1.1.0, NRCA5 (1024.0, 1024.0), Castelli & Kurucz G0V, JWST_OTE_OPD_cycle1_example_2022-07-30.fits, 0.8 mas rms jitter per axis. Telescope-relative, undistorted OVERSAMP, centered 159-pixel field integrated 4x4 at pixel-center phase. Single wavefront realization, no drizzle.",
+      "detector": "A5",
+      "documentation_url": "https://jwst-docs.stsci.edu/jwst-near-infrared-camera/nircam-performance/nircam-point-spread-functions",
+      "filter": "F322W2",
+      "instrument": "JWST_NIRCam",
+      "kind": "simulated",
+      "native": {
+        "asset": "JWST_NIRCam-A5-F322W2-native.f64.zst",
+        "bytes": 202248,
+        "input_sum": 0.9999999999999999,
+        "sha256": "0407ae9979e565b44ecf5c18c971bc57d18d6d3e447f7038b93f773834fe46b4",
+        "shape": [
+          159,
+          159
+        ],
+        "wire_bytes": 191185,
+        "wire_sha256": "422e170de4c4f8fe93685fbabba7476054e5fbe54ae8ce4054f821777bb81653"
+      },
+      "original": {
+        "asset": "JWST_NIRCam-A5-F322W2.fits.zst",
+        "bytes": 6955200,
+        "sha256": "ca606cd1ed1da4b88d32f0286266de46ced2150921c30efd7c6f403be194ccf1",
+        "wire_bytes": 6473784,
+        "wire_sha256": "cd80e54697432fb5e97ed9dc777b1019ebedf5c6ab3dfa1e67c7265d31e86622"
+      },
+      "oversample": 4,
+      "oversampled": {
+        "asset": "JWST_NIRCam-A5-F322W2-optical.f64.zst",
+        "bytes": 3235968,
+        "input_sum": 1.0,
+        "sha256": "973e5721ce849d69947fdaa2ef25544bb700ac81c4d34cf4c0582e7d64234ccd",
+        "shape": [
+          636,
+          636
+        ],
+        "wire_bytes": 3046970,
+        "wire_sha256": "b987ef83da2e7f062badf826ce3c6ffc7badac53f44bd7cde6b31adf59b0a80b"
+      },
+      "pixel_scale_arcsec": 0.063,
+      "retained_fraction": 1.0,
+      "source_filename": "PSF_NIRCam_in_flight_opd_filter_F322W2.fits",
+      "source_url": "https://stsci.app.box.com/index.php?rm=box_download_shared_file&shared_name=t72skn3c5zyas4n0jkh76q88qxcr9hip&file_id=f_1025335874991",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, JWST NIRCam simulated PSF library",
+      "citation": "WebbPSF, Perrin (2011, JWST-STScI-002469) and Perrin et al. (2012, 2014)",
+      "description": "WebbPSF 1.1.0, NRCA5 (1024.0, 1024.0), Castelli & Kurucz G0V, JWST_OTE_OPD_cycle1_example_2022-07-30.fits, 0.8 mas rms jitter per axis. Telescope-relative, undistorted OVERSAMP, centered 159-pixel field integrated 4x4 at pixel-center phase. Single wavefront realization, no drizzle.",
+      "detector": "A5",
+      "documentation_url": "https://jwst-docs.stsci.edu/jwst-near-infrared-camera/nircam-performance/nircam-point-spread-functions",
+      "filter": "F356W",
+      "instrument": "JWST_NIRCam",
+      "kind": "simulated",
+      "native": {
+        "asset": "JWST_NIRCam-A5-F356W-native.f64.zst",
+        "bytes": 202248,
+        "input_sum": 1.0,
+        "sha256": "89808e4b72719a9231a904582bab2133fbd4b52696ba509f1445e5c109fcd973",
+        "shape": [
+          159,
+          159
+        ],
+        "wire_bytes": 191086,
+        "wire_sha256": "66da5231df947a3ab9c467905d94912a6ad39b666813e5690fe51655a7dc24b6"
+      },
+      "original": {
+        "asset": "JWST_NIRCam-A5-F356W.fits.zst",
+        "bytes": 6940800,
+        "sha256": "b59220c47265a6310b01b9d0c16f7a64403ffa70472e1faa2ca98790cbdf631b",
+        "wire_bytes": 6475887,
+        "wire_sha256": "247a340507bfa3a1b58cc531a031759b78507d8df8558f1f55b8d1cb8b2d4b4b"
+      },
+      "oversample": 4,
+      "oversampled": {
+        "asset": "JWST_NIRCam-A5-F356W-optical.f64.zst",
+        "bytes": 3235968,
+        "input_sum": 1.0,
+        "sha256": "484dd60530056e56c7651df4f6f9dd4eca27f78de200469a429b494f40571c8b",
+        "shape": [
+          636,
+          636
+        ],
+        "wire_bytes": 3048347,
+        "wire_sha256": "2bff1197a85840403f7a510f29602d3800a4541c51281d1ad30268a5e6e6822a"
+      },
+      "pixel_scale_arcsec": 0.063,
+      "retained_fraction": 1.0,
+      "source_filename": "PSF_NIRCam_in_flight_opd_filter_F356W.fits",
+      "source_url": "https://stsci.app.box.com/index.php?rm=box_download_shared_file&shared_name=t72skn3c5zyas4n0jkh76q88qxcr9hip&file_id=f_1025335747903",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA and STScI, JWST NIRCam simulated PSF library",
+      "citation": "WebbPSF, Perrin (2011, JWST-STScI-002469) and Perrin et al. (2012, 2014)",
+      "description": "WebbPSF 1.1.0, NRCA5 (1024.0, 1024.0), Castelli & Kurucz G0V, JWST_OTE_OPD_cycle1_example_2022-07-30.fits, 0.8 mas rms jitter per axis. Telescope-relative, undistorted OVERSAMP, centered 159-pixel field integrated 4x4 at pixel-center phase. Single wavefront realization, no drizzle.",
+      "detector": "A5",
+      "documentation_url": "https://jwst-docs.stsci.edu/jwst-near-infrared-camera/nircam-performance/nircam-point-spread-functions",
+      "filter": "F444W",
+      "instrument": "JWST_NIRCam",
+      "kind": "simulated",
+      "native": {
+        "asset": "JWST_NIRCam-A5-F444W-native.f64.zst",
+        "bytes": 202248,
+        "input_sum": 1.0,
+        "sha256": "a1d4d97b0370ac07baded7edb408fd4b369a5f6105997f34f44043a8b2e75e9a",
+        "shape": [
+          159,
+          159
+        ],
+        "wire_bytes": 191142,
+        "wire_sha256": "ac8e3efbdd12867f6ddb1c4df7e53027667a916c329da3420c85988d26c8e1c3"
+      },
+      "original": {
+        "asset": "JWST_NIRCam-A5-F444W.fits.zst",
+        "bytes": 6940800,
+        "sha256": "3fc5d68ac70f93e4aec491cb16f7382978c1b1647a833427e2d4025ab29b9cf1",
+        "wire_bytes": 6475651,
+        "wire_sha256": "b7e98a02493110454d577a3f033e0717551338a3ed9291eb6f42e55551ec684e"
+      },
+      "oversample": 4,
+      "oversampled": {
+        "asset": "JWST_NIRCam-A5-F444W-optical.f64.zst",
+        "bytes": 3235968,
+        "input_sum": 1.0,
+        "sha256": "10967eb415aec6589fc569d09d8721ce58130877ca06b8122f89894b10f80bcd",
+        "shape": [
+          636,
+          636
+        ],
+        "wire_bytes": 3048498,
+        "wire_sha256": "c90a88a2c05d237c63a5f623e2c04f6c046abce4f726efcff0c44c215baae7c9"
+      },
+      "pixel_scale_arcsec": 0.063,
+      "retained_fraction": 1.0,
+      "source_filename": "PSF_NIRCam_in_flight_opd_filter_F444W.fits",
+      "source_url": "https://stsci.app.box.com/index.php?rm=box_download_shared_file&shared_name=t72skn3c5zyas4n0jkh76q88qxcr9hip&file_id=f_1025337471400",
+      "terms_url": "https://www.stsci.edu/copyright"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA02",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F062",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA02-F062-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9896216830700406,
+        "sha256": "06f6f9693a9f4da6f09560c7c451379d64c6b05cbfa51825fbb7efb3903d9971",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30189,
+        "wire_sha256": "b578d2cec3a9aa222084674baa169e2990b4b54bc90bff7f193e294e007ce027"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA02-F062.fits.zst",
+        "bytes": 2085120,
+        "sha256": "0cca94ae0750c8be2c8adafa77a050fde9d9a1c3078cb2ac2b8e6c3d5b652837",
+        "wire_bytes": 1947072,
+        "wire_sha256": "111d49fde783f3eb5da62a7cc4ee34c7d9d581d54e04e054906a5cf38cddca38"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA02-F062-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9896216830700405,
+        "sha256": "f3fa1aac489900cb9b4c4d2af06aae98e90572293b0c6b32fbfbe66352af666b",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1915262,
+        "wire_sha256": "9f94960c45a2e970a08e4bf5c03c325d7a1f39641a9c9086c59001854fb8fdfa"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F062_SCA02_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA09",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F062",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA09-F062-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9890109540144048,
+        "sha256": "4ba0b79bf10d7a394a55e4362579ac2e5d984213771a56448e961356f2930ab9",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30195,
+        "wire_sha256": "b0201af28a27d96306a8fc6be785b1f34a7617b3d578121fd7ac9ce0bffe0740"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA09-F062.fits.zst",
+        "bytes": 2085120,
+        "sha256": "82024acb66499a7d48595291257f010b308e6d75ae05fe534b80eeb022ec4f7a",
+        "wire_bytes": 1947129,
+        "wire_sha256": "ff35521804495e721c26a78b4b69e2c533b0f48f1f39869abde792ee07e3c981"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA09-F062-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9890109540144045,
+        "sha256": "5591d9654468eba127b968804860c037757cf41b52d07e84bec2494751a73f8b",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1915409,
+        "wire_sha256": "3888e2b8cabd665269925b8eb8efd37cdc42614c9729d5d8c35ef0d04ec7f020"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F062_SCA09_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA18",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F062",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA18-F062-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9891421434609479,
+        "sha256": "a355119419f87334ca99bd41116c7aae924fcf503f338b47827e71a465eaa9b9",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30202,
+        "wire_sha256": "b96a9a482d13bdf2821e44d66bb0f2f6f22b3c2af7ec5e337c6c61ad2ed4aa98"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA18-F062.fits.zst",
+        "bytes": 2085120,
+        "sha256": "1e3741f77b5aae7b96b53be536fa3ada650b3c016dbafd51b36959b3097d5b56",
+        "wire_bytes": 1947382,
+        "wire_sha256": "4706d7b6ed964b1a1d8518dd1969625bdf7c38a31d6071c61d5f945b26c0e36d"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA18-F062-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9891421434609475,
+        "sha256": "28fc33ee66337b756647970f999f3bf547ffaa57f499f92cbcb86db9f095dee2",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1915534,
+        "wire_sha256": "2d0ada83454227cc875aaa49363bc5f331084a78b66a08ab66d7fb2377f0f137"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F062_SCA18_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA02",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F087",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA02-F087-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9858285512751992,
+        "sha256": "323c987e9982496dd28a8831a1a65faa6bf8463521fc49a972cfa407abf105e9",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30217,
+        "wire_sha256": "a467374da752af52242d711286cb803dad75b2049fd9f355360cdbe3863398c5"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA02-F087.fits.zst",
+        "bytes": 2085120,
+        "sha256": "d18c625c694b8e7c4dbba39ee0ef176379f67427eb14c854fcff78ef965dd3ad",
+        "wire_bytes": 1946669,
+        "wire_sha256": "7a8cff3db03a10ebb4d3554dadad4f25f693cd3e8151e39de96272f6e92cbd0e"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA02-F087-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9858285512751993,
+        "sha256": "0e7f1e695aee24ae0d116f4716d53e3fb16d9806c2940097e52245151ad00f89",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1914868,
+        "wire_sha256": "792c2df788c3be5145bfe0555c244b6df375e1def670cad5bccea9c172d26dd5"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F087_SCA02_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA09",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F087",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA09-F087-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9852652006606899,
+        "sha256": "7cb7b85e0649b0b6e568b07eb9150ce788a744cb480e441929204779b06f304a",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30193,
+        "wire_sha256": "b770610407a57eef90b478faba43ab0d0fc43fd82c7d11c8db079b734093d205"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA09-F087.fits.zst",
+        "bytes": 2085120,
+        "sha256": "ac513b1bee682d8d0374b1731a3616869aa48fe446ab0d76f5223870cd5df07e",
+        "wire_bytes": 1946490,
+        "wire_sha256": "2d97a67065314b509fd4190bff2fb4a7cf481605fe1cdf20df08924b64388f37"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA09-F087-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9852652006606901,
+        "sha256": "6bdb0ae2f1c7178d2e005e68434d07ce7acbc216c2b9497e2587e83451f6298d",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1914842,
+        "wire_sha256": "7e1bcd9ef5e84ec4e11f186d1aaae261c668ab542bd50ccd02b310533bd7d9a7"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F087_SCA09_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA18",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F087",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA18-F087-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.985191152142942,
+        "sha256": "bfc3d06feece08fda48bd1dbe92911b1c3bf0bd83b2df72e308b465356cd5d56",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30223,
+        "wire_sha256": "b6b874eb0f3afbc974006e493c7b80e577c069dfe5de93d0dba898a91c732952"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA18-F087.fits.zst",
+        "bytes": 2085120,
+        "sha256": "1dd4a0492626bf0b5f393c7428c342a6b29c538a5444b569522b9eda87738050",
+        "wire_bytes": 1946784,
+        "wire_sha256": "51781a06fc8008a5e8d8e443992b641bb6ae5bbe11735331a8e41f68463b294e"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA18-F087-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9851911521429418,
+        "sha256": "058dc91571b3d698126e585d6e8fce6801d2395f7edbd2bf1964131a6c545524",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1915009,
+        "wire_sha256": "1deb754f2d57a668b31247a9af090cd5fdb61f56b9b0a7e67d3acdfb45f79078"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F087_SCA18_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA02",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F106",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA02-F106-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9825415292300375,
+        "sha256": "5d0ffc64d7b2f3c239ada5dbefea0a764c7920265b73e117e52d15e2236c5dd6",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30249,
+        "wire_sha256": "70bda487cfaed876bc4bc24b507b93f27b325c5db19eb61f5aae9a058b36ab4b"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA02-F106.fits.zst",
+        "bytes": 2085120,
+        "sha256": "c22c4a2fec8bd75b31373a6fb09860630b2b5c1df9121e518302a158b01f68fb",
+        "wire_bytes": 1946731,
+        "wire_sha256": "9f4c4b56c7de952130884a0f59de5e767b23a3e1529a285815f2e9ae9bb46738"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA02-F106-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9825415292300372,
+        "sha256": "07ba40a7c9e8e83ae08ac6bf4ad1c035842ceb4a69c4f7739f009b800f524be5",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1914787,
+        "wire_sha256": "bf71e8c59d84eac80d284cc3cc24ffbf18910ea47ec5e2403a812547ea343acc"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F106_SCA02_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA09",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F106",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA09-F106-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9815275729818771,
+        "sha256": "98a80218ade986c8010d455bca8c2bc0ac6864fddbe2a4fb0f33df3a3e96371c",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30245,
+        "wire_sha256": "3a9fac839ba23c23a04120d1658d424df847dc4fb6747bb49f64ef1e06ee5593"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA09-F106.fits.zst",
+        "bytes": 2085120,
+        "sha256": "b58a01f5da1d15ae603aac5edb5a347ca05e1c2071dec035cf013aecf5a0f6d1",
+        "wire_bytes": 1946652,
+        "wire_sha256": "a329a5c6609fb3429d63fd4fef6e162876b5bdf2154712d23d47da67df0d12e3"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA09-F106-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9815275729818771,
+        "sha256": "8a9cd0508d8ce2f6d66d3915cfbdd9bc559ab086a2e755a913cb5d576e172459",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1914665,
+        "wire_sha256": "935edc6723c8968df4ffc88d18db19ff387d293db1e84ee1c2c5dc42107684a7"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F106_SCA09_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA18",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F106",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA18-F106-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.981276466054432,
+        "sha256": "0e0af9b943528536b8ac15995769cb45cada4dc407a38f8fb5831621b28c280e",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30234,
+        "wire_sha256": "a0fbb00320d5cb0c056678265dcd08232421d950249797639a45f2c4b7e158ff"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA18-F106.fits.zst",
+        "bytes": 2085120,
+        "sha256": "72b21d1fc01734561ca2ddd946e91bda5f28f37d906e46eaeb85bbf5c428e600",
+        "wire_bytes": 1946774,
+        "wire_sha256": "dd4bd2b7894f0572eb4436cc91212ee7419a4c3ea0244ca101f8420fe2ccf416"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA18-F106-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.981276466054432,
+        "sha256": "f89a55c751ca262e8ffc3b9691fe56c27b1470ff40df070b44f667e74e5425fd",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1914733,
+        "wire_sha256": "2c32bdf89d905c8bf209689831842788e59111febd2cbf9c70d93626a577dcdf"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F106_SCA18_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA02",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F129",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA02-F129-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9797863440296792,
+        "sha256": "92015e944818d88a746e2f3635508bed9ffc8fc864ffcbbc07f8378af97cf203",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30308,
+        "wire_sha256": "0dabfed2556dd8f2239aa85052110e16f55fed35366038380d3cf8d701ee5dda"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA02-F129.fits.zst",
+        "bytes": 2085120,
+        "sha256": "5c77ed5b668b91a8666ecfecdadcd3a4d06a81585167c1269dbf275243b437a2",
+        "wire_bytes": 1946857,
+        "wire_sha256": "fc063593d5cc242d48471b5e4cc6c6d0a82e8a8c8231695522f6ff274896817f"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA02-F129-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9797863440296792,
+        "sha256": "c62afb6f417a6c5158519d34ccc6ad2b1b085b6edd5f7a71d7467d882cc7b958",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1914867,
+        "wire_sha256": "da6e3d09ab89be82d49e5f890448159f778e8e53ed9cf6aa09fe76698ad7d8b1"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F129_SCA02_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA09",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F129",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA09-F129-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9782856751625677,
+        "sha256": "7d185f97322741b56df2344151bb260a3734cd34a7729e7aa40e9da3f787258e",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30305,
+        "wire_sha256": "95a2521aca4964eac165dee7b8942a472859db3d80a985a2dd5859751ca895ad"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA09-F129.fits.zst",
+        "bytes": 2085120,
+        "sha256": "d67bdb8a16bd209c145257f28aad49a20ba7f879f71f80beec246830d6d33f9e",
+        "wire_bytes": 1946836,
+        "wire_sha256": "d729be43b5ae3d4234bae596b93b435fbd53bc6fa8c9467b5c65439a64d17ded"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA09-F129-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9782856751625675,
+        "sha256": "b21527afcb3594e52ee877640383628bd5379dabeaffcaf6227aad058a999ada",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1914889,
+        "wire_sha256": "dcae50fdfc57ab71f1951b0ed4e1b353a1653c75c59d24abb0e79eb010e23440"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F129_SCA09_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA18",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F129",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA18-F129-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9781919287849787,
+        "sha256": "c9faf8e6e3cc514395be06813c6b29aa9c53173e289de3af8edf41db1d96eb6a",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30311,
+        "wire_sha256": "901f586562751c7e2028636591740e7e49d9a111afa0de1153a4e496482bdb64"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA18-F129.fits.zst",
+        "bytes": 2085120,
+        "sha256": "1e2116b4a8ffdb74939ea203451b9ffdcfab59fb6b53f195cdd96dc5e22a5a63",
+        "wire_bytes": 1946916,
+        "wire_sha256": "91ae186563e0ecdde2c9fefefee22d49a220e21e6fa2d97f5ae23a4eda42b98a"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA18-F129-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9781919287849788,
+        "sha256": "f059baeff0c21b48fc06479f8a82b6afeba00e8016fe90007b3f1e2725d041ed",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1915039,
+        "wire_sha256": "42296a4e510d28474866ff0829bd828e10fdf4ef90e8101349dbfe30b72cc788"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F129_SCA18_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA02",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F146",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA02-F146-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9790365710039861,
+        "sha256": "2d40f16d7979144210630e6b5a47005194bde360f65ea520ac758168397611f4",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30308,
+        "wire_sha256": "5d5e71f0b96ae5087cfe93864e9758bf51400642a2aad1c2e0450babf5d391d5"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA02-F146.fits.zst",
+        "bytes": 2085120,
+        "sha256": "b8bc2a458383f86e34d76b46c6eddb5dc591ff53b4e50c09f9791c5730029c3e",
+        "wire_bytes": 1947309,
+        "wire_sha256": "3b4db6532c8eba05f5b03f7199af81b786b91d94ff2c7b3d62978215d81bffaf"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA02-F146-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9790365710039863,
+        "sha256": "98da12567dc496262120317aedb4c48cfe0d274503a59f02a1f5829d34dc41a9",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1914848,
+        "wire_sha256": "54d9748fd5124679f914e5acd27d7c2d01d359acec2b30c1be5e3ba7f097d125"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F146_SCA02_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA09",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F146",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA09-F146-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9774102518044292,
+        "sha256": "27ef7f88420300dd75f7043e7382eb13a06b70a7988f7a6a36973733b6c95f95",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30270,
+        "wire_sha256": "6c3a38ae266f09ea65038ba01baf994cebeeae159e5d143b6ca67417555d248a"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA09-F146.fits.zst",
+        "bytes": 2085120,
+        "sha256": "b27bc0c58e06747b6076a9499f8234462b6fa0920d6c96a19c7a15ea864d3838",
+        "wire_bytes": 1947410,
+        "wire_sha256": "11020aa730a0297ac1a05a2ea7e2f6b34210652522cf554c4e2aff03bdca648b"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA09-F146-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9774102518044291,
+        "sha256": "eec920d66b281f76a8a20d0b9f8d11f50481dd7016c638ec2909f3fdf5dbd09a",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1915038,
+        "wire_sha256": "684c1a7ec781ada52095d22648965f74d255f2aad6671b4d5b565927f5ae6eae"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F146_SCA09_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA18",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F146",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA18-F146-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9774804849673314,
+        "sha256": "6bbd4db9da892314edcc5def7d4f95a7fe38432ae008bfd55a987f9e9368f5ea",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30312,
+        "wire_sha256": "1692ef02b894524dba2c2007c5f5e894dddc944de580e6c54aebe3152238e104"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA18-F146.fits.zst",
+        "bytes": 2085120,
+        "sha256": "88a82be8f4d7c586ce7d804e9d17022c7196edd67833aeed3c6574ad74cfd340",
+        "wire_bytes": 1947522,
+        "wire_sha256": "3b6d1ea19a7e961900c1b278c65d5350d18c795af2edce2b6bd1bafb4eb172a8"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA18-F146-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9774804849673313,
+        "sha256": "8470b3a439cae6c26181b459fae02533e8756f96be588410a2107ff807ed18d1",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1915222,
+        "wire_sha256": "cd67b7e3e463398d2df5286b3e919b986b5ae6a229bb33861930d25baebb9109"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F146_SCA18_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA02",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F158",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA02-F158-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9773296354305889,
+        "sha256": "56339e689b2752363abc817742edb1dafb040baf2b09ad9d2afaaad699913e5f",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30358,
+        "wire_sha256": "cba2395fbc489455dd997af9a89498010b8f4dc56c01205daa25dc84f0463820"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA02-F158.fits.zst",
+        "bytes": 2085120,
+        "sha256": "66e8ddb131b59a22f13f122fe0e47a5d3bfd2eeb406572a3c7b9f01c6061bb1b",
+        "wire_bytes": 1947186,
+        "wire_sha256": "6715138a8b121d7bd749f58d6e68b7b8da20820e53ff7252dc5bdffeec5e2e16"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA02-F158-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9773296354305889,
+        "sha256": "a7511528dd52d672980df37321857f5ebf0d33b62885e5b5b9b92b4d718eb6ba",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1915269,
+        "wire_sha256": "d9f86459faf14487e21f2340f4ca496f0581028bc1fe410b187d3e901b0e99f0"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F158_SCA02_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA09",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F158",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA09-F158-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9753019023250615,
+        "sha256": "bf2d6300d14acb13c81faea93195719774cf1ad40264ee65beb4e82243a932df",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30356,
+        "wire_sha256": "2ab9e0057ff9bfa2a4c2abaf1394c8e26bc365cc3681f1f4aaffc6468dd20b4e"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA09-F158.fits.zst",
+        "bytes": 2085120,
+        "sha256": "b32769f087e1f82b7cf90f396e2bfdad791b2f3a1f7740a0bcb4f208973ab69a",
+        "wire_bytes": 1946819,
+        "wire_sha256": "45b3921d7449db0dc56c4ad453afa83a5f32427b22e3cde9112059b651405efd"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA09-F158-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9753019023250613,
+        "sha256": "8515e474f7ca8115e863ab47cfe52122e4e8688dfe41aeac69b25dedab987b65",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1914894,
+        "wire_sha256": "b28c80b31cbf15dfabf0b51fb76637988e5f6abaac94fa6166b706b2044e7c3a"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F158_SCA09_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA18",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F158",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA18-F158-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9756736892061606,
+        "sha256": "7627714980a4e4254eb3976e60d9bc7564994d51a6fe8dbdfacc921f7b519354",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30327,
+        "wire_sha256": "415501b95349bc5c0b413828a6039215a097dee9a8ad8ee6df5ee3ded5f310cc"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA18-F158.fits.zst",
+        "bytes": 2085120,
+        "sha256": "6e64fc30d5ee5d46dbd18d875a612e5403701dc6c316dd07c1f35a696d0c595e",
+        "wire_bytes": 1947155,
+        "wire_sha256": "cd83e50568d0e91c01e416ec05c8a05342655840d5e6d8c68e82633db861f8ef"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA18-F158-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9756736892061606,
+        "sha256": "6297300b02a83bc41ff1cc3891e35e8baa5d4cb3efcc4f6ef5a33c9ad3579dd7",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1915315,
+        "wire_sha256": "990beb7833b9ddd543356d7027f6655ee7b31570b44243303c0dc753d1a4b8f7"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F158_SCA18_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA02",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F184",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA02-F184-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9733177024298943,
+        "sha256": "7f4b7dd0621c8172baa7b1adfe10346f41b7d344e2bed70ac59af5a205f192ec",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30354,
+        "wire_sha256": "86dfafb5fff8ff6b9d04511c92af904b10e1be79152a827e7d4e0cbbb23065b0"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA02-F184.fits.zst",
+        "bytes": 2085120,
+        "sha256": "1d2487ce93c06ee1f8a2fd04bba0000d83eefcd8adfa2852127b2cb6fb728847",
+        "wire_bytes": 1947540,
+        "wire_sha256": "059794139c4a201cc6702fabc128c25aa6af68322fc6ad115f75cdcad57cbce4"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA02-F184-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9733177024298942,
+        "sha256": "cae3eafa03cf82dfcda83b7dbcb30c8a2f4623a9caa2076d51ecb3718447bd2e",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1915530,
+        "wire_sha256": "1a1e0b653f432897f763aaac7a4b1b0c59a62c2e8950849ecb079235e3b073bc"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F184_SCA02_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA09",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F184",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA09-F184-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9722866770134987,
+        "sha256": "f2dfd043d1791fc6cddeb38069bca44198a3dfed464f773594691d6aeb7e0a2f",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30347,
+        "wire_sha256": "912ece0861f644d4c4d14ceb1a07e7a1624d2ec6466e4c723e6af7026972759d"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA09-F184.fits.zst",
+        "bytes": 2085120,
+        "sha256": "cf9cf6753faa7abb12124247aa940ca9c5389091fb0c191841b23c8e16b71b52",
+        "wire_bytes": 1947642,
+        "wire_sha256": "e909aa883ad153dc99cdc0040c48189edf7e1e9df3f0f9d9ca5a3990c7590359"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA09-F184-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9722866770134987,
+        "sha256": "3f37990862d21da35fb89c2f4ac583b095c6d3867e549859eddbb80e716a481c",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1915294,
+        "wire_sha256": "88998a1539fa5d12b0da0a44a69b1c3fe7cda361ea703f29c97b8027a55c18ad"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F184_SCA09_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA18",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F184",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA18-F184-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9723285615894828,
+        "sha256": "2155290263a8dc2f97d1c13ecebf4c44e338fb6e770a83b33d73f7265a052980",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30343,
+        "wire_sha256": "fb7ed57c982552ae5c9d90ff4e4e6dbbca011ab698f5b47b73929f8622f29294"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA18-F184.fits.zst",
+        "bytes": 2085120,
+        "sha256": "b735f295f2af931ac835d2ce8dd5ef6ea3b3f7b71acd4a21536c053e372e6342",
+        "wire_bytes": 1947411,
+        "wire_sha256": "607658999a199aa235c090fe1fbec1740a73037fcd3796c45481abd3c17f81ab"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA18-F184-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9723285615894828,
+        "sha256": "db78e09f7397f94225087ef0c5be91773c0c8fc74f290d2a4dbbc806cbe4f924",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1915240,
+        "wire_sha256": "2b305987b95082fc6f87a1ce937a66344e9ad831db32726fd9eba155727c2643"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F184_SCA18_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA02",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F213",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA02-F213-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9694778494445847,
+        "sha256": "cdac8edfb048082cf07b033b6abedbd0fcdb6a82581673cd1e6c91100175291b",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30376,
+        "wire_sha256": "02433c9fbc7f692c1f0a09d82e60e5d241d0403a370ee74033864e664313ade5"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA02-F213.fits.zst",
+        "bytes": 2085120,
+        "sha256": "fd95317950226eccedeca6160aa64601d7d5413c68c1d30f6b8ec0ed0c9c7674",
+        "wire_bytes": 1948006,
+        "wire_sha256": "ee790789ab0d7775a39e1d00fa08e00fc63f30a9bc0fafd120b59c51f635f205"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA02-F213-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9694778494445846,
+        "sha256": "d6315c13f1a8da23437db78da425602433eee24790075be94e5bf2acce2263e8",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1915888,
+        "wire_sha256": "0198715a33f03805b1965b1110dd141c5ca0b87f3ba6f8c51e2b3e10f23d34f2"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F213_SCA02_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA09",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F213",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA09-F213-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9689060400616163,
+        "sha256": "d8f1895557e7288145669c7a594eaf4deef662c4cd0844badb8a973afd6a24b6",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30363,
+        "wire_sha256": "6cbbc38e510b2732f93d8d1d0d016f775895d4eb55f23b88437e0bf0fd6e507a"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA09-F213.fits.zst",
+        "bytes": 2085120,
+        "sha256": "f25cc72de1d5cd06f6c22b1adb98ecfd5bff7eacd808b74b8f8bac780424ae6b",
+        "wire_bytes": 1947685,
+        "wire_sha256": "0f59372164abb536af748659717a7038877d6189b48652dee23340bf2e82aecc"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA09-F213-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9689060400616163,
+        "sha256": "8b97c4db67516a5ec802360f656737de0d44eb54093baaac7122b6f376bbdf4c",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1915657,
+        "wire_sha256": "5aeb48f56ede6fde09c79a1ddc336ea1d98ce0569d894f8a34c652eeaa4fcead"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F213_SCA09_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    },
+    {
+      "attribution": "NASA Goddard Space Flight Center, Roman WFI",
+      "description": "NASA GSFC PSF_20221019. K0V, (2048,2048), 8 mas jitter, pixel center, band averaged, HDU 1 native and HDU 0 optical.",
+      "detector": "SCA18",
+      "documentation_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/",
+      "filter": "F213",
+      "instrument": "Roman_WFI",
+      "kind": "simulated",
+      "native": {
+        "asset": "Roman_WFI-SCA18-F213-native.f64.zst",
+        "bytes": 31752,
+        "input_sum": 0.9688243265936843,
+        "sha256": "e6de04964a0c47e972f692b7a044daf9085dbebe7698d69a0f6dc0769793e41d",
+        "shape": [
+          63,
+          63
+        ],
+        "wire_bytes": 30363,
+        "wire_sha256": "1e626a0af5f7801332b915f5db82cea4296f2e9c45fe1f9a591d5d909720612e"
+      },
+      "original": {
+        "asset": "Roman_WFI-SCA18-F213.fits.zst",
+        "bytes": 2085120,
+        "sha256": "3fe27c29db5f70f4afd887f2f23d2f547c02cb1f4967d2b2dff2554010ae51aa",
+        "wire_bytes": 1947825,
+        "wire_sha256": "8d76914e60d7ef745b7008b5638e4a3a00fc284d3ba5494aed354c9485206abc"
+      },
+      "oversample": 8,
+      "oversampled": {
+        "asset": "Roman_WFI-SCA18-F213-optical.f64.zst",
+        "bytes": 2032128,
+        "input_sum": 0.9688243265936842,
+        "sha256": "8fbe1eea265ddc3f5b4e261d5bf175f2d1e29dab06bd9027902879e448a449c0",
+        "shape": [
+          504,
+          504
+        ],
+        "wire_bytes": 1915798,
+        "wire_sha256": "1fcaecfcc4de4b6341455905b40ad093ddcbb38ba93f238266e95c23fdbca15c"
+      },
+      "pixel_scale_arcsec": 0.11,
+      "source_filename": "WFI_PSF_F213_SCA18_x2048_y2048_j008mas_os8_K0V_o.fits",
+      "source_url": "https://asd.gsfc.nasa.gov/roman/wfi_obs_perf/PSF_20221019/psf_imaging_basic_K0V.zip",
+      "terms_url": "https://science.data.nasa.gov/about/license"
+    }
+  ],
+  "release": "psf-v1-r1",
+  "schema_version": 1
+}

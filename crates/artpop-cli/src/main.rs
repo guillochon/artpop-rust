@@ -28,7 +28,8 @@ Quick start:
   artpop-rust init ./artpop-rust-simulation             Create a project workspace with bundled Agent Skills (zero restart needed)
   artpop-rust setup                                     Auto-detect AI harnesses, install skills, and register MCP
   artpop-rust rgb out.png F062=a.fits F106=b.fits F184=c.fits --preset cluster
-  artpop-rust operations [DOMAIN]                       List all 71 operations (or filter by domain)
+  artpop-rust telescope list --format text              Browse telescope presets and available PSFs offline
+  artpop-rust operations [DOMAIN]                       List all 73 operations (or filter by domain)
   artpop-rust <domain> --help                           List operations in a domain (e.g. `population --help`)
   artpop-rust <domain> <action> --help                  Show fields, defaults, and example for any operation
   artpop-rust example <operation>                       Print a ready-to-run JSON request for any operation
@@ -50,7 +51,7 @@ struct Global {
     /// Artifact store root (alias: --output-dir). Default: $ARTPOP_ARTIFACT_DIR or ~/.artpop-rust/artifacts.
     #[arg(long, global = true, alias = "output-dir", value_name = "DIR")]
     artifact_dir: Option<PathBuf>,
-    /// Model data directory (MIST manifests). Default: $ARTPOP_DATA_DIR or ~/.artpop-rust/data.
+    /// Model data directory (MIST and telescope reference cache). Default: $ARTPOP_DATA_DIR or ~/.artpop-rust/data.
     #[arg(long, global = true, value_name = "DIR")]
     data_dir: Option<PathBuf>,
     /// Output format for results (default: json for operations; text at terminal for setup/operations/skills).
@@ -59,7 +60,7 @@ struct Global {
     /// Pretty-print JSON (default when stdout is a terminal).
     #[arg(long, global = true)]
     pretty: bool,
-    /// Disable network access (data.fetch fails with NETWORK_ERROR).
+    /// Disable network access. Cached telescope references remain available.
     #[arg(long, global = true)]
     offline: bool,
     /// Print only this JSON pointer (strings unquoted), e.g. `--get /result/population_artifact_id`
@@ -206,7 +207,7 @@ enum McpAction {
     Serve {
         #[arg(long, default_value = "stdio")]
         transport: String,
-        /// Tool surface advertised by `tools/list`: `core` (curated 25-tool subset, default) or `full` (all 71).
+        /// Tool surface advertised by `tools/list`: `core` (curated 27-tool subset, default) or `full` (all 73).
         #[arg(long, value_enum, default_value_t = McpProfileArg::Core)]
         profile: McpProfileArg,
         /// Extra directories requests may read or write (defaults to cwd if safe; artifact & data dirs are always allowed).
@@ -314,7 +315,7 @@ struct SetupArgs {
     /// MCP launcher command: `auto` (uses `uvx` when invoked from uvx cache), `binary`, or `uvx`.
     #[arg(long, value_enum, default_value_t = McpCmdArg::Auto)]
     mcp_command: McpCmdArg,
-    /// Tool surface advertised by MCP `tools/list`: `core` (curated 25-tool subset, default) or `full` (all 71).
+    /// Tool surface advertised by MCP `tools/list`: `core` (curated 27-tool subset, default) or `full` (all 73).
     #[arg(long, value_enum, default_value_t = McpProfileArg::Core)]
     profile: McpProfileArg,
     /// Copy skill files into harness directories instead of symlinking.
@@ -368,6 +369,7 @@ enum SkillsAction {
 
 #[derive(Clone, Copy, ValueEnum, PartialEq, Eq)]
 enum RgbPresetArg {
+    Balanced,
     Cluster,
     Galaxy,
     #[value(alias = "wide_mosaic")]
@@ -377,6 +379,7 @@ enum RgbPresetArg {
 
 #[derive(Clone, Copy, ValueEnum, PartialEq, Eq)]
 enum RgbWbArg {
+    Scene,
     Stars,
     Percentile,
     None,
@@ -389,7 +392,7 @@ struct RgbCliArgs {
     /// Two or more aligned FITS inputs or observation artifact IDs (`F062=path.fits`, `F062=sha256:...`, or `path.fits`).
     #[arg(required = true, num_args = 2..)]
     bands: Vec<String>,
-    /// Rendering preset (`cluster` default: stars WB, PSF-matched chroma, Malin HDR; `galaxy`: calibrated AB colors / no WB, sky-grain floor, highlight roll-off).
+    /// Rendering preset. Use balanced for mixed fields, cluster for stellar cores, galaxy to preserve calibrated colors.
     #[arg(long, value_enum, default_value_t = RgbPresetArg::Cluster)]
     preset: RgbPresetArg,
     /// Hue endpoints `BLUE,RED` in degrees (e.g. `240,15`).
@@ -705,6 +708,24 @@ fn text_summary(v: &Value) -> String {
         }
     }
     if let Some(r) = v.get("result").and_then(Value::as_object) {
+        if op == "telescope.list" && let Some(bands) = r.get("bands").and_then(Value::as_array) {
+            s.push_str(&format!("\n  {:<15} {:<8} {:<8} {:<12} {:>9} {:>8} {:>7} {:>7}",
+                "Instrument", "Detector", "Filter", "PSF", "arcsec/px", "AB ZP", "Sky AB", "Seeing"));
+            let mut sorted: Vec<_> = bands.iter().collect();
+            sorted.sort_by(|a, b| a["instrument"].as_str().cmp(&b["instrument"].as_str())
+                .then_with(|| a["detector"].as_str().cmp(&b["detector"].as_str()))
+                .then_with(|| a["pivot_nm"].as_f64().partial_cmp(&b["pivot_nm"].as_f64()).unwrap_or(std::cmp::Ordering::Equal)));
+            for b in sorted {
+                let number = |key: &str, places: usize| b[key].as_f64().map_or_else(|| "-".into(), |x| format!("{x:.places$}"));
+                s.push_str(&format!("\n  {:<15} {:<8} {:<8} {:<12} {:>9} {:>8} {:>7} {:>7}",
+                    b["instrument"].as_str().unwrap_or("-"), b["detector"].as_str().unwrap_or("-"),
+                    b["filter"].as_str().unwrap_or("-"), b["psf_kind"].as_str().unwrap_or("supply PSF"),
+                    number("pixel_scale_arcsec", 4), number("zero_point_ab", 3),
+                    number("sky_sb_mag_arcsec2", 2), number("seeing_fwhm_arcsec", 2)));
+            }
+            s.push_str("\n  AB ZP gives 1 electron/s. Sky is in mag/arcsec² and seeing is FWHM in arcsec.");
+            return s;
+        }
         if op == "data.list" {
             if let Some(dd) = r.get("data_dir").and_then(Value::as_str) {
                 s.push_str(&format!("\n  {:<28} {dd}", "data_dir"));
@@ -830,6 +851,9 @@ fn print_operation_help(d: &registry::OperationDef) {
         "  artpop-rust {domain} {action} [--input FILE|-] [--set KEY=JSON]... [--override KEY=JSON]...{}",
         if d.stochastic { " --seed HEX|INT|--random-seed" } else { "" }
     );
+    if matches!(d.id, "system.estimate" | "system.validate") {
+        println!("  artpop-rust {domain} {action} --operation simulate.run --input simulation.json");
+    }
     println!("  artpop-rust invoke {} --input FILE|-\n", d.id);
     let schema = d.input_schema();
     let required: Vec<&str> = schema.get("required").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
@@ -914,7 +938,19 @@ fn print_domain_help(domain: &str) -> i32 {
 
 fn run_operation(g: &Global, svc: &Service, operation: &str, args: &RequestArgs) -> i32 {
     match build_request(args) {
-        Ok(req) => {
+        Ok(mut req) => {
+            // With an explicit target, accept the same file and overrides as
+            // the actual run. Leave existing {operation, request} envelopes alone.
+            if matches!(operation, "system.validate" | "system.estimate")
+                && args.input.is_some()
+                && args.set.iter().any(|s| s.starts_with("operation="))
+                && req.get("request").is_none()
+                && let Some(target) = req.as_object_mut().and_then(|obj| obj.remove("operation"))
+            {
+                let mut wrapper = json!({"schema_version":"1", "operation":target});
+                wrapper["request"] = req;
+                req = wrapper;
+            }
             let env: Envelope = svc.execute(operation, req);
             let ok = emit(g, &serde_json::to_value(&env).unwrap());
             let code = env.exit_code();
@@ -2075,6 +2111,7 @@ fn run_rgb_cli(g: &Global, a: RgbCliArgs) -> i32 {
     use artpop_service::ops::image::{RgbBandCalibration, RgbPreset, collect_rgb_warnings, resolve_rgb_preset};
 
     let preset = match a.preset {
+        RgbPresetArg::Balanced => RgbPreset::Balanced,
         RgbPresetArg::Cluster => RgbPreset::Cluster,
         RgbPresetArg::Galaxy => RgbPreset::Galaxy,
         RgbPresetArg::WideMosaic => RgbPreset::WideMosaic,
@@ -2083,6 +2120,7 @@ fn run_rgb_cli(g: &Global, a: RgbCliArgs) -> i32 {
     let (def_q, def_stretch, mut adv) = resolve_rgb_preset(Some(preset));
     let q = a.q.unwrap_or(def_q);
     let stretch = a.stretch.unwrap_or(def_stretch);
+    adv.auto_dynamic_range &= a.q.is_none() && a.stretch.is_none() && !a.no_auto_stretch;
     if a.stretch.is_some() || a.no_auto_stretch {
         adv.auto_stretch = false;
     } else if a.auto_dynamic_range && a.q.is_none() {
@@ -2122,6 +2160,7 @@ fn run_rgb_cli(g: &Global, a: RgbCliArgs) -> i32 {
     }
     if let Some(wb) = a.wb {
         adv.white_balance = match wb {
+            RgbWbArg::Scene => Some(WhiteBalance::Scene),
             RgbWbArg::Stars => Some(WhiteBalance::Stars { percentile_low: 25.0, percentile_high: 90.0 }),
             RgbWbArg::Percentile => Some(WhiteBalance::Percentile { q: 99.0 }),
             RgbWbArg::None => None,

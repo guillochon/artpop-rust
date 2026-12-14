@@ -336,6 +336,9 @@ pub enum ColorMags {
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WhiteBalance {
+    /// Balance typical high-signal apertures across the scene, limiting gains to 0.4–2.5.
+    /// Intended for display only. Skip if fewer than eight reliable apertures are available.
+    Scene,
     /// Explicitly disable white balancing (overrides any preset's default white balance).
     None,
     /// Anchor neutral white at an explicit physical SED: pass target neutral magnitudes (or relative
@@ -379,6 +382,10 @@ pub struct CropRegion {
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct HaloTaming {
+    /// Bound the combined Gaussian mask area as a fraction of the frame.
+    /// This shrinks the affected radii in crowded fields. Omit for fixed radii.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_coverage: Option<f64>,
     /// Compact-halo brightness threshold (in units of `stretch`, e.g. `15.0`) above which halos are desaturated.
     pub threshold: f64,
     /// Desaturation Gaussian radius (output pixels) at threshold brightness (default `60.0`).
@@ -651,6 +658,56 @@ fn compute_chromatic_weights(bands: &[BandInput<'_>], hue_range: Option<[f64; 2]
         }
     }
     Ok(cols)
+}
+
+/// Estimate the dominant continuum on shared apertures. Band-specific percentiles
+/// can select entirely different objects, especially in mixed visible/IR scenes.
+/// Integrate over PSF cores, discard faint/noisy tiles, then take robust flux
+/// fractions so a few saturated stars cannot set the color of the whole frame.
+fn scene_balance(bands: &[Image], noise: &[f64], valid: &[bool], minimum: f64) -> Option<Vec<f64>> {
+    let (w, h) = (bands[0].width, bands[0].height);
+    let side = 8;
+    let mut tiles = Vec::new();
+    let mut totals = vec![0.; bands.len()];
+    for y in (0..h / side).map(|v| v * side) {
+        for x in (0..w / side).map(|v| v * side) {
+            totals.fill(0.);
+            let mut count = 0;
+            for row in y..y + side {
+                for (i, &ok) in valid.iter().enumerate().skip(row * w + x).take(side) {
+                    if !ok { continue; }
+                    count += 1;
+                    for (t, b) in totals.iter_mut().zip(bands) {
+                        *t += b.data[i];
+                    }
+                }
+            }
+            // The display subtracts a common floor *after* applying gains.
+            // Use the floor to select bright tiles, but balance their raw
+            // fluxes so equalized colors stay equal after subtraction.
+            let floor = minimum.max(0.0) * count as f64;
+            let min_snr = 6.0 * (count as f64).sqrt();
+            if count < side * side / 2 || !totals.iter().zip(noise).all(|(&v, &s)| v.is_finite() && v > floor + min_snr * s) {
+                continue;
+            }
+            let sum = totals.iter().sum::<f64>();
+            tiles.push((sum, totals.iter().map(|v| v / sum).collect::<Vec<_>>()));
+        }
+    }
+    if tiles.len() < 8 { return None; }
+    // Restrict very large fields to the brightest apertures. Each votes once.
+    let keep = (tiles.len() / 4).max(32).min(tiles.len());
+    if keep < tiles.len() {
+        tiles.select_nth_unstable_by(keep, |a, b| b.0.total_cmp(&a.0));
+        tiles.truncate(keep);
+    }
+    let mut fractions = Vec::with_capacity(keep);
+    let ratios: Vec<_> = (0..bands.len()).map(|k| {
+        fractions.clear();
+        fractions.extend(tiles.iter().map(|(_, v)| v[k]));
+        select_percentile(&mut fractions, 50.)
+    }).collect();
+    ratios.iter().all(|&r| r > 0.0 && r.is_finite()).then_some(ratios)
 }
 
 /// Estimate true sky background from the 2nd percentile of `b x b` (`b = min(16, w, h)`)
@@ -1262,6 +1319,9 @@ pub fn validate_multiband_rgb_options(
         return Err(Error::invalid("/desaturate_cores", "desaturate_cores must lie strictly inside (0, 1)."));
     }
     if let Some(ref th) = adv.tame_halos {
+        if th.max_coverage.is_some_and(|c| !(0.0 < c && c <= 1.0)) {
+            return Err(Error::invalid("/tame_halos/max_coverage", "Expected a fraction in (0, 1]."));
+        }
         if !(th.threshold.is_finite() && th.threshold > 0.0) {
             return Err(Error::invalid("/tame_halos/threshold", "tame_halos.threshold must be finite and positive."));
         }
@@ -1291,7 +1351,7 @@ pub fn validate_multiband_rgb_options(
     }
     if let Some(ref wb) = adv.white_balance {
         match *wb {
-            WhiteBalance::None | WhiteBalance::Color { .. } => {}
+            WhiteBalance::None | WhiteBalance::Scene | WhiteBalance::Color { .. } => {}
             WhiteBalance::Region { x, y, radius, median_size } => {
                 if !(radius > 0.0) || !x.is_finite() || !y.is_finite() || !radius.is_finite() {
                     return Err(Error::invalid("/white_balance", "Region white_balance requires finite x, y and positive radius."));
@@ -1444,7 +1504,7 @@ pub fn render_multiband_rgb(
         && adv.desaturate_cores.is_none()
         && adv.tame_halos.is_none()
         && !matches!(adv.white_balance, Some(WhiteBalance::Region { median_size: Some(m), .. }) if m > 1)
-        && !matches!(adv.white_balance, Some(WhiteBalance::Stars { .. }));
+        && !matches!(adv.white_balance, Some(WhiteBalance::Stars { .. } | WhiteBalance::Scene));
 
     let q_over_s = q / stretch_value;
     let inv_q = 1.0 / q;
@@ -1495,7 +1555,7 @@ pub fn render_multiband_rgb(
                         meds[ch] = nanpercentile(&pos, pq).unwrap_or(0.0);
                     }
                 }
-                WhiteBalance::Stars { .. } => unreachable!(),
+                WhiteBalance::Stars { .. } | WhiteBalance::Scene => unreachable!(),
             }
             if meds.iter().all(|&m| m > 0.0 && m.is_finite()) {
                 let mean = (meds[0] + meds[1] + meds[2]) / 3.0;
@@ -1709,6 +1769,7 @@ pub fn render_multiband_rgb(
         && !matches!(wb, WhiteBalance::None)
     {
         let ratios: Option<Vec<f64>> = match *wb {
+            WhiteBalance::Scene => scene_balance(&cbands_raw, &raw_sky_sigmas, &valid, minimum),
             WhiteBalance::None => unreachable!(),
             WhiteBalance::Color { .. } => {
                 let rats: Vec<f64> = resolved_color_mags.as_ref().unwrap().iter().map(|&m| 10f64.powf(-0.4 * m)).collect();
@@ -1852,6 +1913,7 @@ pub fn render_multiband_rgb(
             let mean = rats.iter().sum::<f64>() / nb as f64;
             for k in 0..nb {
                 let fac = mean / rats[k];
+                let fac = if matches!(wb, WhiteBalance::Scene) { fac.clamp(0.4, 2.5) } else { fac };
                 eff_scales[k] *= fac;
                 sky_sigmas[k] = raw_sky_sigmas[k] * eff_scales[k];
             }
@@ -1995,6 +2057,9 @@ pub fn render_multiband_rgb(
         compute_auto_stretch(&lw.data, &valid, black_offset, neg_sky_lift, sig_l, q, adv.auto_dynamic_range)
     }).flatten();
     let (resolved_q, resolved_stretch) = auto.unwrap_or((q, stretch_value));
+    // Keep the highlight mapping continuous when automatic Q crosses
+    // the requested Q. Explicit Q or stretch disables the adaptive mode.
+    let adaptive = adv.auto_dynamic_range && auto.is_some();
     let q_over_s = resolved_q / resolved_stretch;
     let inv_q = 1.0 / resolved_q;
 
@@ -2031,9 +2096,15 @@ pub fn render_multiband_rgb(
         tamed_halo_count = peaks.len();
         if !peaks.is_empty() {
             let mut tame = vec![0.0f64; npix];
+            // Each Gaussian mask integrates to pi*r^2 on the continuous plane.
+            // Scale all radii together so a dense cluster keeps its color contrast.
+            let total: f64 = peaks.iter().map(|p| p.2).sum();
             for (px, py, bv) in peaks {
-                let rad = th.radius * (bv / th.threshold).sqrt();
-                let r_int = (3.0 * rad).ceil() as isize;
+                let mut rad = th.radius * (bv / th.threshold).sqrt();
+                if let Some(cap) = th.max_coverage {
+                    rad = rad.min((cap * npix as f64 * (bv / total) / std::f64::consts::PI).sqrt());
+                }
+                let r_int = (3.0 * rad).ceil().min(dw.max(dh) as f64) as isize;
                 let xa = (px as isize - r_int).max(0) as usize;
                 let xb = (px as isize + r_int + 1).min(dw as isize) as usize;
                 let ya = (py as isize - r_int).max(0) as usize;
@@ -2097,7 +2168,7 @@ pub fn render_multiband_rgb(
         let p0 = (lum * c0).max(0.0);
         let p1 = (lum * c1).max(0.0);
         let p2 = (lum * c2).max(0.0);
-        let disp = if resolved_q != q {
+        let disp = if adaptive {
             compress_highlights(lum, [p0, p1, p2])
         } else {
             let inv_m = 1.0 / p0.max(p1).max(p2).max(1.0);
@@ -2173,7 +2244,7 @@ pub fn render_multiband_rgb(
         psf_match_applied,
         tamed_halo_count,
         resolved_q,
-        auto_dynamic_range_applied: resolved_q != q,
+        auto_dynamic_range_applied: adaptive,
         resolved_stretch,
         auto_stretch_applied: auto.is_some(),
         luma_percentiles,
@@ -2474,6 +2545,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scene_gains_preserve_neutral_pixels_above_a_nonzero_display_floor() {
+        let render = |values: [f64; 3]| {
+            let planes = values.map(|v| Image::new(32, 32, vec![v; 1024]).unwrap());
+            let bands = planes.each_ref().map(|image| BandInput {
+                image, scale: 1., wavelength_um: None, hue_deg: None, known_sky_sigma: None, label: None,
+            });
+            let options = RgbAdvancedOptions { white_balance: Some(WhiteBalance::Scene), ..Default::default() };
+            render_multiband_rgb(&bands, true, 8., 5., 10., Origin::Lower, 32, &options).unwrap()
+        };
+        let (png, diag) = render([11., 12., 13.]);
+        assert!(diag.white_balance_applied);
+        for (gain, input) in diag.effective_scales.iter().zip([11., 12., 13.]) {
+            assert!((gain * input - 12.).abs() < 1e-12);
+        }
+        assert_eq!(png, render([12.; 3]).0);
+    }
+
+    #[test]
+    fn scene_balance_uses_common_apertures_and_rejects_a_bright_outlier() {
+        let mut bands = [Image::zeros(64, 32), Image::zeros(64, 32), Image::zeros(64, 32)];
+        let mut valid = vec![true; 64 * 32];
+        for (b, flux) in bands.iter_mut().zip([1., 2., 3.]) {
+            b.data.fill(flux + 10.);
+        }
+        bands[0].data[20] = 1e6;
+        let ratios = scene_balance(&bands, &[1.; 3], &valid, 10.).unwrap();
+        assert_eq!(ratios, [11. / 36., 12. / 36., 13. / 36.]);
+        assert!(scene_balance(&bands, &[0.; 3], &valid, 11.).is_none());
+        // A dropout, masked field or pure sky cannot provide a neutral point.
+        assert!(scene_balance(&bands, &[1., 1., 100.], &valid, 10.).is_none());
+        valid[64 * 7..].fill(false);
+        valid[..8].fill(false);
+        for row in valid.chunks_mut(64) { row[..8].fill(false); }
+        assert!(scene_balance(&bands, &[1.; 3], &valid, 10.).is_none());
+        assert!(scene_balance(&[Image::zeros(64, 32); 1], &[0.], &valid, 10.).is_none());
+    }
+
+    #[test]
     fn highlight_compression_keeps_color_gradients_through_the_bright_core() {
         assert_eq!(compress_highlights(0.2, [0.3, 0.2, 0.1]), [0.3, 0.2, 0.1]);
         assert_eq!(compress_highlights(1.0, [1.4, 1.0, 0.6]), [1.; 3]);
@@ -2641,7 +2750,7 @@ mod tests {
             gamma: Some(1.05),
             neutral_shadows: Some(0.12),
             desaturate_cores: Some(0.88),
-            tame_halos: Some(HaloTaming { threshold: 10.0, radius: 18.0, strength: 0.85 }),
+            tame_halos: Some(HaloTaming { max_coverage: None, threshold: 10.0, radius: 18.0, strength: 0.85 }),
             ..Default::default()
         };
         let (png, diag) = render_multiband_rgb(&bands, false, 10.0, 12.0, 0.0, Origin::Lower, 256, &adv).unwrap();

@@ -262,6 +262,30 @@ fn mist_v2_5_roman_alpha_enhanced_and_2d_interpolation() {
     let niriss_keep = e.ok("isochrone.mist", json!({ "log_age_yr": 10.0, "feh": -1.5, "alpha_enhancement": 0.4, "photometric_systems": ["NIRISS"], "magnitude_system": "AB", "missing_zeropoint": "keep_native" }));
     assert_eq!(niriss_keep["result"]["magnitude_system"], "Sirius");
 
+    // A request for AB can still return Sirius magnitudes. Verify the
+    // resolved system before adding an AB field even on the ideal path.
+    let path = e.write("field.csv", "x,y,mag\n12,12,23\n");
+    let mut sim = json!({
+        "population":{"isochrone":{"kind":"mist","version":"2.5","log_age_yr":10.0,"feh":-1.5,
+            "alpha_enhancement":0.4,"photometric_systems":["NIRISS"],"magnitude_system":"AB","missing_zeropoint":"keep_native"},
+            "normalization":{"kind":"count","value":50}},
+        "source":{"spatial_model":{"kind":"uniform"},"geometry":{"width":31,"height":31,"pixel_scale_arcsec":0.1}},
+        "field":{"csv":{"path":path,"magnitude_columns":{"NIRISS_F090W":"mag"}}},
+        "observations":[{"bandpass":"NIRISS_F090W"}],"render":{"kind":"ideal"},
+        "execution":{"seed":1},"outputs":{"retain":[]}
+    });
+    assert_eq!(e.err("simulate.run", sim.clone())["code"], "UNIT_MISMATCH");
+    sim["population"]["isochrone"]["photometric_systems"] = json!(["Roman"]);
+    sim["population"]["isochrone"]["magnitude_system"] = json!("native");
+    sim["field"]["csv"]["magnitude_columns"] = json!({"Roman_F062":"mag"});
+    sim["observations"][0]["bandpass"] = json!("Roman_F062");
+    e.ok("system.validate",json!({"operation":"simulate.run","request":sim}));
+    let estimate = e.ok("system.estimate", json!({"operation":"simulate.run","request":sim}));
+    let rendered = e.ok("simulate.run",sim);
+    let ids = &estimate["provenance"]["data_manifest_ids"];
+    assert_eq!(ids.as_array().unwrap().len(), 1);
+    assert_eq!(ids, &rendered["provenance"]["data_manifest_ids"]);
+
     // 8. `data.list` canonicalizes aliases (`WFIRST` -> matches `mist-v2.5-Roman` & filters `available_remote`).
     let listed = e.ok("data.list", json!({ "photometric_system": "WFIRST" }));
     assert!(listed["result"]["registered"].as_array().unwrap().iter().any(|d| d["dataset_id"] == "mist-v2.5-Roman"));
@@ -445,7 +469,7 @@ fn every_operation_has_a_strict_object_schema() {
         let defs = s["$defs"].as_object().expect("$defs object");
         check_refs(&s, defs, d.id);
     }
-    assert_eq!(artpop_service::registry::all().len(), 71);
+    assert_eq!(artpop_service::registry::all().len(), 73);
     // `filters.import` example must be non-empty and valid under `system.validate` even without nested schema_version.
     let e = Env::new("schema-validate");
     let mut ex = artpop_service::ops::system::example("filters.import");
@@ -2313,18 +2337,21 @@ fn rgb_calibration_warnings_across_observations_convolved_fits_and_wb() {
         &e.ok("observe.ideal", json!({ "source": { "artifact_id": src }, "bandpass": "LSST_i", "output_zpt": 25.0 })),
         "observation_artifact_id",
     );
-    let mixed_zpt = e.ok(
-        "image.rgb",
-        json!({
-            "bands": [
-                { "image": obs_ids[0], "bandpass": "LSST_g" },
-                { "image": obs_ids[1], "bandpass": "LSST_r" },
-                { "image": obs_z25, "bandpass": "LSST_i" }
-            ],
-            "preset": "galaxy"
-        }),
-    );
+    let mut mixed = json!({
+        "bands": [
+            { "image": obs_ids[0], "bandpass": "LSST_g" },
+            { "image": obs_ids[1], "bandpass": "LSST_r" },
+            { "image": obs_z25, "bandpass": "LSST_i" }
+        ],
+        "preset": "galaxy"
+    });
+    let mixed_zpt = e.ok("image.rgb", mixed.clone());
     assert!(mixed_zpt["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "MIXED_BAND_ZEROPOINTS"));
+
+    // Bounded scene balancing cannot fully compensate arbitrary zero points.
+    mixed["white_balance"] = json!({"kind":"scene"});
+    let balanced = e.ok("image.rgb", mixed);
+    assert!(balanced["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "MIXED_BAND_ZEROPOINTS"));
 
     let mixed_failed_wb = e.ok(
         "image.rgb",

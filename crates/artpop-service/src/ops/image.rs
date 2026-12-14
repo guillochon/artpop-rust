@@ -794,6 +794,9 @@ fn ones3() -> [f64; 3] {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum RgbPreset {
+    /// Mixed fields and wide wavelength baselines. Balance common bright apertures,
+    /// preserve sharp luminance and soften extreme highlight colors.
+    Balanced,
     /// Resolved star cluster / globular cluster core (`hue_range=[218, 16]`, `auto_sky`,
     /// `black_sigma=0.5`, PSF-matched chroma, `stars` WB `25..90%`, Malin diffuse HDR `0.5`, OKLab sat `1.12`, `tame_halos`).
     Cluster,
@@ -841,7 +844,7 @@ pub struct RgbRequest {
     /// Mutually exclusive with `red`/`green`/`blue`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bands: Option<Vec<RgbBandInput>>,
-    /// Optional named preset (`cluster`, `galaxy`, `wide_mosaic`, `lupton`); any explicit field below overrides it.
+    /// Optional named preset (`balanced`, `cluster`, `galaxy`, `wide_mosaic`, `lupton`); any explicit field below overrides it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<RgbPreset>,
     /// Hue endpoints `[blue_deg, red_deg]` for chromatic blending (e.g. `[240.0, 15.0]` so red giants render
@@ -1012,7 +1015,7 @@ pub fn resolve_rgb_options(preset: Option<RgbPreset>, ov: &RgbOverrideFields<'_>
         None => base_adv.black_sigma,
     };
 
-    let adaptive = ov.auto_dynamic_range.unwrap_or(false) && ov.q.is_none() && ov.stretch.is_none();
+    let adaptive = ov.auto_dynamic_range.unwrap_or(base_adv.auto_dynamic_range) && ov.q.is_none() && ov.stretch.is_none();
     let adv = artpop_io::preview::RgbAdvancedOptions {
         hue_range: ov.hue_range.or(base_adv.hue_range),
         auto_sky: ov.auto_sky.unwrap_or(base_adv.auto_sky),
@@ -1041,6 +1044,26 @@ pub fn resolve_rgb_options(preset: Option<RgbPreset>, ov: &RgbOverrideFields<'_>
 pub fn resolve_rgb_preset(preset: Option<RgbPreset>) -> (f64, f64, artpop_io::preview::RgbAdvancedOptions) {
     use artpop_io::preview::{HaloTaming, RgbAdvancedOptions, WhiteBalance};
     match preset {
+        Some(RgbPreset::Balanced) => (
+            4.5,
+            5.0,
+            RgbAdvancedOptions {
+                hue_range: Some([218.0, 16.0]),
+                auto_sky: true,
+                auto_stretch: true,
+                auto_dynamic_range: true,
+                black_sigma: Some(-1.3),
+                psf_match_chroma: true,
+                white_balance: Some(WhiteBalance::Scene),
+                hdr_highlight_rolloff: Some(0.82),
+                chroma_sigma: Some(0.95),
+                saturation: Some(0.86),
+                neutral_shadows: Some(0.12),
+                desaturate_cores: Some(0.53),
+                tame_halos: Some(HaloTaming { max_coverage: Some(0.14), threshold: 3., radius: 22., strength: 0.87 }),
+                ..RgbAdvancedOptions::default()
+            },
+        ),
         Some(RgbPreset::Cluster) => (
             10.0,
             12.0,
@@ -1061,7 +1084,7 @@ pub fn resolve_rgb_preset(preset: Option<RgbPreset>) -> (f64, f64, artpop_io::pr
                 gamma: None,
                 neutral_shadows: Some(0.12),
                 desaturate_cores: Some(0.88),
-                tame_halos: Some(HaloTaming { threshold: 15.0, radius: 50.0, strength: 0.80 }),
+                tame_halos: Some(HaloTaming { max_coverage: None, threshold: 15.0, radius: 50.0, strength: 0.80 }),
                 crop: None,
                 bit_depth: None,
             },
@@ -1111,7 +1134,7 @@ pub fn resolve_rgb_preset(preset: Option<RgbPreset>) -> (f64, f64, artpop_io::pr
                 gamma: None,
                 neutral_shadows: Some(0.14),
                 desaturate_cores: Some(0.88),
-                tame_halos: Some(HaloTaming { threshold: 15.0, radius: 60.0, strength: 0.85 }),
+                tame_halos: Some(HaloTaming { max_coverage: None, threshold: 15.0, radius: 60.0, strength: 0.85 }),
                 crop: None,
                 bit_depth: None,
             },
@@ -1327,9 +1350,9 @@ pub fn collect_rgb_warnings(
 
     // Data-driven WB (`stars`, `region`, `percentile`) that actually succeeded empirically rescales
     // each channel from image flux. `WhiteBalance::Color` applies fixed theoretical magnitude offsets
-    // and therefore still requires consistently calibrated inputs.
+    // and Scene clamps its gains, so both still need calibrated inputs.
     let data_driven_wb_applied = diag.white_balance_applied
-        && !matches!(adv.white_balance, Some(artpop_io::preview::WhiteBalance::Color { .. }));
+        && !matches!(adv.white_balance, Some(artpop_io::preview::WhiteBalance::Color { .. } | artpop_io::preview::WhiteBalance::Scene));
     if data_driven_wb_applied || scales.len() < 2 {
         return warnings;
     }
@@ -1374,7 +1397,7 @@ pub fn collect_rgb_warnings(
         warnings.push((
             "UNCALIBRATED_RGB_INPUTS",
             format!(
-                "One or more inputs use uncalibrated count plane(s) ({}) without data-driven white_balance and with uniform scales; per-band throughput and exposure times will skew colors. Pass calibrated \"image\" flux planes at a shared output_zpt, supply explicit scales, or set a data-driven white_balance (\"percentile\", \"stars\", or \"region\").",
+                "One or more inputs use uncalibrated count plane(s) ({}) with uniform scales. Per-band throughput and exposure times can skew colors. Pass calibrated \"image\" flux planes at a shared output_zpt, supply explicit scales, or set a data-driven white_balance (\"percentile\", \"stars\", or \"region\").",
                 count_labels.join(", ")
             ),
         ));
@@ -1387,7 +1410,7 @@ pub fn collect_rgb_warnings(
             warnings.push((
                 "MIXED_BAND_ZEROPOINTS",
                 format!(
-                    "Calibrated inputs have different output zero points ([{}]) without data-driven white_balance and with uniform scales; colors will shift by 10^(0.4 * delta_zpt). Re-observe at a shared output_zpt, compensate via scales, or set a data-driven white_balance.",
+                    "Calibrated inputs have different output zero points ([{}]) with uniform scales. The relative flux scale differs by 10^(0.4 * delta_zpt). Re-observe at a shared output_zpt, compensate via scales, or set a data-driven white_balance.",
                     formatted.join(", ")
                 ),
             ));

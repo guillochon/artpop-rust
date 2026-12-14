@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 fn discovery_schema_estimate_and_citations() {
     let e = Env::new("discovery");
     let caps = e.ok("system.capabilities", json!({}));
-    assert_eq!(caps["result"]["operation_count"], 71);
+    assert_eq!(caps["result"]["operation_count"], 73);
     assert_eq!(caps["result"]["filters"]["filter_count"], 164);
     assert!(caps["result"]["native_libraries"]["cfitsio"].as_str().unwrap().len() > 2);
     let only = e.ok("system.capabilities", json!({ "domain": "imf" }));

@@ -7,6 +7,8 @@ description: Render multi-band astronomical RGB composites in artpop-rust.
 
 Presentation-grade astronomical composites follow **Rector et al. (2007, 2017)**, **Lupton et al. (2004)**, and **STScI Webb/Roman imaging practice**. Raw Lupton defaults (`q = 8, stretch = 5, scales = [1, 1, 1]`) work for moderate-dynamic-range dwarf galaxies, but produce flat blown cores, blue-biased faint stars, or chromatic halos on crowded globular clusters and wide multi-band mosaics unless configured properly.
 
+For a mixed scene or a long wavelength baseline, start with `outputs.rgb: {"preset":"balanced"}`, or `artpop-rust rgb view.png F062=blue.fits F106=mid.fits F184=red.fits --preset balanced`. It adjusts stretch and highlight colors, limits halo desaturation in crowded fields and estimates a neutral continuum from common high-signal apertures in all bands. The same balance alone is `white_balance: {"kind":"scene"}` or `--wb scene`. Inspect `white_balance_applied`, `effective_scales` and the full-size bright-star wings. Explicit scales multiply the neutral correction. For real reddening, emission lines or a fixed color comparison, use `disable_white_balance: true` or the `galaxy` preset with a shared stretch. These choices affect display only.
+
 ## 1. Core Principles Built Into `image.rgb`
 
 1. **One hue per filter in log-wavelength (`bands` + `hue_range`):**

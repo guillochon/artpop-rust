@@ -1,0 +1,93 @@
+{
+  "schema_version": "1",
+  "population": {
+    "isochrone": {
+      "kind": "mist",
+      "version": "1.2",
+      "rotation": 0.4,
+      "log_age_yr": 10.05,
+      "feh": -0.25,
+      "photometric_systems": [
+        "HST_WFC3"
+      ],
+      "filters": [
+        "F105W",
+        "F125W",
+        "F160W"
+      ],
+      "magnitude_system": "AB"
+    },
+    "normalization": {
+      "kind": "current_mass",
+      "value": 850000,
+      "unit": "Msun"
+    },
+    "imf": {
+      "kind": "kroupa"
+    },
+    "distance": {
+      "value": 5.9,
+      "unit": "kpc"
+    },
+    "extinction_mag": {
+      "F105W": 2.6,
+      "F125W": 1.96,
+      "F160W": 1.32
+    },
+    "mag_limit": {
+      "magnitude": 21.5,
+      "band": "F160W"
+    },
+    "label": "Dense old bulge cluster"
+  },
+  "source": {
+    "spatial_model": {
+      "kind": "king",
+      "core_radius": {
+        "value": 0.26,
+        "unit": "pc"
+      },
+      "concentration": 1.5
+    },
+    "geometry": {
+      "width": 1000,
+      "height": 1000
+    },
+    "smooth_light": true
+  },
+  "telescope": {
+    "instrument": "HST_WFC3_IR",
+    "filters": [
+      "F105W",
+      "F125W",
+      "F160W"
+    ],
+    "exposure_s": 2400,
+    "blur_sigma_pixels": {
+      "F105W": 0.5253,
+      "F125W": 0.5529,
+      "F160W": 0.5218
+    },
+    "variant": "extended"
+  },
+  "field": {
+    "preset": "galactic",
+    "seed": 23,
+    "dust_av": 0.15,
+    "star_mag_range": [
+      17.0,
+      24.0
+    ]
+  },
+  "execution": {
+    "seed": 644955
+  },
+  "outputs": {
+    "directory": "./output",
+    "retain": [],
+    "rgb": {
+      "preset": "balanced",
+      "filename": "hubble-cluster.png"
+    }
+  }
+}

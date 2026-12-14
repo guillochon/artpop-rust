@@ -811,7 +811,7 @@ enum MirrorOutcome {
     Unavailable(String),
 }
 
-fn http_agent(recv_body_secs: Option<u64>) -> ureq::Agent {
+pub(super) fn http_agent(recv_body_secs: Option<u64>) -> ureq::Agent {
     let mut b = ureq::config::Config::builder()
         .timeout_connect(Some(std::time::Duration::from_secs(30)))
         .timeout_recv_response(Some(std::time::Duration::from_secs(60)));
