@@ -1005,15 +1005,38 @@ fn cli_issue7_parallel_batch_selective_clean_help_limits_and_skill_links() {
 }
 
 #[test]
-fn generate_cli_emits_self_contained_brief_and_json() {
-    let d = Dir::new("generate-cli");
+fn simulation_help_distinguishes_planning_from_rendering() {
+    let help = |args: &[&str]| {
+        let out = Command::new(BIN).args(args).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let root = help(&["--help"]);
+    assert!(root.lines().any(|line| line.split_whitespace().next() == Some("simulate")));
+    assert!(!root.lines().any(|line| line.split_whitespace().next() == Some("generate")));
+    let simulation = help(&["simulate", "--help"]);
+    assert_eq!(simulation.trim(), help(&["simulate", "help"]).trim());
+    assert!(simulation.lines().any(|line| line.split_whitespace().next() == Some("plan")));
+    for op in artpop_service::registry::all().iter().filter(|op| op.domain() == "simulate") {
+        assert!(simulation.contains(&op.mcp_name()), "{simulation}");
+    }
+    assert!(help(&["simulate", "plan", "--help"]).contains("simulate plan"));
+    for args in [&["generate", "M13"][..], &["simulate", "plan"], &["simulate", "plan", "M13", "--unknown"]] {
+        let output = Command::new(BIN).args(args).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+    }
+}
+
+#[test]
+fn simulate_plan_emits_a_read_only_brief_and_json() {
+    let d = Dir::new("simulate-plan");
     let work = d.0.join("fresh-cwd");
     let data = d.0.join("data");
     let art = d.0.join("art");
     std::fs::create_dir_all(&work).unwrap();
     std::fs::create_dir_all(data.join("manifests")).unwrap();
 
-    // Seed a synthetic MIST manifest so `generate` detects already-installed grids offline.
+    // Seed a synthetic MIST manifest so `simulate plan` detects already-installed grids offline.
     let manifest = json!({
         "schema_version": "1",
         "dataset_id": "mist-v1.2-vvcrit0.4-WFIRST",
@@ -1039,7 +1062,8 @@ fn generate_cli_emits_self_contained_brief_and_json() {
             art.to_str().unwrap(),
             "--data-dir",
             data.to_str().unwrap(),
-            "generate",
+            "simulate",
+            "plan",
             "an ancient globular cluster observed with the Roman Space Telescope",
         ])
         .output()
@@ -1052,7 +1076,7 @@ fn generate_cli_emits_self_contained_brief_and_json() {
     assert!(md.contains("observatory-roman-wfi"), "{md}");
     assert!(md.contains("telescope --help"), "{md}");
     assert!(!md.contains("name: simulate-astro-object"), "frontmatter should be stripped");
-    assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0, "generate must be read-only by default");
+    assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0, "simulate plan must be read-only by default");
 
     // 2. Unquoted multi-word args + --fits + --output + --format json.
     let json_out = Command::new(BIN)
@@ -1064,7 +1088,8 @@ fn generate_cli_emits_self_contained_brief_and_json() {
             data.to_str().unwrap(),
             "--format",
             "json",
-            "generate",
+            "simulate",
+            "plan",
             "a",
             "nearby",
             "dwarf",
@@ -1077,7 +1102,7 @@ fn generate_cli_emits_self_contained_brief_and_json() {
         .unwrap();
     assert!(json_out.status.success(), "stderr: {}", String::from_utf8_lossy(&json_out.stderr));
     let val: Value = serde_json::from_slice(&json_out.stdout).unwrap();
-    assert_eq!(val["command"], "generate");
+    assert_eq!(val["command"], "simulate plan");
     assert_eq!(val["prompt"], "a nearby dwarf galaxy");
     assert_eq!(val["fits"], true);
     assert!(val["output"].as_str().unwrap().ends_with("renders/dwarf.png") || val["output"].as_str().unwrap().ends_with(r"renders\dwarf.png"));
@@ -1088,8 +1113,8 @@ fn generate_cli_emits_self_contained_brief_and_json() {
     assert_eq!(val["outputs_snippet"]["export_formats"], json!(["fits"]));
     assert_eq!(val["outputs_snippet"]["fits_planes"], json!(["image"]));
 
-    // 2b. Out-of-scope requests emit an explicit scope warning up front and omit `<SYS>` fetch.
-    let oos = Command::new(BIN).current_dir(&work).args(["--format", "json", "generate", "Jupiter and its moons"]).output().unwrap();
+    // 2b. Out-of-scope requests emit an explicit scope warning up front and omit rendering guidance.
+    let oos = Command::new(BIN).current_dir(&work).args(["--format", "json", "simulate", "plan", "Jupiter and its moons"]).output().unwrap();
     assert!(oos.status.success());
     let oos_val: Value = serde_json::from_slice(&oos.stdout).unwrap();
     assert!(oos_val["out_of_scope_hint"].as_str().is_some());
@@ -1097,33 +1122,36 @@ fn generate_cli_emits_self_contained_brief_and_json() {
     assert!(oos_val["discovery_command"].is_null());
 
     // 2c. Non-PNG file extensions on `-o` fail with exit code 2, while versioned dir names work.
-    let bad_ext = Command::new(BIN).current_dir(&work).args(["generate", "M13", "-o", "renders/gc.jpg"]).output().unwrap();
+    let bad_ext = Command::new(BIN).current_dir(&work).args(["simulate", "plan", "M13", "-o", "renders/gc.jpg"]).output().unwrap();
     assert_eq!(bad_ext.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&bad_ext.stderr).contains("unsupported file extension"));
 
-    let dot_dir = Command::new(BIN).current_dir(&work).args(["generate", "M13", "-o", "./run-v2.5"]).output().unwrap();
+    let dot_dir = Command::new(BIN).current_dir(&work).args(["simulate", "plan", "M13", "-o", "./run-v2.5"]).output().unwrap();
     assert!(dot_dir.status.success());
 
     // 2d. `--workspace` containing spaces is shell-quoted cleanly in generated commands.
-    let spaced_ws = Command::new(BIN).current_dir(&work).args(["generate", "M13", "--workspace", "./QA workspace"]).output().unwrap();
+    let spaced_ws = Command::new(BIN).current_dir(&work).args(["simulate", "plan", "M13", "--workspace", "./QA workspace"]).output().unwrap();
     assert!(spaced_ws.status.success());
     let spaced_md = String::from_utf8(spaced_ws.stdout).unwrap();
     assert!(spaced_md.contains("init './QA workspace'") || spaced_md.contains("init \"./QA workspace\""), "{spaced_md}");
 
     // 3. `--get` projects structured fields cleanly and exits 2 on missing pointers.
-    let get_ok =
-        Command::new(BIN).current_dir(&work).args(["generate", "an ultra-diffuse galaxy — keep the FITS files too", "--get", "/fits"]).output().unwrap();
+    let get_ok = Command::new(BIN)
+        .current_dir(&work)
+        .args(["simulate", "plan", "an ultra-diffuse galaxy — keep the FITS files too", "--get", "/fits"])
+        .output()
+        .unwrap();
     assert!(get_ok.status.success());
     assert_eq!(String::from_utf8(get_ok.stdout).unwrap().trim(), "true");
 
-    let get_miss = Command::new(BIN).current_dir(&work).args(["generate", "M13", "--get", "/does_not_exist"]).output().unwrap();
+    let get_miss = Command::new(BIN).current_dir(&work).args(["simulate", "plan", "M13", "--get", "/does_not_exist"]).output().unwrap();
     assert_eq!(get_miss.status.code(), Some(2));
 
     // 4. Whitespace-only prompt fails with validation exit code 2.
-    let empty = Command::new(BIN).args(["generate", "   "]).output().unwrap();
+    let empty = Command::new(BIN).args(["simulate", "plan", "   "]).output().unwrap();
     assert_eq!(empty.status.code(), Some(2));
 
-    // 5. Inside an initialized workspace, `generate` reports `workspace.initialized == true`.
+    // 5. Inside an initialized workspace, `simulate plan` reports `workspace.initialized == true`.
     let fake_home = d.0.join("home");
     std::fs::create_dir_all(&fake_home).unwrap();
     let mut init_cmd = Command::new(BIN);
@@ -1131,21 +1159,21 @@ fn generate_cli_emits_self_contained_brief_and_json() {
     let init_res = init_cmd.env("HOME", &fake_home).args(["init", work.to_str().unwrap()]).output().unwrap();
     assert!(init_res.status.success());
 
-    let in_ws = Command::new(BIN).current_dir(&work).args(["--format", "json", "generate", "M13 globular cluster"]).output().unwrap();
+    let in_ws = Command::new(BIN).current_dir(&work).args(["--format", "json", "simulate", "plan", "M13 globular cluster"]).output().unwrap();
     assert!(in_ws.status.success());
     let in_ws_val: Value = serde_json::from_slice(&in_ws.stdout).unwrap();
     assert_eq!(in_ws_val["workspace"]["initialized"], true);
     assert_eq!(in_ws_val["workspace"]["default_action"], "use_existing");
 
     // 6. `-o` inside an already-initialized workspace tells the agent not to re-run `init`.
-    let in_ws_out = Command::new(BIN).current_dir(&work).args(["generate", "M13 globular cluster", "-o", "./m13.png"]).output().unwrap();
+    let in_ws_out = Command::new(BIN).current_dir(&work).args(["simulate", "plan", "M13 globular cluster", "-o", "./m13.png"]).output().unwrap();
     assert!(in_ws_out.status.success());
     let in_ws_out_md = String::from_utf8(in_ws_out.stdout).unwrap();
     assert!(!in_ws_out_md.contains(" init --help"), "{in_ws_out_md}");
     assert!(!in_ws_out_md.contains("only run"), "{in_ws_out_md}");
 
-    // 7. Running `generate` from a subdirectory (`output/`) detects the enclosing workspace.
-    let from_sub = Command::new(BIN).current_dir(work.join("output")).args(["--format", "json", "generate", "M13 globular cluster"]).output().unwrap();
+    // 7. Running `simulate plan` from a subdirectory (`output/`) detects the enclosing workspace.
+    let from_sub = Command::new(BIN).current_dir(work.join("output")).args(["--format", "json", "simulate", "plan", "M13 globular cluster"]).output().unwrap();
     assert!(from_sub.status.success());
     let from_sub_val: Value = serde_json::from_slice(&from_sub.stdout).unwrap();
     assert_eq!(from_sub_val["workspace"]["initialized"], true);

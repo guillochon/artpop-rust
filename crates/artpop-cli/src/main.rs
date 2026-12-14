@@ -5,7 +5,7 @@
 //! contract: 0 ok, 2 validation, 3 missing data, 4 resource limit, 5 I/O/network,
 //! 6 numerical, 7 job conflict, 130 cancelled, 1 internal.
 
-mod generate;
+mod plan;
 mod setup;
 
 use artpop_service::config::{FilePolicy, ServiceConfig};
@@ -43,7 +43,7 @@ struct Global {
     /// Model data directory (MIST and telescope reference cache). Default: $ARTPOP_DATA_DIR or ~/.artpop-rust/data.
     #[arg(long, global = true, value_name = "DIR")]
     data_dir: Option<PathBuf>,
-    /// Output format for results (default: json for operations; text at terminal for setup/operations/skills).
+    /// Output format. Defaults to text for simulation plans and JSON for service operations.
     #[arg(long, global = true, value_enum)]
     format: Option<Format>,
     /// Pretty-print JSON (default when stdout is a terminal).
@@ -53,7 +53,7 @@ struct Global {
     #[arg(long, global = true)]
     offline: bool,
     /// Print only this JSON pointer (strings unquoted), e.g. `--get /result/population_artifact_id`
-    /// for operations or `/workspace/target` for `generate`/`setup`; exit code reflects status.
+    /// for operations or `/workspace/target` for `simulate plan`; exit code reflects status.
     #[arg(long, global = true, value_name = "POINTER")]
     get: Option<String>,
     /// In-process artifact cache budget in MiB for `batch`, `simulate.run`, and `mcp serve` (0 disables).
@@ -99,8 +99,9 @@ enum Command {
         /// Operation ID (e.g. `simulate.run`) or MCP tool name.
         operation: String,
     },
-    /// Print a compact simulation brief for a coding agent (`uvx artpop-rust generate '<object>'`).
-    Generate(GenerateArgs),
+    /// Plan a simulation or render a stellar population or catalog.
+    #[command(subcommand, disable_help_subcommand = true, override_help = domain_help("simulate"))]
+    Simulate(SimulateAction),
     /// Create/initialize a project simulation workspace with bundled Agent Skills (default: project scope, zero restart).
     Init(InitArgs),
     /// Auto-detect AI harnesses, install bundled skills, and configure MCP in one command.
@@ -246,15 +247,26 @@ enum McpCmdArg {
     Uvx,
 }
 
+const PLAN_ABOUT: &str = "Print a brief for a coding agent without rendering or writing files.";
+
+#[derive(Subcommand)]
+enum SimulateAction {
+    #[command(about = PLAN_ABOUT)]
+    Plan(PlanArgs),
+    // Render actions share the registry, request flags and field help with every other domain.
+    #[command(external_subcommand)]
+    Render(Vec<String>),
+}
+
 #[derive(Args)]
-struct GenerateArgs {
+struct PlanArgs {
     /// Natural-language description of the astronomical object or scene to simulate.
     #[arg(required = true, num_args = 1.., value_name = "DESCRIPTION")]
     prompt: Vec<String>,
-    /// Target PNG path (or output directory) for the rendered image.
+    /// Suggest a PNG path or output directory for the eventual render.
     #[arg(short = 'o', long, value_name = "PATH")]
     output: Option<PathBuf>,
-    /// Also export calibrated FITS science images (`<band>_image.fits` with WCS headers).
+    /// Request calibrated FITS images in the brief.
     #[arg(long)]
     fits: bool,
     /// Project workspace directory (default: `./artpop-rust-simulation` unless already in an initialized workspace).
@@ -976,22 +988,35 @@ fn write_operation_help(out: &mut dyn Write, d: &registry::OperationDef) -> std:
     writeln!(out, "{}", serde_json::to_string_pretty(&ex).unwrap())
 }
 
-/// Format help for a domain (listing every operation in that domain).
+/// Keep CLI-only planning separate from the registered CLI and MCP operations.
+fn domain_help(domain: &str) -> String {
+    use std::fmt::Write;
+    let mut ops = registry::all().iter().filter(|d| d.domain() == domain).peekable();
+    if ops.peek().is_none() {
+        return String::new();
+    }
+    let mut text = format!("Usage: artpop-rust {domain} <action> [OPTIONS]\n\n");
+    if domain == "simulate" {
+        writeln!(text, "Planning:\n  plan <DESCRIPTION>  {PLAN_ABOUT}\n\nRendering:").unwrap();
+    } else {
+        writeln!(text, "Operations:").unwrap();
+    }
+    for d in ops {
+        let action = d.id.split_once('.').unwrap().1;
+        let seed_tag = if d.stochastic { " [seed]" } else { "" };
+        writeln!(text, "  {action:<12} {}  {}{seed_tag}", d.mcp_name(), d.summary).unwrap();
+    }
+    writeln!(text, "\nRun `artpop-rust {domain} <action> --help` for details.").unwrap();
+    text
+}
+
 fn print_domain_help(domain: &str) -> i32 {
-    let ops: Vec<&registry::OperationDef> = registry::all().iter().filter(|d| d.domain() == domain).collect();
-    if ops.is_empty() {
+    let help = domain_help(domain);
+    if help.is_empty() {
         eprintln!("Unknown domain '{domain}'. Run `artpop-rust operations` to list all domains and operations.");
         return 2;
     }
-    discovery_output(|out| {
-        writeln!(out, "Domain `{domain}` ({} operations):\n", ops.len())?;
-        for d in &ops {
-            let action = d.id.split_once('.').map_or(d.id, |(_, a)| a);
-            let seed_tag = if d.stochastic { " [seed]" } else { "" };
-            writeln!(out, "  {action:<22} {:<34} {}{seed_tag}", d.mcp_name(), d.summary)?;
-        }
-        writeln!(out, "\nRun `artpop-rust {domain} <action> --help` for fields and an example.")
-    })
+    discovery_output(|out| write!(out, "{help}"))
 }
 
 fn run_operation(g: &Global, svc: &Service, operation: &str, args: &RequestArgs) -> i32 {
@@ -1264,6 +1289,39 @@ fn run_batch_parallel<R: BufRead + Send + 'static>(g: &Global, svc: &Service, re
     })
 }
 
+fn run_domain(g: &mut Global, args: &[String]) -> i32 {
+    match parse_domain(args, g) {
+        Ok(DomainParsed::DomainHelp(domain)) => print_domain_help(&domain),
+        Ok(DomainParsed::OpHelp(op, path)) => match registry::find(&op) {
+            Some(d) => {
+                if let Some(path) = path {
+                    print_field_help(d, &path)
+                } else {
+                    discovery_output(|out| write_operation_help(out, d))
+                }
+            }
+            None => {
+                eprintln!("Unknown operation '{op}'. Run `artpop-rust operations` for the list.");
+                2
+            }
+        },
+        Ok(DomainParsed::Run(op, ra)) => {
+            if registry::find(&op).is_none() {
+                eprintln!("Unknown command '{}'. Run `artpop-rust operations` for the list.", args.join(" "));
+                emit(g, &error_envelope(&op, "INVALID_PARAMETER", &format!("Unknown operation '{op}'."), "/operation"));
+                2
+            } else {
+                let svc = Service::new(config(g));
+                run_operation(g, &svc, &op, &ra)
+            }
+        }
+        Err(m) => {
+            eprintln!("{m}");
+            2
+        }
+    }
+}
+
 fn main() {
     let cli = Cli::parse();
     let mut g = cli.global.clone();
@@ -1272,36 +1330,12 @@ fn main() {
             let svc = Service::new(config(&g));
             run_operation(&g, &svc, &a.operation, &a.request)
         }
-        Command::Domain(args) => match parse_domain(&args, &mut g) {
-            Ok(DomainParsed::DomainHelp(domain)) => print_domain_help(&domain),
-            Ok(DomainParsed::OpHelp(op, path)) => match registry::find(&op) {
-                Some(d) => {
-                    if let Some(path) = path {
-                        print_field_help(d, &path)
-                    } else {
-                        discovery_output(|out| write_operation_help(out, d))
-                    }
-                }
-                None => {
-                    eprintln!("Unknown operation '{op}'. Run `artpop-rust operations` for the list.");
-                    2
-                }
-            },
-            Ok(DomainParsed::Run(op, ra)) => {
-                if registry::find(&op).is_none() {
-                    eprintln!("Unknown command '{}'. Run `artpop-rust operations` for the list.", args.join(" "));
-                    emit(&g, &error_envelope(&op, "INVALID_PARAMETER", &format!("Unknown operation '{op}'."), "/operation"));
-                    2
-                } else {
-                    let svc = Service::new(config(&g));
-                    run_operation(&g, &svc, &op, &ra)
-                }
-            }
-            Err(m) => {
-                eprintln!("{m}");
-                2
-            }
-        },
+        Command::Domain(args) => run_domain(&mut g, &args),
+        Command::Simulate(SimulateAction::Plan(a)) => run_plan_cli(&g, a),
+        Command::Simulate(SimulateAction::Render(mut args)) => {
+            args.insert(0, "simulate".into());
+            run_domain(&mut g, &args)
+        }
         Command::Operations { domain } => {
             let ops: Vec<&registry::OperationDef> = registry::all().iter().filter(|d| domain.as_deref().is_none_or(|dom| d.domain() == dom)).collect();
             if ops.is_empty() {
@@ -1367,7 +1401,6 @@ fn main() {
                 }
             }
         }
-        Command::Generate(a) => run_generate_cli(&g, a),
         Command::Init(a) => run_init_cli(&g, a),
         Command::Setup(a) => run_setup_cli(&g, a),
         Command::Skill { name } => print_bundled_skill(&name),
@@ -1599,16 +1632,14 @@ fn launcher_args(g: &Global) -> Vec<String> {
     args
 }
 
-fn run_generate_cli(g: &Global, a: GenerateArgs) -> i32 {
+fn run_plan_cli(g: &Global, a: PlanArgs) -> i32 {
     let prompt = a.prompt.join(" ").trim().to_string();
     if prompt.is_empty() {
-        eprintln!(
-            "error: description must not be empty (example: uvx artpop-rust generate 'an ancient globular cluster observed with the Roman Space Telescope')."
-        );
+        eprintln!("error: provide an object or scene description. See artpop-rust simulate plan --help.");
         return 2;
     }
     if let Some(ref out_p) = a.output
-        && let Err(e) = generate::validate_output_arg(out_p)
+        && let Err(e) = plan::validate_output_arg(out_p)
     {
         eprintln!("error: {e}");
         return 2;
@@ -1625,7 +1656,7 @@ fn run_generate_cli(g: &Global, a: GenerateArgs) -> i32 {
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
-                .map(|d| generate::InstalledDataset {
+                .map(|d| plan::InstalledDataset {
                     dataset_id: d["dataset_id"].as_str().unwrap_or("?").to_string(),
                     version: d["version"].as_str().unwrap_or("?").to_string(),
                     photometric_system: d["photometric_system"].as_str().unwrap_or("?").to_string(),
@@ -1641,7 +1672,7 @@ fn run_generate_cli(g: &Global, a: GenerateArgs) -> i32 {
     let (mut cli_cmd, is_uvx) = setup::resolve_cli_command(exe.as_deref());
     setup::append_global_args(&mut cli_cmd, &launcher_args(g));
 
-    let opts = generate::GenerateOptions {
+    let opts = plan::PlanOptions {
         prompt,
         output: a.output,
         fits: a.fits,
@@ -1654,33 +1685,27 @@ fn run_generate_cli(g: &Global, a: GenerateArgs) -> i32 {
         artifact_dir,
         installed_datasets,
     };
-    let (md, payload) = generate::render_brief(&opts);
+    let (md, payload) = plan::render_brief(&opts);
 
     if let Some(ref ptr) = g.get {
         match payload.pointer(ptr) {
-            Some(Value::String(s)) => {
-                println!("{s}");
-                0
-            }
-            Some(other) => {
-                println!("{other}");
-                0
-            }
+            Some(Value::String(s)) => discovery_output(|out| writeln!(out, "{s}")),
+            Some(other) => discovery_output(|out| writeln!(out, "{other}")),
             None => {
                 eprintln!("--get: no value at {ptr}");
                 2
             }
         }
     } else if g.format == Some(Format::Json) {
-        if g.pretty || std::io::stdout().is_terminal() {
-            println!("{}", serde_json::to_string_pretty(&payload).unwrap());
-        } else {
-            println!("{}", serde_json::to_string(&payload).unwrap());
-        }
-        0
+        discovery_output(|out| {
+            if g.pretty || std::io::stdout().is_terminal() {
+                writeln!(out, "{}", serde_json::to_string_pretty(&payload).unwrap())
+            } else {
+                writeln!(out, "{payload}")
+            }
+        })
     } else {
-        print!("{md}");
-        0
+        discovery_output(|out| write!(out, "{md}"))
     }
 }
 

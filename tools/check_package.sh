@@ -30,6 +30,9 @@ export HOME="$PWD" ARTPOP_HOME="$PWD" ARTPOP_DATA_DIR="$PWD/data" ARTPOP_ARTIFAC
 "$app" --offline skill simulate-astro-object > SKILL.md
 test -s SKILL.md
 "$app" --offline telescope list --get /result/bands/0/instrument
+"$app" --offline simulate --help
+"$app" --offline simulate plan --help
+test "$("$app" --offline simulate plan "M13 observed with Roman WFI" --get /command)" = "simulate plan"
 "$app" --offline simulate scene --help outputs.rgb.preset
 "$app" --offline example simulate.scene > scene.json
 "$app" --offline simulate scene --input scene.json --get /result/rgb_path

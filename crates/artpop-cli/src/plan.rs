@@ -1,4 +1,4 @@
-//! One-shot agent simulation brief generator (`artpop-rust generate '<description>'`).
+//! Read-only simulation planning for coding agents.
 //!
 //! Discover the installed interface at the point of use. The agent chooses the model.
 
@@ -28,7 +28,7 @@ impl InstalledDataset {
 }
 
 #[derive(Debug, Clone)]
-pub struct GenerateOptions {
+pub struct PlanOptions {
     pub prompt: String,
     pub output: Option<PathBuf>,
     pub fits: bool,
@@ -133,7 +133,7 @@ pub fn detect_observatory(prompt: &str) -> Option<&'static str> {
 }
 
 /// Detect obvious out-of-scope targets (planets, gas nebulae, black holes) so the
-/// brief flags them up front per Section 1.
+/// brief can flag them before suggesting a model.
 pub fn detect_out_of_scope(prompt: &str) -> Option<&'static str> {
     let lower = prompt.to_ascii_lowercase();
     let solar_system =
@@ -199,7 +199,7 @@ fn default_rgb_preset(prompt: &str) -> &'static str {
     }
 }
 
-fn needs_scene_checklist(lower: &str) -> bool {
+fn is_galaxy_field(lower: &str) -> bool {
     [
         "deep field",
         "deep-field",
@@ -274,7 +274,7 @@ pub fn recommend_skills(prompt: &str) -> Vec<&'static str> {
         "halo",
         "bulge",
     ];
-    if needs_scene_checklist(&lower) || scene_words.iter().any(|w| has_word(&lower, w)) {
+    if is_galaxy_field(&lower) || scene_words.iter().any(|w| has_word(&lower, w)) {
         rec.push("astro-scene-modeling");
     }
     let rgb_words = ["rgb", "color", "colour", "hdr", "stretch", "mosaic", "deep field", "hudf", "group", "cluster", "galaxy"];
@@ -282,17 +282,6 @@ pub fn recommend_skills(prompt: &str) -> Vec<&'static str> {
         rec.push("astro-rgb-rendering");
     }
     rec
-}
-
-pub fn shell_quote_arg(s: &str) -> String {
-    let is_safe = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | ':') || (cfg!(windows) && matches!(c, '\\' | '~'));
-    if !s.is_empty() && s.chars().all(is_safe) {
-        s.to_string()
-    } else if cfg!(windows) {
-        format!("\"{}\"", s.replace('"', "\\\""))
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
-    }
 }
 
 fn resolve_rel(cwd: &Path, p: &Path) -> PathBuf {
@@ -326,7 +315,7 @@ fn find_enclosing_workspace(cwd: &Path, home: Option<&Path>) -> Option<PathBuf> 
 }
 
 /// Render both the human/agent Markdown simulation brief and its structured JSON representation.
-pub fn render_brief(opts: &GenerateOptions) -> (String, Value) {
+pub fn render_brief(opts: &PlanOptions) -> (String, Value) {
     let wants_fits = opts.fits || prompt_mentions_fits(&opts.prompt);
     let enclosing_ws = if opts.workspace.is_none() { find_enclosing_workspace(&opts.cwd, opts.home.as_deref()) } else { None };
     let target_workspace = match &opts.workspace {
@@ -341,7 +330,7 @@ pub fn render_brief(opts: &GenerateOptions) -> (String, Value) {
             "./artpop-rust-simulation".to_string()
         }
     });
-    let workspace_cmd_arg = shell_quote_arg(&workspace_display);
+    let workspace_cmd_arg = setup::shell_quote_arg(&workspace_display);
 
     let recommended = recommend_skills(&opts.prompt);
     let detected_obs = detect_observatory(&opts.prompt);
@@ -398,7 +387,7 @@ pub fn render_brief(opts: &GenerateOptions) -> (String, Value) {
             _ => "Use the requested output location.".into(),
         };
         let mut text = format!(
-            "# ArtPop simulation\n\n{}\n\n{workspace}\n\nRun `{discovery}` and follow the action help for the appropriate input. Use observed photometry for catalogs or stellar evolution for physical populations. Check the live example and schema. Use the same executable throughout.\n\n",
+            "# ArtPop simulation\n\n{}\n\n{workspace}\n\nRun `{discovery}` and follow the help for the appropriate rendering action. Use observed photometry for catalogs or stellar evolution for physical populations. Check the live example and schema. Use the same executable throughout.\n\n",
             opts.prompt
         );
         if detected_obs.is_some() {
@@ -415,7 +404,7 @@ pub fn render_brief(opts: &GenerateOptions) -> (String, Value) {
         text
     };
     let payload = json!({
-        "command": "generate",
+        "command": "simulate plan",
         "prompt": opts.prompt,
         "cli_command": opts.cli_cmd,
         "is_uvx": opts.is_uvx,
@@ -512,7 +501,7 @@ mod tests {
 
     #[test]
     fn brief_uses_installed_discovery_and_keeps_json_structured() {
-        let opts = GenerateOptions {
+        let opts = PlanOptions {
             prompt: "an ancient globular cluster observed with the Roman Space Telescope".into(),
             output: None,
             fits: true,
@@ -541,7 +530,7 @@ mod tests {
         assert!(val["fits"].as_bool().unwrap());
         assert!(!prompt_mentions_fits("a cluster that fits on a poster"));
         assert!(!prompt_mentions_fits("a galaxy with no MIST or FITS"));
-        let (md, brief) = render_brief(&GenerateOptions { prompt: "Jupiter".into(), ..opts });
+        let (md, brief) = render_brief(&PlanOptions { prompt: "Jupiter".into(), ..opts });
         assert!(brief["discovery_command"].is_null());
         assert!(!md.contains("simulate --help"));
     }

@@ -5,7 +5,7 @@
 
 All simulation outputs and stores live in a private temporary directory. Only
 --check needs extra dependencies (jsonschema, astropy, numpy). The default
-report supports measuring a baseline binary with the same inputs.
+report measures a binary with support for the simulation planning interface.
 """
 import argparse
 import hashlib
@@ -173,8 +173,9 @@ def run(binary, repo, tmp, check):
     out["brief"] = {}
     for prompt in ("M13 globular cluster with Roman WFI", "an ancient globular cluster",
                    "a star cluster that fits on a poster", "a spiral galaxy with no MIST or FITS", "Jupiter"):
-        doc = json.loads(call("generate", prompt, "--format", "json").stdout)
-        text = call("generate", prompt, "--format", "text").stdout
+        doc = json.loads(call("simulate", "plan", prompt, "--format", "json").stdout)
+        assert doc["command"] == "simulate plan"
+        text = call("simulate", "plan", prompt, "--format", "text").stdout
         out["brief"][prompt] = {"words": len(text.split()), "fits": doc.get("fits"), "embedded_brief": "instructions" in doc,
                                  "system_placeholders": text.count("photometric_system=<SYS>")}
     out["mcp"] = {}
@@ -380,6 +381,13 @@ def run(binary, repo, tmp, check):
             assert f"system schema --set operation={name}" in help_text
             assert f"example {name}" in help_text
         out["help_domains"] = sorted(domains)
+        # Execute the README quickstart using this exact binary. No network or package lookup.
+        quickstart = re.search(r"`uvx artpop-rust (simulate plan [^`]+)`", (repo / "README.md").read_text())
+        assert quickstart and "plan" in domains["simulate"]
+        args = shlex.split(quickstart.group(1))
+        plan = call(*args)
+        assert plan.returncode == 0 and args[-1] in plan.stdout and "simulate --help" in plan.stdout
+        out["quickstart"] = args
         schema = result("system.schema", {"operation": "simulate.scene"})["schema"]
         for path in ("outputs.rgb.preset", "render.point_sampling"):
             field = schema
@@ -441,7 +449,7 @@ def run(binary, repo, tmp, check):
         assert call(*init).returncode != 0
         assert helper.read_text() == "local changes" and notes.read_text() == "keep me"
         out["workspace_preserved"] = True
-        generated = json.loads(call("generate","a spiral galaxy","--format","json").stdout)
+        generated = json.loads(call("simulate", "plan", "a spiral galaxy", "--format", "json").stdout)
         assert "--offline" in shlex.split(generated["cli_command"])
         config = json.loads(call("mcp","config","--cache-mb","7").stdout)
         launcher = config["mcpServers"]["artpop-rust"]["args"]

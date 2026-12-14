@@ -278,18 +278,6 @@ pub fn is_uvx_ephemeral_cache(s: &str) -> bool {
         || s.contains("\\uv-cache\\")
 }
 
-fn shell_quote_cli_path(p: &Path) -> String {
-    let s = p.to_string_lossy();
-    let is_safe = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | ':') || (cfg!(windows) && matches!(c, '\\' | '~'));
-    if !s.is_empty() && s.chars().all(is_safe) {
-        s.into_owned()
-    } else if cfg!(windows) {
-        format!("\"{}\"", s.replace('"', "\\\""))
-    } else {
-        format!("'{}'", s.replace('\'', "'\\''"))
-    }
-}
-
 fn find_on_path(bin_name: &str, path_var: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     let path_var = path_var?;
     let candidates: Vec<String> = if cfg!(windows) { vec![format!("{bin_name}.exe"), bin_name.to_string()] } else { vec![bin_name.to_string()] };
@@ -329,7 +317,7 @@ pub fn resolve_cli_command_with_path(current_exe: Option<&Path>, path_var: Optio
         }
     }
     match current_exe {
-        Some(exe) => (shell_quote_cli_path(exe), false),
+        Some(exe) => (shell_quote_arg(&exe.to_string_lossy()), false),
         None => ("artpop-rust".to_string(), false),
     }
 }
@@ -367,10 +355,21 @@ pub fn resolve_mcp_command(mode: McpCommandMode, current_exe: Option<&Path>, pro
     }
 }
 
+pub fn shell_quote_arg(s: &str) -> String {
+    let is_safe = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | ':') || (cfg!(windows) && matches!(c, '\\' | '~'));
+    if !s.is_empty() && s.chars().all(is_safe) {
+        s.to_string()
+    } else if cfg!(windows) {
+        format!("\"{}\"", s.replace('"', "\\\""))
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
 pub fn append_global_args(prefix: &mut String, args: &[String]) {
     for arg in args {
         prefix.push(' ');
-        prefix.push_str(&crate::generate::shell_quote_arg(arg));
+        prefix.push_str(&shell_quote_arg(arg));
     }
 }
 

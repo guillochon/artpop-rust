@@ -1,6 +1,6 @@
 # CLI and MCP guide
 
-Start with `artpop-rust --help`. Run `artpop-rust simulate --help` and follow the action help it prints. Look up one nested field at a time. Use the printed schema command for JSON types and the example command for a template. Supply the referenced files, data, IDs and physical inputs. The [offline walkthrough](../README.md) runs without external inputs. MCP clients should discover the tools and input schemas from their connected server.
+Start with `artpop-rust --help`. Run `artpop-rust simulate --help` and follow the action help it prints. Planning prints a brief for an agent without rendering. The rendering actions accept simulation requests. Look up one nested field at a time. Use the printed schema command for JSON types and the example command for a template. Supply the referenced files, data, IDs and physical inputs. The [offline walkthrough](../README.md) runs without external inputs. MCP clients should discover the tools and input schemas from their connected server.
 
 ## Plan and execute
 
