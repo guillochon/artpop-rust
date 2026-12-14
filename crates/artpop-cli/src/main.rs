@@ -849,6 +849,9 @@ fn print_operation_help(d: &registry::OperationDef) {
         "  artpop-rust {domain} {action} [--input FILE|-] [--set KEY=JSON]... [--override KEY=JSON]...{}",
         if d.stochastic { " --seed HEX|INT|--random-seed" } else { "" }
     );
+    if matches!(d.id, "system.estimate" | "system.validate") {
+        println!("  artpop-rust {domain} {action} --operation simulate.run --input simulation.json");
+    }
     println!("  artpop-rust invoke {} --input FILE|-\n", d.id);
     let schema = d.input_schema();
     let required: Vec<&str> = schema.get("required").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
@@ -933,7 +936,19 @@ fn print_domain_help(domain: &str) -> i32 {
 
 fn run_operation(g: &Global, svc: &Service, operation: &str, args: &RequestArgs) -> i32 {
     match build_request(args) {
-        Ok(req) => {
+        Ok(mut req) => {
+            // With an explicit target, accept the same file and overrides as
+            // the actual run. Leave existing {operation, request} envelopes alone.
+            if matches!(operation, "system.validate" | "system.estimate")
+                && args.input.is_some()
+                && args.set.iter().any(|s| s.starts_with("operation="))
+                && req.get("request").is_none()
+                && let Some(target) = req.as_object_mut().and_then(|obj| obj.remove("operation"))
+            {
+                let mut wrapper = json!({"schema_version":"1", "operation":target});
+                wrapper["request"] = req;
+                req = wrapper;
+            }
             let env: Envelope = svc.execute(operation, req);
             let ok = emit(g, &serde_json::to_value(&env).unwrap());
             let code = env.exit_code();

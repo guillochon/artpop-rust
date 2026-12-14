@@ -47,6 +47,29 @@ fn sample_request() -> Value {
 }
 
 #[test]
+fn preflight_accepts_a_simulation_file_and_preserves_explicit_envelopes() {
+    let d = Dir::new("preflight");
+    let run = json!({"source":{"geometry":{"width":45,"height":49},"rows":[{"x":10,"y":12,"mags":{"g":19}}]},
+        "telescope":{"instrument":"Rubin_LSST","filters":["g"],"exposure_s":100},"execution":{"seed":30}});
+    std::fs::write(d.0.join("scene.json"), run.to_string()).unwrap();
+    for (action, flag, value) in [("estimate", "--operation", "simulate.scene"), ("validate", "--set", "operation=simulate.scene")] {
+        let out = Command::new(BIN)
+            .current_dir(&d.0)
+            .args(["--artifact-dir", "art", "--offline", "system", action, flag, value, "--input", "scene.json",
+                "--override", "source.geometry.width=51"])
+            .output().unwrap();
+        let env: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(out.status.success(), "{env}");
+        let mut expected = run.clone();
+        expected["source"]["geometry"]["width"] = json!(51);
+        let (code, wrapped, _) = invoke(&d.0, &format!("system.{action}"),
+            json!({"schema_version":"1","operation":"simulate.scene","request":expected}));
+        assert_eq!(code, 0, "{wrapped}");
+        assert_eq!(env["result"], wrapped["result"]);
+    }
+}
+
+#[test]
 fn exit_codes_and_clean_streams() {
     let d = Dir::new("exit");
     let (code, env, stderr) = invoke(&d.0, "imf.sample", sample_request());

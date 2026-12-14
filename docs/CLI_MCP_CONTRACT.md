@@ -275,7 +275,7 @@ Example complete simulation request, saved as `galaxy.json`:
 
 Observation modes may also be `ideal`, which omits instrument/noise requirements. PSF pixel scale inherits the source geometry only through an explicit documented default in the resolved request. Cutoff parameters are optional; absence means full sampling. An operation-generated artifact ID is supplied explicitly to later calls; no hidden “current population” exists.
 
-Proposed CLI usage:
+For CLI preflight, pass the same input file to `system validate`, `system estimate` and the run. With `--operation` or `--set operation=…`, the CLI applies overrides to that file and wraps the result in `{"operation":…, "request":…}`. Explicit envelopes remain supported. Use the envelope directly over MCP.
 
 ```bash
 artpop-rust system capabilities --format json
