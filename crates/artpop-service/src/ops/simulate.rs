@@ -7,7 +7,7 @@
 //! concurrently, and support `outputs.retain` to optionally skip persisting
 //! intermediate artifacts when only final products/exports are needed.
 
-use crate::codec::{SourceData, SourceLoad, load_source_with};
+use crate::codec::{SourceData, SourceLoad, read_source_columns};
 use crate::ops::Timings;
 use crate::ops::catalog::{self, CatalogRequest};
 use crate::ops::artifact::{export_fits_slice_in_memory, stream_recipe_population_csv, write_atomic};
@@ -323,7 +323,8 @@ pub struct SceneRequest {
 
 enum Input {
     Population(Box<(PopulationRequest, SourceSpec)>),
-    Scene(SceneInput),
+    Catalog(Box<CatalogRequest>),
+    Stored(Box<crate::store::Loaded>),
 }
 
 struct Plan {
@@ -371,15 +372,15 @@ fn population_plan(mut req: RunRequest) -> Result<Plan> {
 }
 
 pub fn scene(ctx: &Ctx, req: SceneRequest) -> Result<OpOutput> {
-    render_plan(ctx, scene_plan(req)?, false)
+    render_plan(ctx, scene_plan(ctx, req)?, false)
 }
 
 pub(super) fn preflight(ctx: &Ctx, op: &str, v: Value) -> Result<Value> {
-    let plan = if op == "simulate.scene" { scene_plan(crate::parse_request(v, "")?)? } else { population_plan(crate::parse_request(v, "")?)? };
+    let plan = if op == "simulate.scene" { scene_plan(ctx, crate::parse_request(v, "")?)? } else { population_plan(crate::parse_request(v, "")?)? };
     render_plan(ctx, plan, true).map(|out| out.result)
 }
 
-fn scene_plan(req: SceneRequest) -> Result<Plan> {
+fn scene_plan(ctx: &Ctx, req: SceneRequest) -> Result<Plan> {
     let SceneRequest { source, field, psf, instrument, observations, render, outputs, telescope } = req;
     let render = resolve_render(render, telescope.is_some())?;
     if outputs.export_formats.contains(&ExportKind::Csv) {
@@ -388,7 +389,22 @@ fn scene_plan(req: SceneRequest) -> Result<Plan> {
     if outputs.retain.as_ref().is_some_and(|v| v.iter().any(|k| matches!(k, RetainKind::Isochrone | RetainKind::Population))) {
         return Err(Error::invalid("/outputs/retain", "A scene can retain source, psf and observations."));
     }
-    Ok(Plan { field, input: Input::Scene(source), psf, instrument, observations, render, outputs, telescope })
+    // Retain one manifest across filter binding, geometry checks and loading.
+    // A large catalog can carry thousands of component descriptions.
+    let input = match source {
+        SceneInput::Catalog(c) => Input::Catalog(c),
+        SceneInput::Artifact(a) => {
+            let source = ctx.store().load(&a.artifact_id, "/source/artifact_id", &["source"])?;
+            let points: u64 = source.meta("num_stars")?;
+            let smooth = source.manifest.metadata["smooth_components"].as_array().map_or(0, Vec::len);
+            if points.saturating_add(smooth as u64) > ctx.exec.max_stars {
+                return Err(Error::new(artpop_core::ErrorCode::ResourceLimit, "Stored source exceeds execution.max_stars.")
+                    .at("/source/artifact_id"));
+            }
+            Input::Stored(Box::new(source))
+        }
+    };
+    Ok(Plan { field, input, psf, instrument, observations, render, outputs, telescope })
 }
 
 fn prepare_population(
@@ -518,9 +534,9 @@ fn resolve_optics(ctx: &Ctx, req: &mut Plan) -> Result<Option<Value>> {
                 super::population::IsochroneInput::Artifact(a) => Some(ctx.store().load(&a.artifact_id, "/population/isochrone/artifact_id", &["isochrone"])?.meta("filters")?),
                 _ => None,
             },
-            Input::Scene(SceneInput::Catalog(c)) => c.rows.as_ref().and_then(|r| r.first()).map(|r| r.mags.keys().cloned().collect())
+            Input::Catalog(c) => c.rows.as_ref().and_then(|r| r.first()).map(|r| r.mags.keys().cloned().collect())
                 .or_else(|| c.csv.as_ref().map(|v| v.magnitude_columns.keys().cloned().collect())),
-            Input::Scene(SceneInput::Artifact(a)) => Some(ctx.store().load(&a.artifact_id, "/source/artifact_id", &["source"])?.meta("bands")?),
+            Input::Stored(source) => Some(source.meta("bands")?),
         };
         if let Some(names) = available {
             let pop = match &mut req.input {
@@ -532,8 +548,8 @@ fn resolve_optics(ctx: &Ctx, req: &mut Plan) -> Result<Option<Value>> {
         let (scale, stage) = telescope.apply(ctx, &mut req.observations, &mut req.instrument, req.psf.is_some())?;
         match &mut req.input {
             Input::Population(build) => { build.1.geometry.pixel_scale_arcsec.get_or_insert(scale); }
-            Input::Scene(SceneInput::Catalog(c)) => { c.geometry.pixel_scale_arcsec.get_or_insert(scale); }
-            Input::Scene(SceneInput::Artifact(_)) => (),
+            Input::Catalog(c) => { c.geometry.pixel_scale_arcsec.get_or_insert(scale); }
+            Input::Stored(_) => (),
         }
         if let Some(csv) = req.field.as_mut().and_then(|f| f.csv.as_mut()) {
             telescope.bind_field_csv(csv, &req.observations)?;
@@ -560,15 +576,8 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
     let stored_geometry: Geometry;
     let (geometry, source_spec) = match &req.input {
         Input::Population(build) => (&build.1.geometry, Some(&build.1)),
-        Input::Scene(SceneInput::Catalog(c)) => (&c.geometry, None),
-        Input::Scene(SceneInput::Artifact(a)) => {
-            let source = ctx.store().load(&a.artifact_id, "/source/artifact_id", &["source"])?;
-            let points: u64 = source.meta("num_stars")?;
-            let smooth = source.manifest.metadata["smooth_components"].as_array().map_or(0, Vec::len);
-            if points.saturating_add(smooth as u64) > ctx.exec.max_stars {
-                return Err(Error::new(artpop_core::ErrorCode::ResourceLimit, "Stored source exceeds execution.max_stars.")
-                    .at("/source/artifact_id"));
-            }
+        Input::Catalog(c) => (&c.geometry, None),
+        Input::Stored(source) => {
             stored_geometry = source.meta("geometry")?;
             (&stored_geometry, None)
         }
@@ -721,8 +730,8 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
                 super::population::IsochroneInput::Mist(m) => m.magnitude_system.clone(),
                 super::population::IsochroneInput::Artifact(a) => ctx.store().load(&a.artifact_id, "/population/isochrone/artifact_id", &["isochrone"])?.meta("magnitude_system")?,
             },
-            Input::Scene(SceneInput::Catalog(c)) => c.magnitude_system.clone(),
-            Input::Scene(SceneInput::Artifact(a)) => ctx.store().load(&a.artifact_id, "/source/artifact_id", &["source"])?.meta("magnitude_system")?,
+            Input::Catalog(c) => c.magnitude_system.clone(),
+            Input::Stored(source) => source.meta("magnitude_system")?,
         };
         if !system.eq_ignore_ascii_case("AB") {
             if req.field.is_some() {
@@ -893,14 +902,14 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
                     _ => None,
                 }
             }
-            Input::Scene(SceneInput::Catalog(c)) => {
+            Input::Catalog(c) => {
                 let catalog = c.prepare(ctx, ctx.exec.max_stars).map_err(|e| e.under("/source"))?;
                 estimate["catalog_rows_retained"] = json!(catalog.components.len());
                 Some(catalog.bands)
             }
-            Input::Scene(SceneInput::Artifact(a)) => {
+            Input::Stored(source) => {
                 estimate["catalog_rows_retained"] = Value::Null;
-                Some(ctx.store().load(&a.artifact_id, "/source/artifact_id", &["source"])?.meta("bands")?)
+                Some(source.meta("bands")?)
             }
         };
         if let Some(bands) = bands {
@@ -926,14 +935,14 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
     if let Some(stage) = telescope_stage {
         stages.insert("telescope".into(), stage);
     }
-    let is_scene = matches!(req.input, Input::Scene(_));
+    let is_scene = !matches!(req.input, Input::Population(_));
     let (prepared, src_id, population_output) = match req.input {
         Input::Population(build) => {
             let (mut pop, source) = *build;
             let (prepared, id, rp, pop_id) = prepare_population(ctx, &mut pop, &source, &req.observations, retains, &mut stages, &mut artifacts)?;
             (prepared, id, Some((rp, pop_id)))
         }
-        Input::Scene(SceneInput::Catalog(c)) => {
+        Input::Catalog(c) => {
             let s = c.prepare(ctx, ctx.exec.max_stars).map_err(|e| e.under("/source"))?;
             let mut summary = catalog::summary(&s);
             let id = if retains(RetainKind::Source) {
@@ -947,16 +956,15 @@ fn render_plan(ctx: &Ctx, mut req: Plan, validate_only: bool) -> Result<OpOutput
             stages.insert("source".into(), summary);
             (PreparedSource::Catalog(Box::new(s)), id, None)
         }
-        Input::Scene(SceneInput::Artifact(a)) => {
-            let id = a.artifact_id;
-            let l = ctx.store().load(&id, "/source/artifact_id", &["source"])?;
-            let (prepared, mut summary) = if let Some(rs) = RecipeSource::try_load(&l)? {
+        Input::Stored(source) => {
+            let id = source.manifest.artifact_id.clone();
+            let (prepared, mut summary) = if let Some(rs) = RecipeSource::try_load(&source)? {
                 let prep = rs.recipe.spatial.prepare(rs.grid_weights.as_ref(), ctx.exec.max_grid_pixels)?;
                 let summary = recipe_source_summary(&rs);
                 (PreparedSource::Recipe(Box::new(rs), prep), summary)
             } else {
                 let load = SourceLoad { bands: Some(req.observations.iter().map(|o| o.bandpass.clone()).collect()), ..Default::default() };
-                let s = load_source_with(ctx, &id, "/source/artifact_id", &load)?;
+                let s = read_source_columns(&source, &load)?;
                 let summary = catalog::summary(&s);
                 (PreparedSource::Catalog(Box::new(s)), summary)
             };
