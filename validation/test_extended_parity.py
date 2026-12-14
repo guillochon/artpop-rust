@@ -204,7 +204,7 @@ def test_smooth_amplitudes_and_detector_conversions(rust, ap):
     # Sersic: ArtPop SersicSP.mag_to_image_amplitude with r_sky in arcsec.
     from scipy.special import gammaincinv, gamma
     for n, ellip, r_sky in [(0.8, 0.3, 4.2), (4.0, 0.1, 1.3), (1.0, 0.0, 10.0)]:
-        r = rust("source.amplitude", profile={"kind": "sersic", "r_eff_arcsec": r_sky, "n": n, "ellip": ellip, "theta_rad": 0.4}, total_mag=18.5, zpt=27.0, pixel_scale_arcsec=0.2)
+        r = rust("source.amplitude", profile={"kind": "sersic", "half_light_radius_arcsec": r_sky, "sersic_index": n, "ellipticity": ellip, "position_angle_rad": 0.4}, total_mag=18.5, zpt=27.0, pixel_scale_arcsec=0.2)
         b_n = gammaincinv(2.0 * n, 0.5)
         f_n = gamma(2 * n) * n * np.exp(b_n) / b_n ** (2 * n)
         area = np.pi * (r_sky * np.sqrt(1 - ellip)) ** 2
@@ -308,7 +308,7 @@ def test_spatial_samplers_match_upstream_distributions(rust, ap, tmp_path):
     n, dim, ps, d = 40000, 301, 0.2, 2.0
     geom = {"width": dim, "height": dim, "pixel_scale_arcsec": ps, "coordinates": "artpop-0.1.2"}
     cases = {
-        "sersic": ({"kind": "sersic", "effective_radius": {"value": 40, "unit": "pc"}, "n": 1.3, "ellipticity": 0.35, "theta": {"value": 30, "unit": "deg"}, "num_effective_radii": 4},
+        "sersic": ({"kind": "sersic", "effective_radius": {"value": 40, "unit": "pc"}, "sersic_index": 1.3, "ellipticity": 0.35, "position_angle": {"value": 30, "unit": "deg"}, "num_effective_radii": 4},
                    lambda rs: ap.sersic_xy(n, d, dim, ps, r_eff=0.04, n=1.3, ellip=0.35, theta=30, num_r_eff=4, random_state=rs)),
         "plummer": ({"kind": "plummer", "scale_radius": {"value": 15, "unit": "pc"}},
                     lambda rs: ap.plummer_xy(n, d, dim, ps, scale_radius=0.015, random_state=rs)),
@@ -318,10 +318,10 @@ def test_spatial_samplers_match_upstream_distributions(rust, ap, tmp_path):
         xy = _export_csv(rust, r["positions_artifact_id"], tmp_path / f"{name}.csv")
         ref = np.ma.getdata(py(7))
         c = (dim // 2) if name == "sersic" else dim / 2
-        for axis, label in [(0, "x"), (1, "y")]:
+        for axis, label in [(0, "x_pixel"), (1, "y_pixel")]:
             p = ks_2samp(xy[label] - c, ref[:, axis] - c).pvalue
             assert p > 1e-6, (name, label, p)
-        rr = np.hypot(xy["x"] - c, xy["y"] - c)
+        rr = np.hypot(xy["x_pixel"] - c, xy["y_pixel"] - c)
         assert ks_2samp(rr, np.hypot(ref[:, 0] - c, ref[:, 1] - c)).pvalue > 1e-6, name
 
 

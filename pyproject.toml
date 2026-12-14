@@ -35,8 +35,6 @@ include = [
     { path = "LICENSE", format = "sdist" },
     { path = "LICENSE-ArtPop", format = "sdist" },
     { path = "data/*.json", format = "sdist" },
-    { path = "examples/simulate-scene.json", format = "sdist" },
+    { path = "examples/simulations/*.json", format = "sdist" },
     { path = "skills/*/SKILL.md", format = "sdist" },
-    { path = "skills/*/scripts/*.py", format = "sdist" },
-    { path = "skills/*/reference/*.json", format = "sdist" },
 ]

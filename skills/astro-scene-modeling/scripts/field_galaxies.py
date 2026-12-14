@@ -55,7 +55,7 @@ def bandpasses(specs):
     return bands
 
 
-COLUMNS = ["x", "y", "r_eff_arcsec", "n", "q", "theta_deg", "redshift", "red_population"]
+COLUMNS = ["type", "x_pixel", "y_pixel", "half_light_radius_arcsec", "sersic_index", "axis_ratio", "position_angle_deg", "redshift", "red_population"]
 
 
 def draw(args, bands):
@@ -128,7 +128,7 @@ def main():
         with args.out.open("x", encoding="utf-8") as f:
             f.write(",".join([*COLUMNS, *bands]) + "\n")
             for data in parts:
-                np.savetxt(f, data, delimiter=",", fmt="%.12g")
+                np.savetxt(f, data, delimiter=",", fmt="sersic," + ",".join(["%.12g"] * data.shape[1]))
     except (ValueError, OSError) as e:
         p.error(str(e))
     print(f"Wrote {sum(map(len, parts))} galaxies to {args.out} (seed {args.seed})", file=sys.stderr)

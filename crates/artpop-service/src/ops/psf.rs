@@ -571,7 +571,7 @@ pub struct TransformRequest {
     pub psf: ArtifactInput,
     /// Optional explicit Gaussian blur sigma in input PSF pixels (mutually exclusive with `target_fwhm_pixels`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gaussian_blur_sigma_pixels: Option<f64>,
+    pub blur_sigma_pixels: Option<f64>,
     /// Optional target post-binning Gaussian FWHM in output pixels (solves for detector/drizzle blur automatically).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_fwhm_pixels: Option<f64>,
@@ -591,12 +591,12 @@ pub struct TransformRequest {
 
 /// Resolve detector-space dimensions without reading or transforming the kernel.
 pub(super) fn transform_input(ctx: &Ctx, req: &TransformRequest) -> Result<crate::store::Loaded> {
-    if req.gaussian_blur_sigma_pixels.is_some() && req.target_fwhm_pixels.is_some() {
-        return Err(Error::invalid("/target_fwhm_pixels", "Give at most one of gaussian_blur_sigma_pixels or target_fwhm_pixels."));
+    if req.blur_sigma_pixels.is_some() && req.target_fwhm_pixels.is_some() {
+        return Err(Error::invalid("/target_fwhm_pixels", "Give at most one of blur_sigma_pixels or target_fwhm_pixels."));
     }
     let l = ctx.store().load(&req.psf.artifact_id, "/psf/artifact_id", &["psf"])?;
-    if req.gaussian_blur_sigma_pixels.is_some_and(|s| s < 0.0) {
-        return Err(Error::invalid("/gaussian_blur_sigma_pixels", "Blur sigma must be nonnegative."));
+    if req.blur_sigma_pixels.is_some_and(|s| s < 0.0) {
+        return Err(Error::invalid("/blur_sigma_pixels", "Blur sigma must be nonnegative."));
     }
     if req.target_fwhm_pixels.is_some_and(|t| t <= 0.0) {
         return Err(Error::invalid("/target_fwhm_pixels", "Target FWHM must be positive."));
@@ -605,8 +605,8 @@ pub(super) fn transform_input(ctx: &Ctx, req: &TransformRequest) -> Result<crate
     if req.bin_factor == 0 || req.bin_factor > w.min(h) {
         return Err(Error::invalid("/bin_factor", "Use a positive factor that fits inside the PSF."));
     }
-    if req.gaussian_blur_sigma_pixels.is_some_and(|s| s > w.max(h) as f64) {
-        return Err(Error::invalid("/gaussian_blur_sigma_pixels", "Blur sigma exceeds the PSF extent."));
+    if req.blur_sigma_pixels.is_some_and(|s| s > w.max(h) as f64) {
+        return Err(Error::invalid("/blur_sigma_pixels", "Blur sigma exceeds the PSF extent."));
     }
     let binned = [w / req.bin_factor, h / req.bin_factor];
     if req.target_fwhm_pixels.is_some_and(|t| t > binned[0].max(binned[1]) as f64) {
@@ -640,7 +640,7 @@ pub fn transform(ctx: &Ctx, req: TransformRequest) -> Result<OpOutput> {
     let (applied_sigma, mut k) = if let Some(target) = req.target_fwhm_pixels {
         artpop_core::psf::solve_blur_sigma_for_fwhm(&src, target, req.bin_factor)?
     } else {
-        let sig = req.gaussian_blur_sigma_pixels.unwrap_or(0.0);
+        let sig = req.blur_sigma_pixels.unwrap_or(0.0);
         let blurred = artpop_core::psf::gaussian_blur(&src, sig)?;
         (sig, artpop_core::psf::block_sum_bin(&blurred, req.bin_factor)?)
     };
@@ -679,7 +679,7 @@ pub fn transform(ctx: &Ctx, req: TransformRequest) -> Result<OpOutput> {
     let mut meta = json!({
         "kind": "transformed",
         "source_psf_artifact_id": req.psf.artifact_id,
-        "gaussian_blur_sigma_pixels": applied_sigma,
+        "blur_sigma_pixels": applied_sigma,
         "bin_factor": req.bin_factor,
         "pixel_scale_arcsec": out_ps,
         "width": k.width,

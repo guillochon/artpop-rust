@@ -21,19 +21,19 @@ use serde_json::json;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Instrument {
-    #[serde(rename = "Roman_WFI", alias = "Roman")]
+    #[serde(rename = "Roman_WFI")]
     Roman,
-    #[serde(rename = "JWST_NIRCam", alias = "JWST")]
+    #[serde(rename = "JWST_NIRCam")]
     Nircam,
-    #[serde(rename = "HST_ACS_WFC", alias = "ACS_WFC")]
+    #[serde(rename = "HST_ACS_WFC")]
     Acs,
-    #[serde(rename = "HST_WFC3_UVIS", alias = "WFC3_UVIS")]
+    #[serde(rename = "HST_WFC3_UVIS")]
     Uvis,
-    #[serde(rename = "HST_WFC3_IR", alias = "WFC3_IR")]
+    #[serde(rename = "HST_WFC3_IR")]
     Ir,
-    #[serde(rename = "Rubin_LSST", alias = "LSST", alias = "Rubin")]
+    #[serde(rename = "Rubin_LSST")]
     Rubin,
-    #[serde(rename = "Subaru_HSC", alias = "HSC")]
+    #[serde(rename = "Subaru_HSC")]
     Hsc,
 }
 

@@ -6,28 +6,26 @@ Simulate stellar populations and telescope images from physical parameters or ob
 
 ## Quickstart with a coding agent
 
-Paste this into your agent and replace the subject as needed.
+Paste this into your coding agent and change the subject as needed.
 
-> Run `uvx artpop-rust simulate plan "M13 observed with Roman WFI"` and follow the brief to render a realistic telescope image. Inspect the result and return the PNG.
+> Simulate a realistic telescope image by running `uvx artpop-rust agent simulate 'M13 observed with Roman WFI'`.
 
-The command prints a brief. The agent runs the simulation. Check `uvx artpop-rust simulate --help` for the actions in your installed release. If planning is unavailable, use the checkout below.
+The command prints instructions for the agent. Use a release with `agent` in its help or build from source.
 
 ## Run from source
 
-Build from the repository root. This example needs no downloaded astronomy data and writes into a fresh directory.
+Build from the repository root. This example runs offline in a fresh directory.
 
 ```sh
 cargo build --release --locked
 app="$PWD/target/release/artpop-rust"
 "$app" simulate --help
-"$app" simulate scene --help
 work=$(mktemp -d)
-(cd "$work" && "$app" --offline example simulate.scene > scene.json &&
- "$app" --offline simulate scene --input scene.json)
+(cd "$work" && "$app" simulate --example stars-and-galaxies-from-photometry | "$app" --offline simulate)
 echo "$work/output/scene.png"
 ```
 
-For workspace setup or MCP configuration, start with `artpop-rust --help` using your chosen executable. Keep calibrated planes for measurement. Colors, fields and telescope presets can be illustrative. Check sampling, interpolation warnings and aperture losses before quantitative use.
+Exports include `simulation.json` for replay. Use `artpop-rust --help` for discovery. Keep calibrated planes for measurement and check sampling, interpolation warnings and aperture losses.
 
 [Gallery](examples/README.md) · [Interface and scientific limits](docs/CLI_MCP_CONTRACT.md) · [Development and evidence](docs/README.md)
 

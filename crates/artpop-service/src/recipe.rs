@@ -550,7 +550,7 @@ pub enum PositionsRecipe {
 }
 
 /// Optional prebuilt categorical sampler + grid shape (shared across bands in
-/// `simulate.run` so Sérsic grids are built once instead of once per band).
+/// `simulate` so Sérsic grids are built once instead of once per band).
 pub struct PreparedSpatial {
     pub cat: Option<Arc<Categorical>>,
     pub grid_shape: (usize, usize),
@@ -859,7 +859,7 @@ impl RecipeSource {
         }
         if required > limit {
             return Err(Error::new(ErrorCode::ResourceLimit, "Stored source replay exceeds execution.max_stars.")
-                .at("/source/artifact_id")
+                .at("/source_artifact_id")
                 .with_details(json!({"required":required,"max_stars":limit})));
         }
         Ok(())
@@ -1313,7 +1313,7 @@ impl RecipeSource {
         if self.render_overlay.is_some() {
             return Err(Error::invalid(
                 "/source",
-                "Inline stars are a render overlay and have no population rows. Use simulate.scene or an unselected observation to preserve the full source.",
+                "Inline stars are a render overlay and have no population rows. Use simulate or an unselected observation to preserve the full source.",
             ));
         }
         let wanted: Vec<bool> =

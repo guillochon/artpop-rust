@@ -202,7 +202,7 @@ impl ImageWriter {
     }
 
     /// Create `path` and write the header, optionally skipping SHA-256 hashing
-    /// when the caller does not report a file digest (e.g. `simulate.run`).
+    /// when the caller does not report a file digest (e.g. `simulate`).
     pub fn create_with_digest(
         path: &Path,
         width: usize,

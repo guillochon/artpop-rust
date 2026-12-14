@@ -12,7 +12,7 @@ fn offline_end_to_end_from_bundled_data_to_fits_and_png() {
     assert_eq!(f["result"]["filter_count"], 6);
     let iso = e.fixture_isochrone();
     let pop = id(&e.ok("population.build", json!({ "isochrone": { "artifact_id": iso }, "normalization": { "kind": "current_mass", "value": 2e4 }, "distance": { "value": 3, "unit": "Mpc" }, "mag_limit": { "magnitude": 27, "band": "LSST_i" }, "execution": seed("0000000000000101") })), "population_artifact_id");
-    let src = e.ok("source.build", json!({ "population": { "artifact_id": pop }, "spatial_model": { "kind": "sersic", "effective_radius": { "value": 30, "unit": "pc" }, "n": 0.8, "ellipticity": 0.3, "theta": { "value": 45, "unit": "deg" } }, "geometry": { "width": 151, "height": 121, "pixel_scale_arcsec": 0.2 }, "execution": seed("0000000000000102") }));
+    let src = e.ok("source.build", json!({ "population": { "artifact_id": pop }, "spatial_model": { "kind": "sersic", "effective_radius": { "value": 30, "unit": "pc" }, "sersic_index": 0.8, "ellipticity": 0.3, "position_angle": { "value": 45, "unit": "deg" } }, "geometry": { "width": 151, "height": 121, "pixel_scale_arcsec": 0.2 }, "execution": seed("0000000000000102") }));
     let sid = id(&src, "source_artifact_id");
     assert_eq!(src["result"]["smooth_components"].as_array().unwrap().len(), 1, "cutoff population carries smooth light");
     let psf = id(
@@ -275,7 +275,7 @@ fn mist_v2_5_roman_alpha_enhanced_and_2d_interpolation() {
 
     // A request for AB can still return Sirius magnitudes. Verify the
     // resolved system before adding an AB field even on the ideal path.
-    let path = e.write("field.csv", "x,y,mag\n12,12,23\n");
+    let path = e.write("field.csv", "type,x_pixel,y_pixel,mag\npoint_source,12,12,23\n");
     let mut sim = json!({
         "population":{"isochrone":{"kind":"mist","version":"2.5","log_age_yr":10.0,"feh":-1.5,
             "alpha_enhancement":0.4,"photometric_systems":["NIRISS"],"magnitude_system":"AB","missing_zeropoint":"keep_native"},
@@ -285,14 +285,14 @@ fn mist_v2_5_roman_alpha_enhanced_and_2d_interpolation() {
         "observations":[{"bandpass":"NIRISS_F090W"}],"render":{"kind":"ideal"},
         "execution":{"seed":1},"outputs":{"retain":[]}
     });
-    assert_eq!(e.err("simulate.run", sim.clone())["code"], "UNIT_MISMATCH");
+    assert_eq!(e.err("simulate", sim.clone())["code"], "UNIT_MISMATCH");
     sim["population"]["isochrone"]["photometric_systems"] = json!(["Roman"]);
     sim["population"]["isochrone"]["magnitude_system"] = json!("native");
     sim["field"]["csv"]["magnitude_columns"] = json!({"Roman_F062":"mag"});
     sim["observations"][0]["bandpass"] = json!("Roman_F062");
-    e.ok("system.validate", json!({"operation":"simulate.run","request":sim}));
-    let estimate = e.ok("system.estimate", json!({"operation":"simulate.run","request":sim}));
-    let rendered = e.ok("simulate.run", sim);
+    e.ok("system.validate", json!({"operation":"simulate","request":sim}));
+    let estimate = e.ok("system.estimate", json!({"operation":"simulate","request":sim}));
+    let rendered = e.ok("simulate", sim);
     let ids = &estimate["provenance"]["data_manifest_ids"];
     assert_eq!(ids.as_array().unwrap().len(), 1);
     assert_eq!(ids, &rendered["provenance"]["data_manifest_ids"]);
@@ -433,7 +433,7 @@ fn ring_grid_and_empirical_psf() {
     let e = Env::new("ring");
     let g = e.ok(
         "spatial.grid-build",
-        json!({ "model": { "kind": "ring", "x0": 50, "y0": 50, "amplitude": 1, "r_in": 20, "width": 10 }, "width": 101, "height": 101 }),
+        json!({ "model": { "kind": "ring", "x_pixel": 50, "y_pixel": 50, "amplitude": 1, "inner_radius_pixels": 20, "width_pixels": 10 }, "width": 101, "height": 101 }),
     );
     let grid = id(&g, "spatial_grid_artifact_id");
     let pos = id(
@@ -545,7 +545,7 @@ fn every_operation_has_a_strict_object_schema() {
         let defs = s["$defs"].as_object().expect("$defs object");
         check_refs(&s, defs, d.id);
     }
-    assert_eq!(artpop_service::registry::all().len(), 73);
+    assert_eq!(artpop_service::registry::all().iter().filter(|op| op.domain() == "simulate").count(), 1);
     // `filters.import` example must be non-empty and valid under `system.validate` even without nested schema_version.
     let e = Env::new("schema-validate");
     let mut ex = artpop_service::ops::system::example("filters.import");
@@ -589,7 +589,7 @@ fn compact_recipe_bundles_and_derived_planes_round_trip_identically() {
     let iso = e.fixture_isochrone();
     let pop = id(&e.ok("population.build", json!({ "isochrone": { "artifact_id": iso }, "normalization": { "kind": "count", "value": 25000 }, "distance": { "value": 3, "unit": "Mpc" }, "execution": seed("0000000000000b01") })), "population_artifact_id");
     let src = id(
-        &e.ok("source.build", json!({ "population": { "artifact_id": pop }, "spatial_model": { "kind": "sersic", "effective_radius": { "value": 60, "unit": "pc" }, "n": 1.0, "ellipticity": 0.2, "theta": { "value": 25, "unit": "deg" } }, "geometry": { "width": 101, "height": 101, "pixel_scale_arcsec": 0.2 }, "execution": seed("0000000000000b02") })),
+        &e.ok("source.build", json!({ "population": { "artifact_id": pop }, "spatial_model": { "kind": "sersic", "effective_radius": { "value": 60, "unit": "pc" }, "sersic_index": 1.0, "ellipticity": 0.2, "position_angle": { "value": 25, "unit": "deg" } }, "geometry": { "width": 101, "height": 101, "pixel_scale_arcsec": 0.2 }, "execution": seed("0000000000000b02") })),
         "source_artifact_id",
     );
     let obs = e.ok(
@@ -634,10 +634,10 @@ fn compact_recipe_bundles_and_derived_planes_round_trip_identically() {
     let imp_obs_stats = other.ok("observation.inspect", json!({ "artifact_id": oid, "plane": "expected_variance_calibrated", "statistics": true }));
     assert!(imp_obs_stats["result"]["statistics:expected_variance_calibrated"]["sum"].as_f64().unwrap() > 0.0);
 
-    // `simulate.run` with `retain: ["observations"]` skips persisting population/source while exporting FITS/PNG.
+    // `simulate` with `retain: ["observations"]` skips persisting population/source while exporting FITS/PNG.
     let out_dir = e.path("sim-obs-only");
     let sim = e.ok(
-        "simulate.run",
+        "simulate",
         json!({
             "population": { "isochrone": { "artifact_id": iso }, "normalization": { "kind": "count", "value": 50000 }, "distance": { "value": 3, "unit": "Mpc" } },
             "source": { "spatial_model": { "kind": "plummer", "scale_radius": { "value": 20, "unit": "pc" } }, "geometry": { "width": 81, "height": 81, "pixel_scale_arcsec": 0.2 } },
@@ -656,15 +656,15 @@ fn compact_recipe_bundles_and_derived_planes_round_trip_identically() {
 }
 
 #[test]
-fn simulate_run_rgb_only_optional_clean_fits_grid_smooth_light_and_stale_lock() {
+fn simulate_rgb_only_optional_clean_fits_grid_smooth_light_and_stale_lock() {
     let e = Env::new("rgb-grid-lock");
     let iso = e.fixture_isochrone();
 
-    // 1. `simulate.run` with `outputs.rgb` and empty `export_formats`:
+    // 1. `simulate` with `outputs.rgb` and empty `export_formats`:
     //    writes ONLY the shareable RGB PNG (no FITS clutter!) and zero persisted artifacts when `retain: []`.
     let out_png_only = e.path("png-only");
     let sim_png = e.ok(
-        "simulate.run",
+        "simulate",
         json!({
             "population": {
                 "isochrone": { "artifact_id": iso },
@@ -673,7 +673,7 @@ fn simulate_run_rgb_only_optional_clean_fits_grid_smooth_light_and_stale_lock() 
                 "mag_limit": { "magnitude": 26.0, "band": "LSST_i" }
             },
             "source": {
-                "spatial_model": { "kind": "sersic", "effective_radius": { "value": 150, "unit": "pc" }, "n": 1.0, "ellipticity": 0.3, "theta": { "value": 45, "unit": "deg" } },
+                "spatial_model": { "kind": "sersic", "effective_radius": { "value": 150, "unit": "pc" }, "sersic_index": 1.0, "ellipticity": 0.3, "position_angle": { "value": 45, "unit": "deg" } },
                 "geometry": { "width": 121, "height": 121, "pixel_scale_arcsec": 0.2 }
             },
             "psf": { "kind": "moffat", "fwhm": { "value": 0.6, "unit": "arcsec" }, "width": 21, "height": 21 },
@@ -706,7 +706,7 @@ fn simulate_run_rgb_only_optional_clean_fits_grid_smooth_light_and_stale_lock() 
     //    writes calibrated `*_image.fits` ONLY (no `*_source_counts.fits` or `*_raw_counts.fits`).
     let out_with_fits = e.path("png-plus-fits");
     let _sim_fits = e.ok(
-        "simulate.run",
+        "simulate",
         json!({
             "population": { "isochrone": { "artifact_id": iso }, "normalization": { "kind": "count", "value": 5000 }, "distance": { "value": 3, "unit": "Mpc" } },
             "source": { "spatial_model": { "kind": "plummer", "scale_radius": { "value": 30, "unit": "pc" } }, "geometry": { "width": 65, "height": 65, "pixel_scale_arcsec": 0.2 } },
@@ -839,7 +839,7 @@ fn spiral_model_inline_pop_inline_psf_fits_wcs_numeric_version_and_zero_artifact
                 "arm_contrast": 0.8,
                 "clumpiness": 0.5,
                 "ellipticity": 0.25,
-                "theta": { "value": 30, "unit": "deg" }
+                "position_angle": { "value": 30, "unit": "deg" }
             },
             "geometry": { "width": 101, "height": 101, "pixel_scale_arcsec": 0.2 },
             "smooth_light": true,
@@ -849,7 +849,7 @@ fn spiral_model_inline_pop_inline_psf_fits_wcs_numeric_version_and_zero_artifact
     let src = id(&src_env, "source_artifact_id");
     assert!(src_env["result"]["population_artifact_id"].as_str().unwrap().starts_with("sha256:"));
 
-    // `observe.artificial` accepts inline analytic PSF directly (matching `simulate.run`).
+    // `observe.artificial` accepts inline analytic PSF directly (matching `simulate`).
     let mut obs_ids = Vec::new();
     for (i, bp) in ["LSST_g", "LSST_r", "LSST_i"].iter().enumerate() {
         let obs = e.ok(
@@ -890,7 +890,7 @@ fn spiral_model_inline_pop_inline_psf_fits_wcs_numeric_version_and_zero_artifact
                     "distance": { "value": 20, "unit": "Mpc" },
                     "mag_limit": { "magnitude": 20.0, "band": "LSST_i" }
                 },
-                "spatial_model": { "kind": "sersic", "effective_radius": { "value": 300, "unit": "pc" }, "n": 2.5 },
+                "spatial_model": { "kind": "sersic", "effective_radius": { "value": 300, "unit": "pc" }, "sersic_index": 2.5 },
                 "geometry": { "width": 101, "height": 101, "pixel_scale_arcsec": 0.2 },
                 "smooth_light": true,
                 "execution": seed("000000000000d250")
@@ -943,14 +943,14 @@ fn spiral_model_inline_pop_inline_psf_fits_wcs_numeric_version_and_zero_artifact
     assert!(std::path::Path::new(&rgb_path).is_file());
     assert_eq!(rgb["result"]["diagnostics"]["auto_stretch_applied"], true);
 
-    // 2. `simulate.run` with `retain: []` + full `outputs.rgb` controls (`disable_white_balance`, `scales`, `neutral_shadows`)
+    // 2. `simulate` with `retain: []` + full `outputs.rgb` controls (`disable_white_balance`, `scales`, `neutral_shadows`)
     //    persists ZERO artifacts on disk even with inline MIST!
     let e_zero = Env::new("zero-disk-retain");
     let iso_z = e_zero.fixture_isochrone();
     let before_count = std::fs::read_dir(e_zero.dir.join("artifacts/objects")).unwrap().count();
     let out_z = e_zero.path("zero-out");
     let sim_z = e_zero.ok(
-        "simulate.run",
+        "simulate",
         json!({
             "population": {
                 "isochrone": { "artifact_id": iso_z },
@@ -999,7 +999,7 @@ fn spiral_model_inline_pop_inline_psf_fits_wcs_numeric_version_and_zero_artifact
     let bad_rgb_dir = e_zero.path("bad-rgb-out");
     let before_bad = std::fs::read_dir(e_zero.dir.join("artifacts/objects")).unwrap().count();
     let bad_rgb_err = e_zero.err(
-        "simulate.run",
+        "simulate",
         json!({
             "population": { "isochrone": { "artifact_id": iso_z }, "normalization": { "kind": "count", "value": 1000 }, "distance": { "value": 3, "unit": "Mpc" } },
             "source": { "spatial_model": { "kind": "plummer", "scale_radius": { "value": 30, "unit": "pc" } }, "geometry": { "width": 31, "height": 31, "pixel_scale_arcsec": 0.2 } },
@@ -1023,11 +1023,11 @@ fn spiral_model_inline_pop_inline_psf_fits_wcs_numeric_version_and_zero_artifact
     assert_eq!(std::fs::read_dir(e_zero.dir.join("artifacts/objects")).unwrap().count(), before_bad, "upfront RGB error must leave zero artifacts");
     assert!(!std::path::Path::new(&bad_rgb_dir).join("LSST_g_image.fits").exists(), "upfront RGB error must write zero FITS files");
 
-    // 2c. Byte-identical PNG parity between `simulate.run.outputs.rgb` and standalone `image.rgb`
+    // 2c. Byte-identical PNG parity between `simulate.outputs.rgb` and standalone `image.rgb`
     //     with `origin: "upper"`, active HDR, `hdr_diffuse_ref_percentile`, `minimum`, and `0.0` disables + `disable_tame_halos`.
     let par_dir = e_zero.path("rgb-parity");
     let sim_par = e_zero.ok(
-        "simulate.run",
+        "simulate",
         json!({
             "population": { "isochrone": { "artifact_id": iso_z }, "normalization": { "kind": "count", "value": 3000 }, "distance": { "value": 3, "unit": "Mpc" } },
             "source": { "spatial_model": { "kind": "plummer", "scale_radius": { "value": 30, "unit": "pc" } }, "geometry": { "width": 65, "height": 65, "pixel_scale_arcsec": 0.2 } },
@@ -1085,7 +1085,7 @@ fn spiral_model_inline_pop_inline_psf_fits_wcs_numeric_version_and_zero_artifact
     assert_eq!(
         std::fs::read(std::path::Path::new(&par_dir).join("sim_par.png")).unwrap(),
         std::fs::read(&img_par_path).unwrap(),
-        "simulate.run.outputs.rgb and standalone image.rgb must produce byte-identical PNGs"
+        "simulate.outputs.rgb and standalone image.rgb must produce byte-identical PNGs"
     );
     // Negative `minimum` on `preset: "galaxy"` suppresses implicit negative `black_sigma` (no double lift).
     let img_explicit_bs0 = e_zero.ok(
@@ -1114,7 +1114,7 @@ fn spiral_model_inline_pop_inline_psf_fits_wcs_numeric_version_and_zero_artifact
     );
 
     // 3. `population.sample-fraction` reports `brightest_apparent_mag` & `frac_num_brighter_than_limit`
-    //    and `system.estimate` works on `simulate.run` + numeric MIST `version: 1.2` deserializes cleanly.
+    //    and `system.estimate` works on `simulate` + numeric MIST `version: 1.2` deserializes cleanly.
     let sf = e.ok(
         "population.sample-fraction",
         json!({
@@ -1126,8 +1126,8 @@ fn spiral_model_inline_pop_inline_psf_fits_wcs_numeric_version_and_zero_artifact
     assert!(sf["result"]["brightest_apparent_mag"].as_f64().unwrap().is_finite());
     assert!(sf["result"]["frac_num_brighter_than_limit"].as_f64().unwrap() <= sf["result"]["sample_fraction"]["frac_num_sampled"].as_f64().unwrap() + 1e-12);
 
-    let est = e.ok("system.estimate", json!({ "operation": "simulate.run", "request": artpop_service::ops::system::example("simulate.run") }));
-    assert_eq!(est["result"]["image_pixels"], 800 * 800);
+    let est = e.ok("system.estimate", json!({ "operation": "simulate", "request": artpop_service::ops::system::example("simulate") }));
+    assert_eq!(est["result"]["image_pixels"], 512 * 384);
     assert_eq!(est["result"]["num_bands"], 3);
 
     let v_num = e.ok("system.validate", json!({ "operation": "data.fetch", "request": { "photometric_system": "LSST", "version": 1.2 } }));
@@ -1260,7 +1260,7 @@ fn issue7_disk_model_subframe_grid_spiral_rgb_and_warning_dedup() {
                 "scale_radius": { "value": 4.0, "unit": "arcsec" },
                 "scale_height": { "value": 0.6, "unit": "arcsec" },
                 "inclination_deg": 90.0,
-                "theta": { "value": 0.0, "unit": "deg" },
+                "position_angle": { "value": 0.0, "unit": "deg" },
                 "vertical_profile": "sech2"
             },
             "geometry": { "width": 121, "height": 121, "pixel_scale_arcsec": 0.2 },
@@ -1399,7 +1399,7 @@ fn issue7_disk_model_subframe_grid_spiral_rgb_and_warning_dedup() {
                 { "image": obs_ids[2], "bandpass": "LSST_i" }
             ],
             "preset": "galaxy",
-            "white_balance": { "kind": "color", "mags": [0.95, 0.35, 0.0] },
+            "white_balance": { "kind": "color", "reference_magnitudes": [0.95, 0.35, 0.0] },
             "crop": { "x0": 30, "y0": 30, "width": 60, "height": 50 },
             "bit_depth": 16
         }),
@@ -1414,14 +1414,14 @@ fn issue7_disk_model_subframe_grid_spiral_rgb_and_warning_dedup() {
     assert!(listed["result"]["total_bytes"].as_u64().unwrap() > 0);
 
     // 6. Verify `source.compose` preserves per-child `star_index` ([0,1,0,1,2], not global [0,1,2,3,4])
-    //    and named `white_balance: {"kind": "color", "mags": {...}}` is order-independent in 3-band mode!
+    //    and named `white_balance: {"kind": "color", "reference_magnitudes": {...}}` is order-independent in 3-band mode!
     let inl_a = id(
         &e.ok(
             "source.build",
             json!({
                 "inline_stars": [
-                    { "x": 10.0, "y": 10.0, "mags": { "LSST_i": 20.0 } },
-                    { "x": 11.0, "y": 11.0, "mags": { "LSST_i": 21.0 } }
+                    { "x_pixel": 10.0, "y_pixel": 10.0, "apparent_magnitudes": { "LSST_i": 20.0 } },
+                    { "x_pixel": 11.0, "y_pixel": 11.0, "apparent_magnitudes": { "LSST_i": 21.0 } }
                 ],
                 "geometry": { "width": 31, "height": 31 }
             }),
@@ -1433,9 +1433,9 @@ fn issue7_disk_model_subframe_grid_spiral_rgb_and_warning_dedup() {
             "source.build",
             json!({
                 "inline_stars": [
-                    { "x": 12.0, "y": 12.0, "mags": { "LSST_i": 22.0 } },
-                    { "x": 13.0, "y": 13.0, "mags": { "LSST_i": 23.0 } },
-                    { "x": 14.0, "y": 14.0, "mags": { "LSST_i": 24.0 } }
+                    { "x_pixel": 12.0, "y_pixel": 12.0, "apparent_magnitudes": { "LSST_i": 22.0 } },
+                    { "x_pixel": 13.0, "y_pixel": 13.0, "apparent_magnitudes": { "LSST_i": 23.0 } },
+                    { "x_pixel": 14.0, "y_pixel": 14.0, "apparent_magnitudes": { "LSST_i": 24.0 } }
                 ],
                 "geometry": { "width": 31, "height": 31 }
             }),
@@ -1453,7 +1453,7 @@ fn issue7_disk_model_subframe_grid_spiral_rgb_and_warning_dedup() {
             "green": obs_ids[1],
             "blue": obs_ids[0],
             "preset": "galaxy",
-            "white_balance": { "kind": "color", "mags": { "LSST_g": 0.95, "LSST_r": 0.35, "LSST_i": 0.0 } }
+            "white_balance": { "kind": "color", "reference_magnitudes": { "LSST_g": 0.95, "LSST_r": 0.35, "LSST_i": 0.0 } }
         }),
     );
     let eff = &rgb_named_3band["result"]["diagnostics"]["effective_scales"];
@@ -2169,7 +2169,7 @@ fn efficiency_guardrails_schema_and_validate_notes() {
     assert!(!inst_zp["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "DEFAULT_IDEAL_EFFICIENCY"));
 
     // 2. Schema examples & exclusiveMinimum: 0.
-    let sch_sim = e.ok("system.schema", json!({ "operation": "simulate.run" }));
+    let sch_sim = e.ok("system.schema", json!({ "operation": "simulate" }));
     assert_eq!(sch_sim["result"]["example"]["instrument"]["efficiency"], json!(0.55));
     let sch_obs = e.ok("system.schema", json!({ "operation": "observe.artificial" }));
     assert_eq!(sch_obs["result"]["example"]["instrument"]["efficiency"], json!(0.55));
@@ -2238,7 +2238,7 @@ fn galaxy_preset_intrinsic_colors_and_overrides() {
             "source.build",
             json!({
                 "population": { "artifact_id": pop },
-                "spatial_model": { "kind": "sersic", "effective_radius": { "value": 120, "unit": "pc" }, "n": 0.9 },
+                "spatial_model": { "kind": "sersic", "effective_radius": { "value": 120, "unit": "pc" }, "sersic_index": 0.9 },
                 "geometry": { "width": 81, "height": 81, "pixel_scale_arcsec": 0.2 },
                 "execution": seed("000000000000e102")
             }),
@@ -2291,7 +2291,7 @@ fn galaxy_preset_intrinsic_colors_and_overrides() {
                 { "image": obs_ids[2], "bandpass": "LSST_i" }
             ],
             "preset": "galaxy",
-            "white_balance": { "kind": "percentile", "q": 99.0 }
+            "white_balance": { "kind": "percentile", "percentile": 99.0 }
         }),
     );
     assert_eq!(gal_pct["result"]["diagnostics"]["white_balance_applied"], true);
@@ -2334,7 +2334,7 @@ fn rgb_calibration_warnings_across_observations_convolved_fits_and_wb() {
             "source.build",
             json!({
                 "population": { "artifact_id": pop },
-                "spatial_model": { "kind": "sersic", "effective_radius": { "value": 120, "unit": "pc" }, "n": 0.9 },
+                "spatial_model": { "kind": "sersic", "effective_radius": { "value": 120, "unit": "pc" }, "sersic_index": 0.9 },
                 "geometry": { "width": 65, "height": 65, "pixel_scale_arcsec": 0.2 },
                 "execution": seed("000000000000e202")
             }),
@@ -2439,7 +2439,7 @@ fn rgb_calibration_warnings_across_observations_convolved_fits_and_wb() {
                 { "image": obs_z25, "bandpass": "LSST_i" }
             ],
             "preset": "galaxy",
-            "white_balance": { "kind": "region", "x": 5000.0, "y": 5000.0, "radius": 5.0 }
+            "white_balance": { "kind": "region", "x_pixel": 5000.0, "y_pixel": 5000.0, "radius_pixels": 5.0 }
         }),
     );
     let failed_codes: Vec<&str> = mixed_failed_wb["warnings"].as_array().unwrap().iter().filter_map(|w| w["code"].as_str()).collect();
@@ -2455,7 +2455,7 @@ fn rgb_calibration_warnings_across_observations_convolved_fits_and_wb() {
                 { "image": obs_z25, "bandpass": "LSST_i" }
             ],
             "preset": "galaxy",
-            "white_balance": { "kind": "color", "mags": [0.0, 0.0, 0.0] }
+            "white_balance": { "kind": "color", "reference_magnitudes": [0.0, 0.0, 0.0] }
         }),
     );
     assert!(mixed_color_wb["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "MIXED_BAND_ZEROPOINTS"));
@@ -2483,7 +2483,7 @@ fn rgb_calibration_warnings_across_observations_convolved_fits_and_wb() {
         &e.ok(
             "source.build",
             json!({
-                "inline_stars": { "magnitude_system": "Vega", "stars": [{ "x": 32.0, "y": 32.0, "mags": { "LSST_i": 20.0 } }] },
+                "inline_stars": { "magnitude_system": "Vega", "stars": [{ "x_pixel": 32.0, "y_pixel": 32.0, "apparent_magnitudes": { "LSST_i": 20.0 } }] },
                 "geometry": { "width": 65, "height": 65, "pixel_scale_arcsec": 0.2 }
             }),
         ),

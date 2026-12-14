@@ -1,6 +1,6 @@
-//! Optional sky context for either simulation entry point. The retained target
+//! Optional sky context for a simulation. The retained target
 //! stays reusable. The observation records the field recipe and any CSV digest.
-use super::catalog::{CatalogRequest, CatalogRow, SceneCsv};
+use super::catalog::{CatalogRequest, CatalogSource, SceneCsv};
 use super::image::{SmoothUnits, render_smooth_components};
 use super::simulate::ObservationSpec;
 use crate::{Ctx, codec::SourceData, store::Store, types::Geometry};
@@ -193,8 +193,8 @@ impl FieldSpec {
     }
 }
 
-fn catalog_request(g: &Geometry, rows: Option<Vec<CatalogRow>>, csv: Option<SceneCsv>) -> CatalogRequest {
-    CatalogRequest { geometry: g.clone(), rows, csv, magnitude_system: "AB".into(), outside: OutsidePolicy::RetainMarked }
+fn catalog_request(g: &Geometry, rows: Option<Vec<CatalogSource>>, csv: Option<SceneCsv>) -> CatalogRequest {
+    CatalogRequest { geometry: g.clone(), sources: rows, csv, magnitude_system: "AB".into(), outside: OutsidePolicy::RetainMarked }
 }
 
 // Inverse CDF for dN/dm proportional to 10^(slope*m).
@@ -203,7 +203,7 @@ fn magnitude(rng: &mut Stream, [lo, hi]: [f64; 2], slope: f64) -> f64 {
     hi + (floor + (1. - floor) * rng.uniform()).log10() / slope
 }
 
-fn galaxy(rng: &mut Stream, g: &Geometry, obs: &[ObservationSpec], waves: &[f64], range: [f64; 2]) -> CatalogRow {
+fn galaxy(rng: &mut Stream, g: &Geometry, obs: &[ObservationSpec], waves: &[f64], range: [f64; 2]) -> CatalogSource {
     let m = magnitude(rng, range, 0.32);
     let red = rng.uniform() < 0.32;
     let alpha = if red { 1.5 } else { 0.4 } + 0.45 * rng.normal();
@@ -211,14 +211,14 @@ fn galaxy(rng: &mut Stream, g: &Geometry, obs: &[ObservationSpec], waves: &[f64]
     let color = |nm: f64| alpha * (nm.min(1600.) / 750.).log10() - 1.4 * (nm.max(1600.) / 1600.).log10();
     let (x0, x1) = g.coordinates.frame(g.width);
     let (y0, y1) = g.coordinates.frame(g.height);
-    CatalogRow {
-        x: rng.uniform_range(x0, x1),
-        y: rng.uniform_range(y0, y1),
-        mags: obs.iter().zip(waves).map(|(o, &w)| (o.bandpass.clone(), m - 2.5 * color(w))).collect(),
-        r_eff_arcsec: (0.32 * 10f64.powf(-0.11 * (m - 24.) + 0.20 * rng.normal())).clamp(0.04, 2.5),
-        n: if red { rng.uniform_range(2., 4.) } else { rng.uniform_range(0.7, 1.5) },
-        q: rng.uniform_range(if red { 0.5 } else { 0.22 }, 1.),
-        theta_deg: rng.uniform_range(0., 180.),
+    CatalogSource::Sersic {
+        x_pixel: rng.uniform_range(x0, x1),
+        y_pixel: rng.uniform_range(y0, y1),
+        apparent_magnitudes: obs.iter().zip(waves).map(|(o, &w)| (o.bandpass.clone(), m - 2.5 * color(w))).collect(),
+        half_light_radius_arcsec: (0.32 * 10f64.powf(-0.11 * (m - 24.) + 0.20 * rng.normal())).clamp(0.04, 2.5),
+        sersic_index: if red { rng.uniform_range(2., 4.) } else { rng.uniform_range(0.7, 1.5) },
+        axis_ratio: rng.uniform_range(if red { 0.5 } else { 0.22 }, 1.),
+        position_angle_deg: rng.uniform_range(0., 180.),
     }
 }
 

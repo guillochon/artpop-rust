@@ -55,7 +55,7 @@ Results from 2026-10-12 are in [docs/evidence/](../docs/evidence/): [`e2e-rust-p
 
 ## Rust adapter
 
-`RustCli` in [`harness.py`](harness.py) runs `artpop-rust invoke OPERATION --input request.json --output-dir artifacts` and requires a single `status="completed"` envelope with exactly one artifact of the expected kind. Request files and raw stdout/stderr are kept for every call. Numeric comparisons always use exported FITS/CSV products. The adapter never falls back to Python.
+`RustCli` in [`harness.py`](harness.py) runs `artpop-rust invoke OPERATION --input request.json --artifact-dir artifacts` and requires a single `status="completed"` envelope with exactly one artifact of the expected kind. Request files and raw stdout/stderr are kept for every call. Numeric comparisons always use exported FITS/CSV products. The adapter never falls back to Python.
 
 Statistical thresholds are fixed in advance and conservative (p > 1e-8 for single tests, 6σ for scale realizations). Stochastic outputs are never compared sample-by-sample, because rust-v1 deliberately uses its own random streams.
 

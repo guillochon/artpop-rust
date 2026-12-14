@@ -3,11 +3,11 @@
 # requires-python = ">=3.11"
 # dependencies = []
 # ///
-"""Seeded galaxy morphology generator for native ``artpop-rust`` ``simulate.scene`` catalogs.
+"""Seeded galaxy morphology generator for native ``artpop-rust`` ``simulate`` catalogs.
 
-Turns simple observed galaxy catalog rows (``x, y, r_eff_arcsec, q, n, theta_deg, mags``,
+Turns simple observed galaxy catalog rows (``type, x_pixel, y_pixel, half_light_radius_arcsec, axis_ratio, sersic_index, position_angle_deg, apparent_magnitudes``,
 plus ``pixel_scale_arcsec`` and ordered blue-to-red bands) into physically interpretable
-multi-component ``simulate.scene`` CSV rows:
+multi-component ``simulate`` CSV rows:
 
 - **Disk + bulge** (with optional central bar and nuclear star cluster),
 - **Asymmetric logarithmic spiral arms** with feathery spurs and correlated blue
@@ -16,21 +16,21 @@ multi-component ``simulate.scene`` CSV rows:
   dark-lane contrast, and bifurcated midplanes for nearly edge-on disks),
 - **Early-type spheroids** (core + outer halo color gradients, optional S0 disk and GC halo),
 - **Irregular clumpy galaxies** and occasional **irregular companions**,
-- **Pass-through** for point sources (``r_eff_arcsec == 0``) and tiny unresolved objects.
+- **Pass-through** for point sources (``half_light_radius_arcsec == 0``) and tiny unresolved objects.
 
 Integrated flux is conserved to floating-point precision in every band for every input source. Component
-counts are smoothly bounded by apparent pixel size (``r_eff_arcsec / pixel_scale_arcsec``)
+counts are smoothly bounded by apparent pixel size (``half_light_radius_arcsec / pixel_scale_arcsec``)
 and deterministic from the seed. Zero external dependencies (Python 3.11+ stdlib only).
 
 CLI examples
 ------------
-Expand an inline JSON galaxy and write a native ``simulate.scene`` CSV:
+Expand an inline JSON galaxy and write a native ``simulate`` CSV:
 
     python3 galaxy_structure.py \\
-      --json '{"x":512,"y":454,"r_eff_arcsec":6.3,"q":0.74,"n":1.0,"theta_deg":29,"mags":{"F438W":14.5,"F555W":14.0,"F814W":13.5}}' \\
+      --json '{"type":"sersic","x_pixel":512,"y_pixel":454,"half_light_radius_arcsec":6.3,"axis_ratio":0.74,"sersic_index":1.0,"position_angle_deg":29,"apparent_magnitudes":{"F438W":14.5,"F555W":14.0,"F814W":13.5}}' \\
       --pixel-scale 0.04 --bands F438W,F555W,F814W --seed 42 --out spiral.csv
 
-Expand an existing ``simulate.scene`` or ``source.catalog`` JSON file (or ``field_galaxies.py`` CSV):
+Expand an existing ``simulate`` or ``source.catalog`` JSON file (or ``field_galaxies.py`` CSV):
 
     python3 galaxy_structure.py \\
       --input scene.json --pixel-scale 0.031 --bands F090W,F200W,F444W \\
@@ -61,7 +61,7 @@ import random
 import sys
 from typing import Any, Mapping, Sequence, TextIO
 
-BASE_COLUMNS: tuple[str, ...] = ("x", "y", "r_eff_arcsec", "n", "q", "theta_deg")
+BASE_COLUMNS: tuple[str, ...] = ("type", "x_pixel", "y_pixel", "half_light_radius_arcsec", "sersic_index", "axis_ratio", "position_angle_deg")
 MORPHOLOGIES: tuple[str, ...] = ("auto", "spiral", "disk", "elliptical", "irregular", "smooth")
 
 _LN10 = math.log(10.0)
@@ -72,7 +72,7 @@ _TWO_PI = 2.0 * math.pi
 class _Component:
     x: float
     y: float
-    r_eff_arcsec: float
+    half_light_radius_arcsec: float
     n: float
     q: float
     theta_deg: float
@@ -99,7 +99,7 @@ def _validate_bands(bands: Sequence[str]) -> list[str]:
         if not b:
             raise ValueError("Band names must be non-empty.")
         if any(ch in b for ch in ',\n\r"'):
-            raise ValueError(f"Band name {b!r} cannot be used as a numeric CSV column.")
+            raise ValueError(f"Band name {b!r} cannot be used as a CSV column.")
         if b in seen:
             raise ValueError(f"Duplicate band name: {b!r}")
         if b in BASE_COLUMNS:
@@ -121,42 +121,46 @@ def _validate_pixel_scale(pixel_scale_arcsec: float) -> float:
 def _normalize_row(row: Mapping[str, Any], bands: Sequence[str], index: int = 0) -> dict[str, Any]:
     if not isinstance(row, Mapping):
         raise ValueError(f"Row {index} must be a mapping/object.")
-    x = _require_finite(f"row[{index}].x", row.get("x"))
-    y = _require_finite(f"row[{index}].y", row.get("y"))
-    r_eff = _require_finite(f"row[{index}].r_eff_arcsec", row.get("r_eff_arcsec", 0.0))
+    x = _require_finite(f"row[{index}].x_pixel", row.get("x_pixel"))
+    y = _require_finite(f"row[{index}].y_pixel", row.get("y_pixel"))
+    r_eff = _require_finite(f"row[{index}].half_light_radius_arcsec", row.get("half_light_radius_arcsec", 0.0))
+    kind = row.get("type")
+    if kind not in ("sersic", "point_source") or (kind == "sersic") != (r_eff > 0):
+        raise ValueError(f"row[{index}] requires type sersic with positive radius or point_source without an extended profile.")
     if r_eff < 0.0:
-        raise ValueError(f"row[{index}].r_eff_arcsec must be >= 0, got {r_eff!r}")
-    n = _require_finite(f"row[{index}].n", row.get("n", 1.0))
-    q = _require_finite(f"row[{index}].q", row.get("q", 1.0))
-    theta_deg = _require_finite(f"row[{index}].theta_deg", row.get("theta_deg", 0.0))
+        raise ValueError(f"row[{index}].half_light_radius_arcsec must be >= 0, got {r_eff!r}")
+    n = _require_finite(f"row[{index}].sersic_index", row.get("sersic_index", 1.0))
+    q = _require_finite(f"row[{index}].axis_ratio", row.get("axis_ratio", 1.0))
+    theta_deg = _require_finite(f"row[{index}].position_angle_deg", row.get("position_angle_deg", 0.0))
     if r_eff > 0.0:
         if n <= 0.0:
-            raise ValueError(f"row[{index}].n must be positive for extended sources, got {n!r}")
+            raise ValueError(f"row[{index}].sersic_index must be positive for extended sources, got {n!r}")
         if not (0.05 <= q <= 1.0):
-            raise ValueError(f"row[{index}].q must lie in [0.05, 1], got {q!r}")
+            raise ValueError(f"row[{index}].axis_ratio must lie in [0.05, 1], got {q!r}")
     else:
         if n <= 0.0:
             n = 1.0
         if not (0.0 < q <= 1.0):
             q = 1.0
 
-    raw_mags = row.get("mags")
+    raw_mags = row.get("apparent_magnitudes")
     if not isinstance(raw_mags, Mapping):
-        raise ValueError(f"row[{index}].mags must be an object mapping band names to apparent magnitudes.")
+        raise ValueError(f"row[{index}].apparent_magnitudes must be an object mapping band names to apparent magnitudes.")
     mags: dict[str, float] = {}
     for b in bands:
         if b not in raw_mags:
-            raise ValueError(f"row[{index}].mags is missing band {b!r}.")
-        mags[b] = _require_finite(f"row[{index}].mags[{b!r}]", raw_mags[b])
+            raise ValueError(f"row[{index}].apparent_magnitudes is missing band {b!r}.")
+        mags[b] = _require_finite(f"row[{index}].apparent_magnitudes[{b!r}]", raw_mags[b])
 
     out: dict[str, Any] = {
-        "x": x,
-        "y": y,
-        "r_eff_arcsec": r_eff,
-        "n": n,
-        "q": q,
-        "theta_deg": theta_deg,
-        "mags": mags,
+        "type": kind,
+        "x_pixel": x,
+        "y_pixel": y,
+        "half_light_radius_arcsec": r_eff,
+        "sersic_index": n,
+        "axis_ratio": q,
+        "position_angle_deg": theta_deg,
+        "apparent_magnitudes": mags,
     }
     for opt in ("morphology", "seed", "arms", "winding", "bulge_frac", "bar", "dust", "companions"):
         if opt in row and row[opt] is not None:
@@ -241,12 +245,12 @@ def classify_morphology(
     min_r_eff_px: float = 1.5,
 ) -> str:
     """Classify an observed galaxy row into ``spiral``, ``elliptical``, ``irregular``, ``disk``, or ``smooth``."""
-    r_eff = float(row.get("r_eff_arcsec", 0.0))
+    r_eff = float(row.get("half_light_radius_arcsec", 0.0))
     if r_eff <= 0.0 or (r_eff / pixel_scale_arcsec) < min_r_eff_px:
         return "smooth"
-    n = float(row.get("n", 1.0))
-    q = float(row.get("q", 1.0))
-    color = _galaxy_color_index(row["mags"], bands)
+    n = float(row.get("sersic_index", 1.0))
+    q = float(row.get("axis_ratio", 1.0))
+    color = _galaxy_color_index(row["apparent_magnitudes"], bands)
     if n >= 2.45:
         return "elliptical"
     if n >= 2.15 and color > 1.35 and q > 0.55:
@@ -267,7 +271,7 @@ def integrated_mags(rows: Sequence[Mapping[str, Any]], bands: Sequence[str]) -> 
         raise ValueError("Cannot compute integrated magnitudes of an empty component list.")
     out: dict[str, float] = {}
     for b in band_list:
-        ms = [float(r["mags"][b]) if "mags" in r else float(r[b]) for r in rows]
+        ms = [float(r["apparent_magnitudes"][b]) if "apparent_magnitudes" in r else float(r[b]) for r in rows]
         m_min = min(ms)
         total = math.fsum(10.0 ** (-0.4 * (m - m_min)) for m in ms)
         out[b] = m_min - 2.5 * math.log10(total)
@@ -309,18 +313,18 @@ def _finalize_components(
 
     out: list[dict[str, Any]] = []
     for i, c in enumerate(kept):
-        r_eff = max(0.0, float(c.r_eff_arcsec))
+        r_eff = max(0.0, float(c.half_light_radius_arcsec))
         n_val = max(0.3, float(c.n)) if r_eff > 0.0 else 1.0
         q_val = _clamp(float(c.q), 0.05, 1.0) if r_eff > 0.0 else 1.0
         theta_val = _wrap_angle_180(float(c.theta_deg)) if r_eff > 0.0 else 0.0
         out.append({
-            "x": float(c.x),
-            "y": float(c.y),
-            "r_eff_arcsec": r_eff,
-            "n": n_val,
-            "q": q_val,
-            "theta_deg": theta_val,
-            "mags": {bands[k]: per_band_mags[k][i] for k in range(n_bands)},
+            "x_pixel": float(c.x),
+            "y_pixel": float(c.y),
+            "half_light_radius_arcsec": r_eff,
+            "sersic_index": n_val,
+            "axis_ratio": q_val,
+            "position_angle_deg": theta_val,
+            "apparent_magnitudes": {bands[k]: per_band_mags[k][i] for k in range(n_bands)},
         })
     return out
 
@@ -385,15 +389,15 @@ def _build_spiral(
     companions: bool,
     resolved_stars: bool,
 ) -> list[_Component]:
-    x0 = float(row["x"])
-    y0 = float(row["y"])
-    r_eff = float(row["r_eff_arcsec"])
-    n_in = float(row["n"])
-    q = float(row["q"])
-    theta_deg = float(row["theta_deg"])
+    x0 = float(row["x_pixel"])
+    y0 = float(row["y_pixel"])
+    r_eff = float(row["half_light_radius_arcsec"])
+    n_in = float(row["sersic_index"])
+    q = float(row["axis_ratio"])
+    theta_deg = float(row["position_angle_deg"])
     cos_t = math.cos(math.radians(theta_deg))
     sin_t = math.sin(math.radians(theta_deg))
-    color = _galaxy_color_index(row["mags"], bands)
+    color = _galaxy_color_index(row["apparent_magnitudes"], bands)
 
     budget = _spiral_budget(r_eff_px, detail, max_components)
     comps: list[_Component] = []
@@ -820,12 +824,12 @@ def _build_elliptical(
     companions: bool,
     resolved_stars: bool,
 ) -> list[_Component]:
-    x0 = float(row["x"])
-    y0 = float(row["y"])
-    r_eff = float(row["r_eff_arcsec"])
-    n_in = float(row["n"])
-    q = float(row["q"])
-    theta_deg = float(row["theta_deg"])
+    x0 = float(row["x_pixel"])
+    y0 = float(row["y_pixel"])
+    r_eff = float(row["half_light_radius_arcsec"])
+    n_in = float(row["sersic_index"])
+    q = float(row["axis_ratio"])
+    theta_deg = float(row["position_angle_deg"])
 
     comps: list[_Component] = []
     use_comp = bool(row.get("companions", companions))
@@ -898,11 +902,11 @@ def _build_irregular(
     companions: bool,
     resolved_stars: bool,
 ) -> list[_Component]:
-    x0 = float(row["x"])
-    y0 = float(row["y"])
-    r_eff = float(row["r_eff_arcsec"])
-    q = float(row["q"])
-    theta_deg = float(row["theta_deg"])
+    x0 = float(row["x_pixel"])
+    y0 = float(row["y_pixel"])
+    r_eff = float(row["half_light_radius_arcsec"])
+    q = float(row["axis_ratio"])
+    theta_deg = float(row["position_angle_deg"])
     cos_t = math.cos(math.radians(theta_deg))
     sin_t = math.sin(math.radians(theta_deg))
 
@@ -997,12 +1001,12 @@ def _build_disk(
     rng: random.Random,
     dust: bool,
 ) -> list[_Component]:
-    x0 = float(row["x"])
-    y0 = float(row["y"])
-    r_eff = float(row["r_eff_arcsec"])
-    n_in = float(row["n"])
-    q = float(row["q"])
-    theta_deg = float(row["theta_deg"])
+    x0 = float(row["x_pixel"])
+    y0 = float(row["y_pixel"])
+    r_eff = float(row["half_light_radius_arcsec"])
+    n_in = float(row["sersic_index"])
+    q = float(row["axis_ratio"])
+    theta_deg = float(row["position_angle_deg"])
     cos_t = math.cos(math.radians(theta_deg))
     sin_t = math.sin(math.radians(theta_deg))
 
@@ -1044,24 +1048,24 @@ def _expand_normalized(
     companions: bool,
     resolved_stars: bool,
 ) -> list[dict[str, Any]]:
-    r_eff = norm["r_eff_arcsec"]
+    r_eff = norm["half_light_radius_arcsec"]
     r_eff_px = r_eff / ps
     if r_eff <= 0.0 or r_eff_px < min_px or cap == 1 or morph == "smooth":
         return [{
-            "x": norm["x"],
-            "y": norm["y"],
-            "r_eff_arcsec": norm["r_eff_arcsec"],
-            "n": norm["n"],
-            "q": norm["q"],
-            "theta_deg": norm["theta_deg"],
-            "mags": dict(norm["mags"]),
+            "x_pixel": norm["x_pixel"],
+            "y_pixel": norm["y_pixel"],
+            "half_light_radius_arcsec": norm["half_light_radius_arcsec"],
+            "sersic_index": norm["sersic_index"],
+            "axis_ratio": norm["axis_ratio"],
+            "position_angle_deg": norm["position_angle_deg"],
+            "apparent_magnitudes": dict(norm["apparent_magnitudes"]),
         }]
 
     if morph == "auto":
         morph = classify_morphology(norm, pixel_scale_arcsec=ps, bands=band_list, rng=rng, min_r_eff_px=min_px)
 
     if morph == "smooth":
-        comps = [_Component(norm["x"], norm["y"], r_eff, norm["n"], norm["q"], norm["theta_deg"], 1.0)]
+        comps = [_Component(norm["x_pixel"], norm["y_pixel"], r_eff, norm["sersic_index"], norm["axis_ratio"], norm["position_angle_deg"], 1.0)]
     elif morph == "spiral":
         comps = _build_spiral(
             norm, pixel_scale=ps, bands=band_list, r_eff_px=r_eff_px, detail=detail_v,
@@ -1082,7 +1086,7 @@ def _expand_normalized(
     else:
         raise ValueError(f"Unsupported morphology {morph!r}")
 
-    return _finalize_components(comps, norm["mags"], band_list, cap)
+    return _finalize_components(comps, norm["apparent_magnitudes"], band_list, cap)
 
 
 def expand_galaxy(
@@ -1099,7 +1103,7 @@ def expand_galaxy(
     companions: bool = True,
     resolved_stars: bool = True,
 ) -> list[dict[str, Any]]:
-    """Expand a single observed galaxy catalog row into flux-conserving ``simulate.scene`` rows."""
+    """Expand a single observed galaxy catalog row into flux-conserving ``simulate`` rows."""
     ps = _validate_pixel_scale(pixel_scale_arcsec)
     band_list = _validate_bands(bands)
     detail_v = _require_finite("detail", detail)
@@ -1149,7 +1153,7 @@ def expand_catalog(
     companions: bool = True,
     resolved_stars: bool = True,
 ) -> list[dict[str, Any]]:
-    """Expand a sequence of observed catalog rows into a flat list of ``simulate.scene`` rows."""
+    """Expand a sequence of observed catalog rows into a flat list of ``simulate`` rows."""
     ps = _validate_pixel_scale(pixel_scale_arcsec)
     band_list = _validate_bands(bands)
     detail_v = _require_finite("detail", detail)
@@ -1200,20 +1204,21 @@ def write_scene_csv(
     bands: Sequence[str],
     out: Path | str | TextIO,
 ) -> int:
-    """Write native ``artpop-rust`` ``simulate.scene`` numeric CSV rows. Returns rows written."""
+    """Write native ``artpop-rust`` ``simulate`` CSV rows. Returns rows written."""
     band_list = _validate_bands(bands)
 
     def _emit(fh: TextIO) -> int:
         fh.write(",".join([*BASE_COLUMNS, *band_list]) + "\n")
         for r in rows:
-            mags = r["mags"]
+            mags = r["apparent_magnitudes"]
             vals = [
-                f"{float(r['x']):.9g}",
-                f"{float(r['y']):.9g}",
-                f"{float(r['r_eff_arcsec']):.9g}",
-                f"{float(r['n']):.9g}",
-                f"{float(r['q']):.9g}",
-                f"{float(r['theta_deg']):.9g}",
+                "sersic" if r["half_light_radius_arcsec"] > 0 else "point_source",
+                f"{float(r['x_pixel']):.9g}",
+                f"{float(r['y_pixel']):.9g}",
+                f"{float(r['half_light_radius_arcsec']):.9g}",
+                f"{float(r['sersic_index']):.9g}",
+                f"{float(r['axis_ratio']):.9g}",
+                f"{float(r['position_angle_deg']):.9g}",
                 *(f"{float(mags[b]):.12g}" for b in band_list),
             ]
             fh.write(",".join(vals) + "\n")
@@ -1236,10 +1241,10 @@ def load_input_catalog(
     """Extract ``(rows, ordered_bands, pixel_scale_arcsec, geometry)`` from supported JSON payloads.
 
     Accepted JSON shapes:
-    - a single row dict ``{"x": ..., "y": ..., "mags": {...}, ...}``,
+    - a single row dict ``{"type":"sersic","x_pixel": ..., "y_pixel": ..., "apparent_magnitudes": {...}, ...}``,
     - a list of row dicts ``[{...}, ...]``,
-    - a ``source.catalog`` / catalog wrapper ``{"rows": [...], "geometry": {...}, "pixel_scale_arcsec": ..., "bands": [...]}``,
-    - a full ``simulate.scene`` request ``{"source": {"rows": [...], "geometry": {...}}, "telescope": {"filters": [...]}, ...}``.
+    - a ``source.catalog`` / catalog wrapper ``{"sources": [...], "geometry": {...}, "pixel_scale_arcsec": ..., "bands": [...]}``,
+    - a full ``simulate`` request ``{"catalog": {"sources": [...], "geometry": {...}}, "telescope": {"filters": [...]}, ...}``.
     """
     geometry: dict[str, Any] | None = None
     inferred_ps: float | None = None
@@ -1249,11 +1254,11 @@ def load_input_catalog(
     if isinstance(payload, list):
         raw_rows = payload
     elif isinstance(payload, Mapping):
-        if "source" in payload and isinstance(payload["source"], Mapping):
-            src = payload["source"]
-            if "rows" not in src:
-                raise ValueError("Input simulate.scene JSON has no inline source.rows.")
-            raw_rows = src["rows"]
+        if "catalog" in payload and isinstance(payload["catalog"], Mapping):
+            src = payload["catalog"]
+            if "sources" not in src:
+                raise ValueError("Input simulate JSON has no inline catalog.sources.")
+            raw_rows = src["sources"]
             if isinstance(src.get("geometry"), Mapping):
                 geometry = dict(src["geometry"])
                 if "pixel_scale_arcsec" in geometry:
@@ -1263,8 +1268,8 @@ def load_input_catalog(
                 inferred_bands = [str(b) for b in tel["filters"]]
             elif isinstance(payload.get("observations"), list):
                 inferred_bands = [str(o["bandpass"]) for o in payload["observations"] if isinstance(o, Mapping) and "bandpass" in o]
-        elif "rows" in payload:
-            raw_rows = payload["rows"]
+        elif "sources" in payload:
+            raw_rows = payload["sources"]
             if isinstance(payload.get("geometry"), Mapping):
                 geometry = dict(payload["geometry"])
                 if "pixel_scale_arcsec" in geometry:
@@ -1273,10 +1278,10 @@ def load_input_catalog(
                 inferred_ps = payload["pixel_scale_arcsec"]
             if isinstance(payload.get("bands"), list):
                 inferred_bands = [str(b) for b in payload["bands"]]
-        elif "x" in payload and "y" in payload and "mags" in payload:
+        elif "x_pixel" in payload and "y_pixel" in payload and "apparent_magnitudes" in payload:
             raw_rows = [payload]
         else:
-            raise ValueError("JSON input must be a row object, list of rows, catalog object with 'rows', or simulate.scene request.")
+            raise ValueError("JSON input must be a row object, list of rows, catalog object with 'sources', or simulate request.")
     else:
         raise ValueError("JSON input must be an object or array.")
 
@@ -1288,7 +1293,7 @@ def load_input_catalog(
     elif inferred_bands:
         resolved_bands = _validate_bands(inferred_bands)
     else:
-        first_mags = raw_rows[0].get("mags") if isinstance(raw_rows[0], Mapping) else None
+        first_mags = raw_rows[0].get("apparent_magnitudes") if isinstance(raw_rows[0], Mapping) else None
         if not isinstance(first_mags, Mapping) or not first_mags:
             raise ValueError("Could not infer bands; pass --bands explicitly (ordered blue to red).")
         resolved_bands = _validate_bands(list(first_mags.keys()))
@@ -1307,7 +1312,7 @@ def load_csv_catalog(
     bands: Sequence[str],
     pixel_scale_arcsec: float,
 ) -> list[dict[str, Any]]:
-    """Load an observed numeric CSV catalog (such as ``field_galaxies.py`` output) into row dicts."""
+    """Load an observed CSV catalog (such as ``field_galaxies.py`` output) into row dicts."""
     band_list = _validate_bands(bands)
     _validate_pixel_scale(pixel_scale_arcsec)
     rows: list[dict[str, Any]] = []
@@ -1327,7 +1332,7 @@ def load_csv_catalog(
     fields = {f.strip() for f in reader.fieldnames if f}
     if "" in fields or len(fields) != len(reader.fieldnames):
         raise ValueError(f"CSV file {path} has duplicate or empty column names.")
-    for req in ("x", "y", *band_list):
+    for req in ("type", "x_pixel", "y_pixel", *band_list):
         if req not in fields:
             raise ValueError(f"CSV file {path} is missing required column {req!r}.")
     for idx, rec in enumerate(reader):
@@ -1335,13 +1340,14 @@ def load_csv_catalog(
             raise ValueError(f"CSV data row {idx + 1} has the wrong number of columns.")
         clean = {k.strip(): v.strip() for k, v in rec.items()}
         row = {
-            "x": float(clean["x"]),
-            "y": float(clean["y"]),
-            "r_eff_arcsec": float(clean["r_eff_arcsec"]) if clean.get("r_eff_arcsec") else 0.0,
-            "n": float(clean["n"]) if clean.get("n") else 1.0,
-            "q": float(clean["q"]) if clean.get("q") else 1.0,
-            "theta_deg": float(clean["theta_deg"]) if clean.get("theta_deg") else 0.0,
-            "mags": {b: float(clean[b]) for b in band_list},
+            "type": clean["type"],
+            "x_pixel": float(clean["x_pixel"]),
+            "y_pixel": float(clean["y_pixel"]),
+            "half_light_radius_arcsec": float(clean["half_light_radius_arcsec"]) if clean.get("half_light_radius_arcsec") else 0.0,
+            "sersic_index": float(clean["sersic_index"]) if clean.get("sersic_index") else 1.0,
+            "axis_ratio": float(clean["axis_ratio"]) if clean.get("axis_ratio") else 1.0,
+            "position_angle_deg": float(clean["position_angle_deg"]) if clean.get("position_angle_deg") else 0.0,
+            "apparent_magnitudes": {b: float(clean[b]) for b in band_list},
         }
         rows.append(_normalize_row(row, band_list, index=idx))
     if not rows:
@@ -1365,15 +1371,15 @@ def _build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description=(
             "Expand observed galaxy catalog rows into seeded, flux-conserving multi-component "
-            "native artpop-rust simulate.scene CSV rows."
+            "native artpop-rust simulate CSV rows."
         ),
     )
     src = p.add_mutually_exclusive_group()
     src.add_argument("--input", type=str, help="Input JSON or CSV catalog path, or '-' for JSON stdin.")
-    src.add_argument("--json", dest="inline_json", type=str, help="Inline JSON string (row, list of rows, catalog, or simulate.scene request).")
+    src.add_argument("--json", dest="inline_json", type=str, help="Inline JSON string (row, list of rows, catalog, or simulate request).")
     p.add_argument("--out", type=str, default=None, help="Output CSV path (omit or '-' to write CSV directly to stdout).")
     p.add_argument("--scene", action="store_true",
-                   help="With --out and a simulate.scene input, print the full request with the new CSV source.")
+                   help="With --out and a simulate input, print the full request with the new CSV source.")
     p.add_argument("--pixel-scale", type=float, default=None, help="Pixel scale in arcsec/pixel (overrides JSON geometry).")
     p.add_argument("--bands", action="append", help="Ordered blue-to-red band names (comma-separated or repeated).")
     p.add_argument("--seed", type=int, default=42, help="Master RNG seed (default: 42).")
@@ -1424,7 +1430,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         else:
             parser.error("provide --input PATH, --json STRING, or pipe JSON on stdin")
 
-        source = payload.get("source") if isinstance(payload, dict) else None
+        source = payload.get("catalog") if isinstance(payload, dict) else None
         catalog = source if isinstance(source, dict) else payload
         geometry = dict(geometry or {}, pixel_scale_arcsec=ps)
         if args.width is not None or args.height is not None:
@@ -1433,7 +1439,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             geometry.update(width=args.width, height=args.height)
         has_frame = "width" in geometry and "height" in geometry
         if args.scene and (not isinstance(source, dict) or not has_frame):
-            raise ValueError("--scene requires a simulate.scene request with inline rows and image dimensions.")
+            raise ValueError("--scene requires a simulate request with inline catalog.sources and image dimensions.")
 
         expanded = expand_catalog(
             rows,
@@ -1476,7 +1482,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         if key in catalog:
                             request[key] = catalog[key]
                 if args.scene:
-                    descriptor = {**payload, "source": request}
+                    descriptor = {**payload, "catalog": request}
                 else:
                     descriptor = {"schema_version": "1", **request}
             else:

@@ -262,7 +262,8 @@ fn process_peak_rss() -> Option<u64> {
     None
 }
 
-fn normalize_seed_input(input: &types::SeedInput) -> Result<String> {
+/// Resolve an integer, string or random seed to the canonical 16-digit form.
+pub fn normalize_seed_input(input: &types::SeedInput) -> Result<String> {
     match input {
         types::SeedInput::Integer(v) => Ok(format!("{v:016x}")),
         types::SeedInput::Text(raw) => {

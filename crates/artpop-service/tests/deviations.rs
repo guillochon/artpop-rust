@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 #[test]
 fn final_column_star_is_kept_by_default_and_dropped_by_legacy_bins() {
     let e = Env::new("hist-edges");
-    let cat = e.write("edge.csv", "x,y,m\n4,2,20\n0,0,20\n4.49,1,20\n");
+    let cat = e.write("edge.csv", "x_pixel,y_pixel,m\n4,2,20\n0,0,20\n4.49,1,20\n");
     let run = |conv: &str| -> Value {
         e.ok("image.histogram", json!({ "catalog": { "format": "csv", "path": cat, "magnitude_columns": { "b": "m" } }, "geometry": { "width": 5, "height": 5, "coordinates": conv } }))
     };
@@ -154,7 +154,7 @@ fn restricted_remnant_limit_cannot_subtract_mass() {
 #[test]
 fn expected_variance_is_nonnegative_even_when_observed_pixels_are_negative() {
     let e = Env::new("variance");
-    let cat = e.write("faint.csv", "x,y,i\n2,2,40\n");
+    let cat = e.write("faint.csv", "x_pixel,y_pixel,i\n2,2,40\n");
     let src = id(&e.ok("source.build", json!({ "catalog": { "format": "csv", "path": cat, "magnitude_columns": { "i": "i" }, "magnitude_system": "AB" }, "geometry": { "width": 25, "height": 25, "pixel_scale_arcsec": 0.2 } })), "source_artifact_id");
     let obs = e.ok(
         "observe.artificial",
@@ -174,7 +174,7 @@ fn expected_variance_is_nonnegative_even_when_observed_pixels_are_negative() {
 #[test]
 fn partly_invalid_positions_are_never_deposited() {
     let e = Env::new("invalid");
-    let cat = e.write("nan.csv", "x,y,i\n1,1,20\nnan,2,20\n3,nan,20\n");
+    let cat = e.write("nan.csv", "x_pixel,y_pixel,i\n1,1,20\nnan,2,20\n3,nan,20\n");
     let err = e.err(
         "source.build",
         json!({ "catalog": { "format": "csv", "path": cat, "magnitude_columns": { "i": "i" } }, "geometry": { "width": 5, "height": 5 } }),

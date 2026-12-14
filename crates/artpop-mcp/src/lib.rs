@@ -57,8 +57,7 @@ pub const CORE_OPERATIONS: &[&str] = &[
     "telescope.fetch",
     "psf.transform",
     "observe.ideal",
-    "simulate.run",
-    "simulate.scene",
+    "simulate",
     "image.preview",
     "image.rgb",
     "artifact.import",
@@ -148,7 +147,7 @@ fn cached_prompts() -> Vec<Prompt> {
     vec![
         Prompt::new(
             "simulate_galaxy",
-            Some("End-to-end guide to simulate a mock galaxy image (FITS + PNG preview) in one call via artpop_simulate_run."),
+            Some("End-to-end guide to simulate a mock galaxy image (FITS + PNG preview) in one call via artpop_simulate."),
             Some(vec![
                 PromptArgument::new("morphology").with_description("Spatial profile: sersic, plummer, or uniform (default: sersic)."),
                 PromptArgument::new("bands").with_description("Comma-separated filter bands, e.g. LSST_g,LSST_r,LSST_i."),
@@ -308,7 +307,7 @@ impl ServerHandler for ArtpopMcp {
         let id = def.id;
         let (env, inline_png) = tokio::task::spawn_blocking(move || {
             let env = svc.execute(id, args.clone());
-            let png = if env.status == "completed" && matches!(id, "image.preview" | "image.rgb" | "simulate.run") {
+            let png = if env.status == "completed" && matches!(id, "image.preview" | "image.rgb" | "simulate") {
                 let direct = env
                     .result
                     .as_ref()

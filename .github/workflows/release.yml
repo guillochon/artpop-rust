@@ -281,14 +281,14 @@ jobs:
 
           \`\`\`sh
           uvx artpop-rust@${TAG#v} simulate --help
-          uvx artpop-rust@${TAG#v} skill simulate-astro-object
+          uvx artpop-rust@${TAG#v} agent --help
           \`\`\`
 
           Or install globally:
 
           \`\`\`sh
           uv tool install artpop-rust==${TAG#v}
-          artpop-rust setup --help
+          artpop-rust --help
           \`\`\`
 
           ### Via \`curl | sh\` (standalone binary tarball with SHA-256 verification)
@@ -297,10 +297,10 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/${REPO}/${TAG}/install.sh | sh
           \`\`\`
 
-          Or pin this exact release and run setup immediately:
+          Or pin this exact release.
 
           \`\`\`sh
-          curl -fsSL https://raw.githubusercontent.com/${REPO}/${TAG}/install.sh | sh -s -- --version ${TAG} --setup
+          curl -fsSL https://raw.githubusercontent.com/${REPO}/${TAG}/install.sh | sh -s -- --version ${TAG}
           \`\`\`
 
           ### Checksums

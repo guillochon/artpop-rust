@@ -37,7 +37,7 @@ pub struct Reference {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extended_size_pixels: Option<usize>,
     /// Extra Gaussian sigma in final pixels, after resampling, extension and rotation.
-    #[serde(default, alias = "gaussian_blur_sigma_pixels", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blur_sigma_pixels: Option<f64>,
     /// Broaden to this FWHM in arcsec instead of specifying blur_sigma_pixels.
     /// Unweighted circular Gaussian core fit, fixed at the peak, no background,

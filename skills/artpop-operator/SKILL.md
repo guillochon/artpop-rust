@@ -1,9 +1,9 @@
 ---
 name: artpop-operator
-description: Set up or troubleshoot artpop-rust workspaces, MCP servers, offline data, batch processing, durable jobs and artifact storage.
+description: Troubleshoot artpop-rust, MCP servers, offline data, batch processing, durable jobs and artifact storage.
 ---
 
-Start with `artpop-rust --help` using the intended executable. Follow the relevant subcommand's help. Install the skills bundled with that executable. Preserve local edits and use a fresh workspace if a managed file conflicts.
+Start with `artpop-rust --help` using the intended executable. Follow the relevant subcommand's help. Work in a fresh output directory to preserve previous results.
 
 For MCP use the server's advertised tools and input schemas. Check `artpop-rust mcp --help` before changing discovery profiles. Keep the same data and artifact roots across calls. Use allowed file roots and keep protocol stdout clean.
 

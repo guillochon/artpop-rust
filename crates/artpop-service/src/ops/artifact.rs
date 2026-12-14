@@ -77,9 +77,9 @@ pub struct ImportRequest {
     #[serde(default)]
     pub geometry: Option<Geometry>,
     #[serde(default)]
-    pub x_column: Option<String>,
+    pub x_pixel_column: Option<String>,
     #[serde(default)]
-    pub y_column: Option<String>,
+    pub y_pixel_column: Option<String>,
 }
 
 pub fn import(ctx: &Ctx, req: ImportRequest) -> Result<OpOutput> {
@@ -106,8 +106,8 @@ pub fn import(ctx: &Ctx, req: ImportRequest) -> Result<OpOutput> {
             let g = req.geometry.clone().ok_or_else(|| Error::invalid("/geometry", "Positions need geometry."))?;
             let text = ctx.read_text(&req.path, "/path")?;
             let t = artpop_io::csv::parse(&text, None)?;
-            let x = t.require(req.x_column.as_deref().unwrap_or("x"), "/x_column")?.to_vec();
-            let y = t.require(req.y_column.as_deref().unwrap_or("y"), "/y_column")?.to_vec();
+            let x = t.require(req.x_pixel_column.as_deref().unwrap_or("x_pixel"), "/x_pixel_column")?.to_vec();
+            let y = t.require(req.y_pixel_column.as_deref().unwrap_or("y_pixel"), "/y_pixel_column")?.to_vec();
             let inside: Vec<bool> = x.iter().zip(&y).map(|(a, b)| g.coordinates.inside(*a, *b, g.width, g.height)).collect();
             let n = x.len();
             let p = Positions { x, y, inside, index: None, generated: n as u64 };
@@ -381,7 +381,7 @@ pub fn export(ctx: &Ctx, req: ExportRequest) -> Result<OpOutput> {
                     source = load_source_with(ctx, &req.artifact_id, "/artifact_id", &load)?;
                     let s = &source;
                     if n.is_empty() {
-                        n = vec!["x".into(), "y".into(), "inside".into()];
+                        n = vec!["x_pixel".into(), "y_pixel".into(), "inside".into()];
                         n.extend(s.bands.iter().cloned());
                     }
                     cols = n
@@ -389,8 +389,8 @@ pub fn export(ctx: &Ctx, req: ExportRequest) -> Result<OpOutput> {
                         .enumerate()
                         .map(|(i, c)| -> Result<Column<'_>> {
                             Ok(match c.as_str() {
-                                "x" => Column::f64s(&s.x[..]),
-                                "y" => Column::f64s(&s.y[..]),
+                                "x_pixel" => Column::f64s(&s.x[..]),
+                                "y_pixel" => Column::f64s(&s.y[..]),
                                 "inside" => Column::bools(&s.inside[..]),
                                 "component" => Column::u32s(&s.component[..]),
                                 "star_index" => Column::u64s(&s.star_index[..]),
@@ -415,19 +415,19 @@ pub fn export(ctx: &Ctx, req: ExportRequest) -> Result<OpOutput> {
                 "positions" => {
                     positions = load_positions(ctx, &req.artifact_id, "/artifact_id")?.0;
                     let p = &positions;
-                    let n = if req.columns.is_empty() { vec!["x".to_string(), "y".to_string()] } else { req.columns.clone() };
+                    let n = if req.columns.is_empty() { vec!["x_pixel".to_string(), "y_pixel".to_string()] } else { req.columns.clone() };
                     cols = n
                         .iter()
                         .enumerate()
                         .map(|(i, c)| -> Result<Column<'_>> {
                             Ok(match c.as_str() {
-                                "x" => Column::f64s(&p.x[..]),
-                                "y" => Column::f64s(&p.y[..]),
+                                "x_pixel" => Column::f64s(&p.x[..]),
+                                "y_pixel" => Column::f64s(&p.y[..]),
                                 "inside" => Column::bools(&p.inside[..]),
                                 "index" => Column::u64s(p.index_column()),
                                 other => {
                                     return Err(Error::invalid(&format!("/columns/{i}"), format!("Unknown positions column '{other}'."))
-                                        .with_details(json!({ "available": ["x", "y", "inside", "index"] })));
+                                        .with_details(json!({ "available": ["x_pixel", "y_pixel", "inside", "index"] })));
                                 }
                             })
                         })

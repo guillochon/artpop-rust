@@ -435,7 +435,7 @@ fn build() -> Vec<OperationDef> {
             PRODUCE,
             false,
             "moderate",
-            "Build one source from observed per-band magnitudes of point sources and Sérsic profiles (inline rows or numeric CSV). No isochrone required."
+            "Build one source from observed per-band magnitudes of point sources and Sérsic profiles (inline sources or CSV). No isochrone required."
         ),
         op!(
             "source.compose",
@@ -685,31 +685,19 @@ fn build() -> Vec<OperationDef> {
             "light",
             "Return an alias for an immutable artifact, optionally exporting a physical copy."
         ),
-        op!(
-            "simulate.scene",
-            simulate::SceneRequest,
-            simulate::scene,
-            SIMULATION,
-            true,
-            "heavy",
-            "Render a source artifact or inline observed catalog in multiple bands with optional field stars, background galaxies, dust, PSFs, noise and RGB/FITS output. Seed artificial observations and generated fields."
-        ),
         OperationDef {
-            // Estimates consume the resolved population directly, before a render plan exists.
+            handler: |ctx, v| simulate::run(ctx, crate::parse_request(v, "")?),
             validate: |v| {
-                let mut req: simulate::RunRequest = crate::parse_request(v, "")?;
+                let mut req: simulate::SimulationRequest = crate::parse_request(v, "")?;
                 req.bind_filters()?;
-                Ok(serde_json::to_value(req).unwrap_or(Value::Null))
+                Ok(json!(req))
             },
-            ..op!(
-                "simulate.run",
-                simulate::RunRequest,
-                simulate::run,
-                SIMULATION,
-                true,
-                "heavy",
-                "Render a stellar population, optional field layers, telescope optics and one or more observations with exports."
-            )
+            id: "simulate",
+            summary: "Render a stellar population with a spatial model, an observed catalog, or a saved source. Use a telescope preset or manual observations. Exports include simulation.json for replay.",
+            effects: SIMULATION,
+            stochastic: true,
+            cost: "heavy",
+            schema: || serde_json::to_value(schemars::schema_for!(simulate::SimulationRequest)).unwrap(),
         },
         op!(
             "job.submit",

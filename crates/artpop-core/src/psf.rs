@@ -240,7 +240,7 @@ pub fn kernel(profile: &Profile, width: usize, height: usize, opts: &KernelOptio
 /// Separable 1D Gaussian blur of a 2D image (zero-filled boundary).
 pub fn gaussian_blur(img: &Image, sigma_pix: f64) -> Result<Image> {
     if !sigma_pix.is_finite() || sigma_pix < 0.0 {
-        return Err(Error::invalid("/gaussian_blur_sigma_pixels", "Gaussian blur sigma must be finite and nonnegative."));
+        return Err(Error::invalid("/blur_sigma_pixels", "Gaussian blur sigma must be finite and nonnegative."));
     }
     // Below this threshold even the nearest off-center tap rounds to
     // zero. Squaring a subnormal sigma would make the center weight NaN.
@@ -248,7 +248,7 @@ pub fn gaussian_blur(img: &Image, sigma_pix: f64) -> Result<Image> {
         return Ok(img.clone());
     }
     if sigma_pix > img.width.max(img.height) as f64 {
-        return Err(Error::invalid("/gaussian_blur_sigma_pixels", "Blur sigma exceeds the PSF extent."));
+        return Err(Error::invalid("/blur_sigma_pixels", "Blur sigma exceeds the PSF extent."));
     }
     let rad = (5.0 * sigma_pix).ceil().max(3.0) as usize;
     let mut k1 = vec![0.0f64; 2 * rad + 1];

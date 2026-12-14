@@ -224,8 +224,8 @@ pub fn histogram(ctx: &Ctx, req: HistogramRequest) -> Result<OpOutput> {
         let g = req.geometry.clone().ok_or_else(|| Error::invalid("/geometry", "A catalog histogram needs geometry."))?;
         let text = ctx.read_text(&cat.path, "/catalog/path")?;
         let t = artpop_io::csv::parse(&text, crate::types::delimiter(&cat.delimiter, "/catalog/delimiter")?).map_err(|e| e.under("/catalog"))?;
-        xs = t.require(&cat.x_column, "/catalog/x_column")?.to_vec();
-        ys = t.require(&cat.y_column, "/catalog/y_column")?.to_vec();
+        xs = t.require(&cat.x_pixel_column, "/catalog/x_pixel_column")?.to_vec();
+        ys = t.require(&cat.y_pixel_column, "/catalog/y_pixel_column")?.to_vec();
         let (w, u) = match &req.weights {
             WeightSpec::Unit => (None, "count".to_string()),
             WeightSpec::Column { column } => (Some(t.require(column, "/weights/column")?.to_vec()), column.clone()),
@@ -888,7 +888,7 @@ pub struct RgbRequest {
     pub options: RgbOverrideFields,
 }
 
-/// Shared override resolution for `image.rgb` and `simulate.run.outputs.rgb`.
+/// Shared override resolution for `image.rgb` and `simulate.outputs.rgb`.
 ///
 /// Guarantees identical disable semantics (`0.0` disables optional thresholds/strengths;
 /// `disable_white_balance` / `disable_tame_halos` disable preset defaults) and prevents a
@@ -903,6 +903,7 @@ pub struct RgbOverrideFields {
     /// `x = max(0, L - black_sigma * sigma_L)` where `L = sum_k w_k * (I_k * eff_scale_k - minimum)` via
     /// `lum = asinh(x * Q / stretch) / Q`, then optional soft highlight roll-off (`knee + (1 - knee) * tanh((lum - knee)/(1 - knee))` for `lum > knee`), clamped to `[0, 1]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "asinh_softening")]
     pub q: Option<f64>,
     /// Asinh linear stretch scale (default 5; presets enable `auto_stretch` when omitted). Smaller `stretch` brightens faint emission (`display_sky_rms_dn ~= 255 / (stretch / sigma_L)`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1183,7 +1184,7 @@ fn infer_known_sky_sigma(loaded: &LoadedImage, plane: Option<&str>) -> Option<f6
 }
 
 /// Lightweight per-band photometric calibration descriptor shared across `image.rgb`,
-/// `simulate.run`, and the direct `artpop-rust rgb` CLI.
+/// `simulate`, and the direct `artpop-rust rgb` CLI.
 #[derive(Debug, Clone, Default)]
 pub struct RgbBandCalibration {
     pub plane: Option<String>,
@@ -1280,7 +1281,7 @@ impl RgbBandCalibration {
 }
 
 /// Collect post-render RGB warnings (skipped WB/PSF, variance inputs, and calibration mismatches)
-/// consistently across `image.rgb`, `simulate.run`, and `artpop-rust rgb`.
+/// consistently across `image.rgb`, `simulate`, and `artpop-rust rgb`.
 ///
 /// Calibration checks run after rendering using `diag.white_balance_applied` (so failed data-driven
 /// WB still surfaces calibration problems, and fixed physical-SED `WhiteBalance::Color` — which
@@ -1526,7 +1527,7 @@ pub fn rgb(ctx: &Ctx, req: RgbRequest) -> Result<OpOutput> {
         "channels": rendered.channels_meta,
         "preset": req.preset,
         "scales": req.scales,
-        "q": rendered.diag.resolved_q,
+        "asinh_softening": rendered.diag.resolved_q,
         "stretch": rendered.diag.resolved_stretch,
         "minimum": req.options.minimum,
         "advanced": rendered.adv,

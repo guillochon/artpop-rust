@@ -27,14 +27,15 @@ app="$tmp/env/bin/artpop-rust"
 mkdir "$tmp/smoke"
 cd "$tmp/smoke"
 export HOME="$PWD" ARTPOP_HOME="$PWD" ARTPOP_DATA_DIR="$PWD/data" ARTPOP_ARTIFACT_DIR="$PWD/store"
-"$app" --offline skill simulate-astro-object > SKILL.md
+"$app" --offline agent skills simulate-astro-object > SKILL.md
 test -s SKILL.md
 "$app" --offline telescope list --get /result/bands/0/instrument
 "$app" --offline simulate --help
-"$app" --offline simulate plan --help
-test "$("$app" --offline simulate plan "M13 observed with Roman WFI" --get /command)" = "simulate plan"
-"$app" --offline simulate scene --help outputs.rgb.preset
-"$app" --offline example simulate.scene > scene.json
-"$app" --offline simulate scene --input scene.json --get /result/rgb_path
+"$app" --offline agent simulate "M13 observed with Roman WFI" > brief.md
+grep -q "simulate --help" brief.md
+"$app" --offline simulate --help outputs.rgb.preset
+"$app" --offline simulate --example stars-and-galaxies-from-photometry | "$app" --offline simulate --get /result/rgb_path
+"$app" --offline simulate output/simulation.json --override outputs.directory=./replay
+cmp output/scene.png replay/scene.png
 python3 -c 'from pathlib import Path; assert Path("output/scene.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")'
 echo "Installed package smoke test passed"

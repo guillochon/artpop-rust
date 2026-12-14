@@ -21,11 +21,12 @@ pub fn capabilities(ctx: &Ctx, req: CapabilitiesRequest) -> Result<OpOutput> {
         .iter()
         .filter(|d| req.domain.as_deref().is_none_or(|x| d.domain() == x))
         .map(|d| {
-            let (domain, action) = d.id.split_once('.').unwrap_or((d.id, ""));
+            let command = d.id.replace('.', " ");
+            let input = if d.id == "simulate" { "REQUEST.json" } else { "--input REQUEST.json" };
             json!({
                 "operation": d.id,
                 "mcp_tool": d.mcp_name(),
-                "cli": format!("artpop-rust {domain} {action} --input REQUEST.json"),
+                "cli": format!("artpop-rust {command} {input}"),
                 "summary": d.summary,
                 "effects": d.effects,
                 "stochastic": d.stochastic,
@@ -99,10 +100,50 @@ pub fn schema(_ctx: &Ctx, req: SchemaRequest) -> Result<OpOutput> {
     ))
 }
 
+pub struct SimulationExample {
+    pub name: &'static str,
+    pub purpose: &'static str,
+    pub data: &'static str,
+    json: &'static str,
+}
+
+impl SimulationExample {
+    pub fn request(&self) -> Value {
+        serde_json::from_str(self.json).expect("tested bundled simulation")
+    }
+}
+
+// Keep names, help and the packaged files together. The first entry is the
+// offline template returned by system.schema and the MCP schema resource.
+macro_rules! simulation {
+    ($name:literal, $purpose:literal, $data:literal) => {
+        SimulationExample { name: $name, purpose: $purpose, data: $data, json: include_str!(concat!("../../../../examples/simulations/", $name, ".json")) }
+    };
+}
+pub const SIMULATIONS: &[SimulationExample] = &[
+    simulation!(
+        "stars-and-galaxies-from-photometry",
+        "Render point sources and Sérsic components from measured positions and magnitudes.",
+        "Offline, no downloads."
+    ),
+    simulation!(
+        "globular-cluster-with-roman-wfi",
+        "Model a dense old cluster with a King profile and detector optics.",
+        "Requires Roman MIST data and reference PSFs."
+    ),
+    simulation!(
+        "dwarf-galaxy-from-stellar-population",
+        "Sample a metal-poor population with a Sérsic profile and unresolved light.",
+        "Requires LSST MIST data."
+    ),
+    simulation!("deep-field-with-background-galaxies", "Add generated foreground stars and background galaxies to a measured field.", "Offline, no downloads."),
+    simulation!("open-cluster-with-rubin-lsst", "Combine a Plummer cluster with foreground extinction and a Galactic field.", "Requires LSST MIST data."),
+];
+
 /// Only promise no-setup execution for examples exercised in offline CI.
 pub fn example_kind(id: &str) -> &'static str {
     match id {
-        "simulate.scene"
+        "simulate"
         | "source.catalog"
         | "imf.evaluate"
         | "imf.integrate"
@@ -117,7 +158,7 @@ pub fn example_kind(id: &str) -> &'static str {
 }
 
 /// Request templates for discovery (used by `system.schema`, CLI
-/// `--help`, `artpop-rust example`, and MCP schema resources).
+/// `--help`, `--example`, and MCP schema resources).
 pub fn example(id: &str) -> Value {
     let seed = json!({ "seed": "000000000000002a" });
     match id {
@@ -183,22 +224,22 @@ pub fn example(id: &str) -> Value {
         "source.build" => json!({
             "schema_version": "1",
             "population": { "artifact_id": "sha256:..." },
-            "spatial_model": { "kind": "sersic", "effective_radius": { "value": 250, "unit": "pc" }, "n": 0.8, "ellipticity": 0.3, "theta": { "value": 135, "unit": "deg" } },
+            "spatial_model": { "kind": "sersic", "effective_radius": { "value": 250, "unit": "pc" }, "sersic_index": 0.8, "ellipticity": 0.3, "position_angle": { "value": 135, "unit": "deg" } },
             "geometry": { "width": 701, "height": 701, "pixel_scale_arcsec": 0.2 },
             "execution": seed
         }),
         "source.catalog" => {
-            let mut catalog = example("simulate.scene")["source"].take();
+            let mut catalog = example("simulate")["catalog"].take();
             catalog["schema_version"] = json!("1");
             catalog
         }
-        "simulate.scene" => include_str!("../../../../examples/simulate-scene.json").parse().unwrap(),
+        "simulate" => SIMULATIONS[0].request(),
         "source.compose" => json!({
             "schema_version": "1",
             "sources": [{ "artifact_id": "sha256:..." }, { "artifact_id": "sha256:..." }]
         }),
         "source.inspect" => json!({ "schema_version": "1", "artifact_id": "sha256:..." }),
-        "source.query" => json!({ "schema_version": "1", "artifact_id": "sha256:...", "columns": ["x", "y", "LSST_i"], "page": { "limit": 10 } }),
+        "source.query" => json!({ "schema_version": "1", "artifact_id": "sha256:...", "columns": ["x_pixel", "y_pixel", "LSST_i"], "page": { "limit": 10 } }),
         "spatial.grid-build" => json!({ "schema_version": "1", "weights_yx": [[0, 1], [2, 3]], "width": 2, "height": 2 }),
         "spatial.sample" => {
             json!({ "schema_version": "1", "distribution": { "kind": "uniform" }, "count": 100000, "geometry": { "width": 501, "height": 501 }, "execution": seed })
@@ -275,35 +316,6 @@ pub fn example(id: &str) -> Value {
             "execution": seed
         }),
         "observation.inspect" => json!({ "schema_version": "1", "artifact_id": "sha256:...", "statistics": true }),
-        "simulate.run" => json!({
-            "schema_version": "1",
-            "population": {
-                "isochrone": { "kind": "mist", "version": "2.5", "rotation": 0.4, "alpha_enhancement": 0.0, "log_age_yr": 10.0, "feh": -1.2, "photometric_systems": ["LSST"], "magnitude_system": "AB" },
-                "normalization": { "kind": "current_mass", "value": 1e6, "unit": "Msun" },
-                "imf": { "kind": "kroupa" },
-                "distance": { "value": 5, "unit": "Mpc" },
-                "mag_limit": { "magnitude": 28.5, "band": "LSST_i" }
-            },
-            "source": {
-                "spatial_model": { "kind": "sersic", "effective_radius": { "value": 250, "unit": "pc" }, "n": 0.8, "ellipticity": 0.3, "theta": { "value": 135, "unit": "deg" } },
-                "geometry": { "width": 800, "height": 800, "pixel_scale_arcsec": 0.2 }
-            },
-            "psf": { "kind": "moffat", "fwhm": { "value": 0.73, "unit": "arcsec" }, "width": 35, "height": 35 },
-            "instrument": { "kind": "physical", "photometric_systems": ["LSST"], "diameter": { "value": 6.4, "unit": "m" }, "efficiency": 0.55, "read_noise_electrons": 5.0 },
-            "observations": [
-                { "bandpass": "LSST_g", "exposure_s": 900, "sky_sb_mag_arcsec2": 22.2 },
-                { "bandpass": "LSST_r", "exposure_s": 900, "sky_sb_mag_arcsec2": 21.2 },
-                { "bandpass": "LSST_i", "exposure_s": 900, "sky_sb_mag_arcsec2": 20.4 }
-            ],
-            "render": { "kind": "artificial", "boundary": "fill", "output_zpt": 27.0 },
-            "outputs": {
-                "directory": "./output",
-                "retain": [],
-                "overwrite": true,
-                "rgb": { "filename": "composite.png", "preset": "galaxy", "max_size": 1200 }
-            },
-            "execution": seed
-        }),
         "artifact.list" => json!({ "schema_version": "1" }),
         "artifact.inspect" => json!({ "schema_version": "1", "artifact_id": "sha256:..." }),
         "artifact.import" => json!({ "schema_version": "1", "format": "fits", "path": "image.fits" }),
@@ -320,7 +332,9 @@ pub fn example(id: &str) -> Value {
         "population.surface-density" => {
             json!({"schema_version":"1","surface_brightness":23., "mean_mag":5.,"distance":{"value":5.,"unit":"Mpc"},"pixel_scale_arcsec":0.2})
         }
-        "spatial.evaluate" => json!({"schema_version":"1","model":{"kind":"plummer","x0":0.,"y0":0.,"amplitude":1.,"scale_radius":2.},"x":[0.,1.],"y":[0.,0.]}),
+        "spatial.evaluate" => {
+            json!({"schema_version":"1","model":{"kind":"plummer","x_pixel":0.,"y_pixel":0.,"amplitude":1.,"scale_radius_pixels":2.},"x_pixels":[0.,1.],"y_pixels":[0.,0.]})
+        }
         _ => json!({ "schema_version": "1" }),
     }
 }
@@ -367,15 +381,15 @@ pub fn validate(ctx: &Ctx, mut req: ValidateRequest) -> Result<OpOutput> {
             catalog.scan(&nested, exec.max_stars, exec.max_memory_bytes, true, true).map_err(|e| e.under("/request"))?;
         }
         "source.build" => super::source::preflight(&nested, crate::parse_request(resolved.clone(), "/request")?).map_err(|e| e.under("/request"))?,
-        "simulate.run" | "simulate.scene" => {
-            plan = super::simulate::preflight(&nested, d.id, resolved.clone(), super::simulate::Action::Validate).map_err(|e| e.under("/request"))?;
+        "simulate" => {
+            plan = super::simulate::preflight(&nested, resolved.clone(), super::simulate::Action::Validate).map_err(|e| e.under("/request"))?;
         }
         _ => {}
     }
     let mut warnings = Vec::new();
     let needs_seed = match d.id {
         // Simulation preflight has already resolved the actual stochastic stages.
-        "simulate.run" | "simulate.scene" => false,
+        "simulate" => false,
         "population.build" => resolved["resolved"] != false,
         "source.build" => resolved.get("uniform_surface_brightness").is_some() || resolved.get("population").is_some_and(|p| p["resolved"] != false),
         _ => d.stochastic,
@@ -501,7 +515,7 @@ pub fn estimate(ctx: &Ctx, mut req: EstimateRequest) -> Result<OpOutput> {
     let (obj, exec) = ctx.svc.prepare(req.request).map_err(|e| e.under("/request"))?;
     let resolved = (d.validate)(Value::Object(obj)).map_err(|e| e.under("/request"))?;
     let mut est = json!({ "operation": d.id, "cost": d.cost, "stochastic": d.stochastic });
-    if matches!(d.id, "simulate.run" | "simulate.scene") {
+    if matches!(d.id, "simulate") {
         let nested = Ctx {
             svc: ctx.svc,
             exec: exec.clone(),
@@ -510,7 +524,7 @@ pub fn estimate(ctx: &Ctx, mut req: EstimateRequest) -> Result<OpOutput> {
             seed_used: Default::default(),
             data_ids: Default::default(),
         };
-        let summary = super::simulate::preflight(&nested, d.id, resolved.clone(), super::simulate::Action::Estimate).map_err(|e| e.under("/request"))?;
+        let summary = super::simulate::preflight(&nested, resolved.clone(), super::simulate::Action::Estimate).map_err(|e| e.under("/request"))?;
         ctx.warnings.borrow_mut().extend(nested.warnings.into_inner());
         ctx.data_ids.borrow_mut().extend(nested.data_ids.into_inner());
         if let Value::Object(fields) = summary {
@@ -587,7 +601,7 @@ pub fn estimate(ctx: &Ctx, mut req: EstimateRequest) -> Result<OpOutput> {
                 est["image_bytes"] = json!(image_bytes(w, h, 1));
             }
         }
-        "simulate.run" => {
+        "simulate" => {
             est["note"] =
                 json!("Star deposition uses bounded chunks. Allow additional memory for catalogs, sampling grids, optics, images and retained outputs.");
         }

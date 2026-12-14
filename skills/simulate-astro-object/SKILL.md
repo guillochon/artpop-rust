@@ -1,25 +1,14 @@
 ---
 name: simulate-astro-object
-description: Create synthetic telescope images and stellar populations with artpop-rust from physical parameters or observed photometry. Use for new simulations, including requests for calibrated science images.
+description: Simulate stellar populations and telescope images from physical parameters or observed photometry. Use for a new render, including calibrated science images.
 ---
 
-## Choose the model
+Carry the request through to a verified image. Use the same executable throughout. Start with `artpop-rust simulate --help` and adapt the closest example in a fresh directory. Discover specialized guidance with `artpop-rust agent skills` and load only what you need.
 
-Use the same executable for discovery and rendering. Start with `artpop-rust simulate --help`. Choose an advertised action that fits the evidence.
+For named targets look up physical parameters and cite sources. Preserve measured positions, apparent magnitudes, bands and units when supplied. Otherwise choose a stellar population, spatial profile and field of view. Explain any unsupported physics before substituting a model.
 
-- With measured positions and apparent magnitudes, preserve the catalog, bands and units.
-- With age, composition, distance and luminosity or mass, use population synthesis. Check model coverage and download size first.
+Use the field help for configuration details. Check detector, filters and optics via `artpop-rust telescope --help`. Validate and estimate before rendering. Check `artpop-rust data --help` for missing model grids. Fetch only the required compositions within the allowed download budget.
 
-If no action fits, explain the limitation before changing the physical model.
+Render with a fixed seed. Inspect the PNG, warnings, framing, sampling, captured flux and clipping. Refine and rerender as needed. Preserve calibrated planes for measurements. Report interpolation uncertainty, illustrative choices and material limitations.
 
-## Build the request
-
-Follow the action help command printed by the CLI. Treat its example as a template and supply missing inputs. For nested options, use the field lookup printed in help or inspect the relevant part of the schema. Find other operations through `artpop-rust operations --help`. Check each additional command with `--help` before using it. Look up supported instruments and filters only as needed. Reuse discoveries within the task.
-
-## Verify the result
-
-Use `artpop-rust system --help` to find validation and cost checks. Then make a small seeded render in a fresh directory. Check warnings, field coverage, captured flux and clipping. Test finer sampling for compact sources. Inspect the preview while preserving calibrated planes.
-
-If interpolation aligns rows instead of matching evolutionary points, or extrapolates the tail, compare adjacent grids and report the uncertainty.
-
-Return the requested files, request and seed. Identify illustrative inputs and material scientific limitations.
+Return the PNG and replay configuration with the seed, assumptions and any requested science products.

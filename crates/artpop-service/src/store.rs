@@ -11,7 +11,7 @@
 //! member in the same artifact so calibrated images and expected-variance
 //! planes occupy zero extra disk space and zero extra RAM until streamed or
 //! materialized. A bounded in-process LRU cache accelerates multi-step
-//! `mcp serve`, `batch`, and `simulate.run` sessions with zero redundant I/O.
+//! `mcp serve`, `batch`, and `simulate` sessions with zero redundant I/O.
 
 use artpop_core::error::{Error, ErrorCode, Result};
 use serde::{Deserialize, Serialize};

@@ -231,7 +231,7 @@ fn render_recipe(
     Ok(Rendered { point_edge_signal: edge, image: img, stats, smooth, convolution, inputs, timings })
 }
 
-/// In-memory output returned to `simulate.run` so FITS/PNG exports can run
+/// In-memory output returned to `simulate` so FITS/PNG exports can run
 /// directly from RAM without re-reading artifacts from disk.
 pub struct InMemoryObservation {
     pub output: OpOutput,

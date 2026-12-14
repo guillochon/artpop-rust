@@ -315,8 +315,8 @@ pub fn positions_bundle(p: Positions, geometry: &Geometry, extra: Value) -> (Val
     {
         members.push(Member::u64("index", index));
     }
-    members.push(Member::f64_owned("x", p.x, vec![n], Some("pixel")));
-    members.push(Member::f64_owned("y", p.y, vec![n], Some("pixel")));
+    members.push(Member::f64_owned("x_pixel", p.x, vec![n], Some("pixel")));
+    members.push(Member::f64_owned("y_pixel", p.y, vec![n], Some("pixel")));
     (meta, members)
 }
 
@@ -327,7 +327,7 @@ pub fn load_positions(ctx: &Ctx, id: &str, pointer: &str) -> Result<(Positions, 
         let pos = recipe.materialize(&prep, &geom)?;
         return Ok((pos, geom));
     }
-    let mut xy = l.f64s_many(&["x".into(), "y".into()])?.into_iter();
+    let mut xy = l.f64s_many(&["x_pixel".into(), "y_pixel".into()])?.into_iter();
     let (x, y) = (xy.next().unwrap(), xy.next().unwrap());
     let index = if l.has("index") { Some(l.u64s("index")?) } else { None };
     let inside = if l.has("inside") { l.bools("inside")? } else { vec![true; x.len()] };
@@ -340,13 +340,17 @@ pub fn load_positions(ctx: &Ctx, id: &str, pointer: &str) -> Result<(Positions, 
 
 // ---------------------------------------------------------------- source
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SmoothProfile {
     Sersic {
+        #[serde(rename = "half_light_radius_arcsec")]
         r_eff_arcsec: f64,
+        #[serde(rename = "sersic_index")]
         n: f64,
+        #[serde(rename = "ellipticity")]
         ellip: f64,
+        #[serde(rename = "position_angle_rad")]
         theta_rad: f64,
     },
     Plummer {
@@ -355,13 +359,16 @@ pub enum SmoothProfile {
     King {
         core_radius_arcsec: f64,
         tidal_radius_arcsec: f64,
+        #[serde(rename = "ellipticity")]
         ellip: f64,
+        #[serde(rename = "position_angle_rad")]
         theta_rad: f64,
     },
     Disk {
         scale_radius_arcsec: f64,
         scale_height_arcsec: f64,
         inclination_deg: f64,
+        #[serde(rename = "position_angle_rad")]
         theta_rad: f64,
         #[serde(default)]
         vertical_profile: artpop_core::spatial::VerticalProfile,
@@ -460,8 +467,8 @@ pub fn source_bundle(s: SourceData) -> (Value, Vec<Member>) {
         "provenance": s.provenance,
     });
     let n = s.x.len();
-    members.push(Member::f64_owned("x", s.x, vec![n], Some("pixel")));
-    members.push(Member::f64_owned("y", s.y, vec![n], Some("pixel")));
+    members.push(Member::f64_owned("x_pixel", s.x, vec![n], Some("pixel")));
+    members.push(Member::f64_owned("y_pixel", s.y, vec![n], Some("pixel")));
     for (b, col) in s.bands.iter().zip(s.mags) {
         members.push(Member::f64_owned(&format!("mag:{b}"), col, vec![n], Some("mag")));
     }
@@ -533,7 +540,7 @@ pub(crate) fn read_source_columns(l: &Loaded, load: &SourceLoad) -> Result<Sourc
     // Unknown requested bands are simply not loaded; handlers report them at
     // their own request pointer.
     let wanted: Vec<bool> = bands.iter().map(|b| load.bands.as_ref().is_none_or(|w| w.iter().any(|q| artpop_core::filters::bands_match(b, q)))).collect();
-    let mut names = vec!["x".to_string(), "y".to_string()];
+    let mut names = vec!["x_pixel".to_string(), "y_pixel".to_string()];
     names.extend(bands.iter().zip(&wanted).filter(|(_, w)| **w).map(|(b, _)| format!("mag:{b}")));
     let mut cols = l.f64s_many(&names)?.into_iter();
     let x = cols.next().unwrap();

@@ -8,7 +8,7 @@
     "add_remnants": true
   },
   "source": {
-    "spatial_model": { "kind": "sersic", "effective_radius": { "value": 250, "unit": "pc" }, "n": 0.8, "ellipticity": 0.3, "theta": { "value": 135, "unit": "deg" } },
+    "spatial_model": { "kind": "sersic", "effective_radius": { "value": 250, "unit": "pc" }, "sersic_index": 0.8, "ellipticity": 0.3, "position_angle": { "value": 135, "unit": "deg" } },
     "geometry": { "width": 701, "height": 701, "pixel_scale_arcsec": 0.2 }
   },
   "psf": { "kind": "moffat", "fwhm": { "value": 0.6, "unit": "arcsec" }, "width": 41, "height": 41 },

@@ -73,21 +73,62 @@ pub enum VerticalProfile {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Model {
     /// Astropy `Sersic2D` (pixel units, theta counterclockwise in radians).
-    Sersic { x0: f64, y0: f64, amplitude: f64, r_eff: f64, n: f64, ellip: f64, theta: f64 },
+    Sersic {
+        #[serde(rename = "x_pixel")]
+        x0: f64,
+        #[serde(rename = "y_pixel")]
+        y0: f64,
+        amplitude: f64,
+        #[serde(rename = "half_light_radius_pixels")]
+        r_eff: f64,
+        #[serde(rename = "sersic_index")]
+        n: f64,
+        #[serde(rename = "ellipticity")]
+        ellip: f64,
+        #[serde(rename = "position_angle_rad")]
+        theta: f64,
+    },
     /// ArtPop `Plummer2D`: `A / (1 + (r/a)^2)^2`.
-    Plummer { x0: f64, y0: f64, amplitude: f64, scale_radius: f64 },
+    Plummer {
+        #[serde(rename = "x_pixel")]
+        x0: f64,
+        #[serde(rename = "y_pixel")]
+        y0: f64,
+        amplitude: f64,
+        #[serde(rename = "scale_radius_pixels")]
+        scale_radius: f64,
+    },
     /// Empirical King (1962) profile normalized to `amplitude` at `r = 0`, zero for `r >= tidal_radius`.
-    King { x0: f64, y0: f64, amplitude: f64, core_radius: f64, tidal_radius: f64, ellip: f64, theta: f64 },
+    King {
+        #[serde(rename = "x_pixel")]
+        x0: f64,
+        #[serde(rename = "y_pixel")]
+        y0: f64,
+        amplitude: f64,
+        #[serde(rename = "core_radius_pixels")]
+        core_radius: f64,
+        #[serde(rename = "tidal_radius_pixels")]
+        tidal_radius: f64,
+        #[serde(rename = "ellipticity")]
+        ellip: f64,
+        #[serde(rename = "position_angle_rad")]
+        theta: f64,
+    },
     /// 3D axisymmetric exponential-radial × vertical thick disk projected at `inclination_deg`
     /// (`0` = face-on, `90` = edge-on; `theta` is major-axis PA counterclockwise from +x in radians).
     /// `amplitude` is the face-on central surface brightness (total flux `2 * pi * scale_radius^2 * amplitude` at every inclination).
     Disk {
+        #[serde(rename = "x_pixel")]
         x0: f64,
+        #[serde(rename = "y_pixel")]
         y0: f64,
         amplitude: f64,
+        #[serde(rename = "scale_radius_pixels")]
         scale_radius: f64,
+        #[serde(rename = "scale_height_pixels")]
         scale_height: f64,
         inclination_deg: f64,
+        #[serde(rename = "position_angle_rad")]
         theta: f64,
         #[serde(default)]
         vertical_profile: VerticalProfile,
@@ -95,19 +136,42 @@ pub enum Model {
     /// Constant surface brightness.
     Constant { amplitude: f64 },
     /// Astropy `Ring2D`: amplitude for `r_in <= r <= r_in + width`.
-    Ring { x0: f64, y0: f64, amplitude: f64, r_in: f64, width: f64 },
-    /// Circular Gaussian.
-    Gaussian { x0: f64, y0: f64, amplitude: f64, sigma: f64 },
-    /// Exponential logarithmic-spiral disk (pixel units, `theta` counterclockwise in radians).
-    Spiral {
+    Ring {
+        #[serde(rename = "x_pixel")]
         x0: f64,
+        #[serde(rename = "y_pixel")]
         y0: f64,
         amplitude: f64,
+        #[serde(rename = "inner_radius_pixels")]
+        r_in: f64,
+        #[serde(rename = "width_pixels")]
+        width: f64,
+    },
+    /// Circular Gaussian.
+    Gaussian {
+        #[serde(rename = "x_pixel")]
+        x0: f64,
+        #[serde(rename = "y_pixel")]
+        y0: f64,
+        amplitude: f64,
+        #[serde(rename = "sigma_pixels")]
+        sigma: f64,
+    },
+    /// Exponential logarithmic-spiral disk (pixel units, `theta` counterclockwise in radians).
+    Spiral {
+        #[serde(rename = "x_pixel")]
+        x0: f64,
+        #[serde(rename = "y_pixel")]
+        y0: f64,
+        amplitude: f64,
+        #[serde(rename = "scale_radius_pixels")]
         scale_radius: f64,
         arms: usize,
         pitch_deg: f64,
         arm_contrast: f64,
+        #[serde(rename = "ellipticity")]
         ellip: f64,
+        #[serde(rename = "position_angle_rad")]
         theta: f64,
         #[serde(default)]
         inner_taper: f64,
@@ -115,6 +179,7 @@ pub enum Model {
         clumpiness: f64,
         /// Optional smooth circular truncation radius in units of `scale_radius` (`0` = untapered).
         #[serde(default)]
+        #[serde(rename = "outer_radius_pixels")]
         outer_radius: f64,
         /// Optional radius (in units of `scale_radius`) inside which spiral arm modulation smoothly fades to zero (`0` = disabled).
         #[serde(default)]
@@ -255,15 +320,15 @@ impl Model {
         match self {
             Model::Sersic { x0, y0, amplitude, r_eff, n, ellip, theta } => {
                 finite(&[("x0", *x0), ("y0", *y0), ("amplitude", *amplitude), ("r_eff", *r_eff), ("n", *n), ("ellip", *ellip), ("theta", *theta)])?;
-                crate::error::require_positive(*n, &format!("{path}/n"), "Sersic index")?;
-                crate::error::require_positive(*r_eff, &format!("{path}/r_eff"), "Effective radius")?;
+                crate::error::require_positive(*n, &format!("{path}/sersic_index"), "Sersic index")?;
+                crate::error::require_positive(*r_eff, &format!("{path}/half_light_radius_pixels"), "Effective radius")?;
                 if !(0.0..1.0).contains(ellip) {
-                    return Err(Error::invalid(&format!("{path}/ellip"), "Ellipticity must satisfy 0 <= ellip < 1."));
+                    return Err(Error::invalid(&format!("{path}/ellipticity"), "Ellipticity must satisfy 0 <= ellip < 1."));
                 }
             }
             Model::Plummer { x0, y0, amplitude, scale_radius } => {
                 finite(&[("x0", *x0), ("y0", *y0), ("amplitude", *amplitude)])?;
-                crate::error::require_positive(*scale_radius, &format!("{path}/scale_radius"), "Scale radius")?;
+                crate::error::require_positive(*scale_radius, &format!("{path}/scale_radius_pixels"), "Scale radius")?;
             }
             Model::King { x0, y0, amplitude, core_radius, tidal_radius, ellip, theta } => {
                 finite(&[
@@ -275,13 +340,13 @@ impl Model {
                     ("ellip", *ellip),
                     ("theta", *theta),
                 ])?;
-                crate::error::require_positive(*core_radius, &format!("{path}/core_radius"), "King core radius")?;
-                crate::error::require_positive(*tidal_radius, &format!("{path}/tidal_radius"), "King tidal radius")?;
+                crate::error::require_positive(*core_radius, &format!("{path}/core_radius_pixels"), "King core radius")?;
+                crate::error::require_positive(*tidal_radius, &format!("{path}/tidal_radius_pixels"), "King tidal radius")?;
                 if *tidal_radius <= *core_radius {
-                    return Err(Error::invalid(&format!("{path}/tidal_radius"), "King tidal_radius must exceed core_radius."));
+                    return Err(Error::invalid(&format!("{path}/tidal_radius_pixels"), "King tidal_radius must exceed core_radius."));
                 }
                 if !(0.0..1.0).contains(ellip) {
-                    return Err(Error::invalid(&format!("{path}/ellip"), "Ellipticity must satisfy 0 <= ellip < 1."));
+                    return Err(Error::invalid(&format!("{path}/ellipticity"), "Ellipticity must satisfy 0 <= ellip < 1."));
                 }
             }
             Model::Disk { x0, y0, amplitude, scale_radius, scale_height, inclination_deg, theta, .. } => {
@@ -294,8 +359,8 @@ impl Model {
                     ("inclination_deg", *inclination_deg),
                     ("theta", *theta),
                 ])?;
-                crate::error::require_positive(*scale_radius, &format!("{path}/scale_radius"), "Disk scale_radius")?;
-                crate::error::require_positive(*scale_height, &format!("{path}/scale_height"), "Disk scale_height")?;
+                crate::error::require_positive(*scale_radius, &format!("{path}/scale_radius_pixels"), "Disk scale_radius")?;
+                crate::error::require_positive(*scale_height, &format!("{path}/scale_height_pixels"), "Disk scale_height")?;
                 if !(0.0..=90.0).contains(inclination_deg) {
                     return Err(Error::invalid(&format!("{path}/inclination_deg"), "Disk inclination_deg must lie in [0, 90]."));
                 }
@@ -303,12 +368,12 @@ impl Model {
             Model::Constant { amplitude } => finite(&[("amplitude", *amplitude)])?,
             Model::Ring { x0, y0, amplitude, r_in, width } => {
                 finite(&[("x0", *x0), ("y0", *y0), ("amplitude", *amplitude)])?;
-                crate::error::require_nonnegative(*r_in, &format!("{path}/r_in"), "Inner radius")?;
-                crate::error::require_positive(*width, &format!("{path}/width"), "Ring width")?;
+                crate::error::require_nonnegative(*r_in, &format!("{path}/inner_radius_pixels"), "Inner radius")?;
+                crate::error::require_positive(*width, &format!("{path}/width_pixels"), "Ring width")?;
             }
             Model::Gaussian { x0, y0, amplitude, sigma } => {
                 finite(&[("x0", *x0), ("y0", *y0), ("amplitude", *amplitude)])?;
-                crate::error::require_positive(*sigma, &format!("{path}/sigma"), "Gaussian sigma")?;
+                crate::error::require_positive(*sigma, &format!("{path}/sigma_pixels"), "Gaussian sigma")?;
             }
             Model::Spiral {
                 x0,
@@ -341,7 +406,7 @@ impl Model {
                     ("arm_start_radius", *arm_start_radius),
                     ("flocculence", *flocculence),
                 ])?;
-                crate::error::require_positive(*scale_radius, &format!("{path}/scale_radius"), "Spiral scale_radius")?;
+                crate::error::require_positive(*scale_radius, &format!("{path}/scale_radius_pixels"), "Spiral scale_radius")?;
                 if *arms == 0 || *arms > 12 {
                     return Err(Error::invalid(&format!("{path}/arms"), "Spiral arms must be between 1 and 12."));
                 }
@@ -352,7 +417,7 @@ impl Model {
                     return Err(Error::invalid(&format!("{path}/arm_contrast"), "Spiral arm_contrast must lie in [0, 1]."));
                 }
                 if !(0.0..1.0).contains(ellip) {
-                    return Err(Error::invalid(&format!("{path}/ellip"), "Ellipticity must satisfy 0 <= ellip < 1."));
+                    return Err(Error::invalid(&format!("{path}/ellipticity"), "Ellipticity must satisfy 0 <= ellip < 1."));
                 }
                 if *inner_taper < 0.0 {
                     return Err(Error::invalid(&format!("{path}/inner_taper"), "Spiral inner_taper must be nonnegative."));
@@ -361,7 +426,7 @@ impl Model {
                     return Err(Error::invalid(&format!("{path}/clumpiness"), "Spiral clumpiness must be nonnegative."));
                 }
                 if *outer_radius < 0.0 {
-                    return Err(Error::invalid(&format!("{path}/outer_radius"), "Spiral outer_radius must be nonnegative."));
+                    return Err(Error::invalid(&format!("{path}/outer_radius_pixels"), "Spiral outer_radius must be nonnegative."));
                 }
                 if *arm_start_radius < 0.0 {
                     return Err(Error::invalid(&format!("{path}/arm_start_radius"), "Spiral arm_start_radius must be nonnegative."));
@@ -1418,7 +1483,7 @@ pub struct WeightGrid {
 
 pub fn checked_pixels(width: usize, height: usize, max_pixels: u64) -> Result<usize> {
     if width == 0 || height == 0 {
-        return Err(Error::invalid("/width", "Grid dimensions must be positive."));
+        return Err(Error::invalid("/width_pixels", "Grid dimensions must be positive."));
     }
     let p = (width as u64).checked_mul(height as u64).ok_or_else(|| Error::new(ErrorCode::ResourceLimit, "Grid size overflows."))?;
     if p > max_pixels {
@@ -1790,7 +1855,7 @@ pub fn sample_plummer(
     policy: OutsidePolicy,
     draws: Draws,
 ) -> Result<Positions> {
-    crate::error::require_positive(scale_radius_pix, "/scale_radius", "Plummer scale radius")?;
+    crate::error::require_positive(scale_radius_pix, "/scale_radius_pixels", "Plummer scale radius")?;
     let (cx, cy) = match coords {
         Coordinates::PixelCentersV1 => coords.model_center(image.0, image.1),
         Coordinates::ArtPop012 => (image.0 as f64 / 2.0, image.1 as f64 / 2.0),
@@ -1939,10 +2004,10 @@ pub fn sample_king(
     policy: OutsidePolicy,
     draws: Draws,
 ) -> Result<Positions> {
-    crate::error::require_positive(core_radius_pix, "/core_radius", "King core radius")?;
-    crate::error::require_positive(tidal_radius_pix, "/tidal_radius", "King tidal radius")?;
+    crate::error::require_positive(core_radius_pix, "/core_radius_pixels", "King core radius")?;
+    crate::error::require_positive(tidal_radius_pix, "/tidal_radius_pixels", "King tidal radius")?;
     if tidal_radius_pix <= core_radius_pix {
-        return Err(Error::invalid("/tidal_radius", "King tidal_radius must exceed core_radius."));
+        return Err(Error::invalid("/tidal_radius_pixels", "King tidal_radius must exceed core_radius."));
     }
     if !(0.0..1.0).contains(&ellip) {
         return Err(Error::invalid("/ellipticity", "Ellipticity must satisfy 0 <= ellipticity < 1."));
@@ -2038,8 +2103,8 @@ pub fn sample_disk(
     policy: OutsidePolicy,
     draws: Draws,
 ) -> Result<Positions> {
-    crate::error::require_positive(scale_radius_pix, "/scale_radius", "Disk scale radius")?;
-    crate::error::require_positive(scale_height_pix, "/scale_height", "Disk scale height")?;
+    crate::error::require_positive(scale_radius_pix, "/scale_radius_pixels", "Disk scale radius")?;
+    crate::error::require_positive(scale_height_pix, "/scale_height_pixels", "Disk scale height")?;
     if !(0.0..=90.0).contains(&inclination_deg) {
         return Err(Error::invalid("/inclination_deg", "Disk inclination_deg must lie in [0, 90]."));
     }

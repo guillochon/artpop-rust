@@ -386,9 +386,9 @@ pub struct CatalogInput {
     pub format: TableFormat,
     pub path: String,
     #[serde(default = "x_col")]
-    pub x_column: String,
+    pub x_pixel_column: String,
     #[serde(default = "y_col")]
-    pub y_column: String,
+    pub y_pixel_column: String,
     /// Band name -> column name.
     #[serde(default)]
     pub magnitude_columns: IndexMap<String, String>,
@@ -402,11 +402,11 @@ pub struct CatalogInput {
 }
 
 fn x_col() -> String {
-    "x".into()
+    "x_pixel".into()
 }
 
 fn y_col() -> String {
-    "y".into()
+    "y_pixel".into()
 }
 
 pub fn delimiter(d: &Option<String>, pointer: &str) -> Result<Option<artpop_io::csv::Delimiter>> {
@@ -418,4 +418,10 @@ pub fn delimiter(d: &Option<String>, pointer: &str) -> Result<Option<artpop_io::
         Some(s) if s.chars().count() == 1 => Some(Delimiter::Char(s.chars().next().unwrap())),
         Some(_) => return Err(Error::invalid(pointer, "Delimiter must be ',', 'whitespace', or a single character.")),
     })
+}
+
+/// A discriminator field may be omitted, but explicit null must fail just
+/// like it does in the schema's exclusive input alternatives.
+pub(crate) fn present_field<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
 }

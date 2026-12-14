@@ -25,8 +25,10 @@ pub struct EvaluateRequest {
     /// Model in pixel units.
     pub model: Model,
     #[serde(default)]
+    #[serde(rename = "x_pixels")]
     pub x: Vec<f64>,
     #[serde(default)]
+    #[serde(rename = "y_pixels")]
     pub y: Vec<f64>,
     /// Evaluate on integer pixels of this grid and store an image artifact.
     #[serde(default)]
@@ -54,10 +56,10 @@ pub fn evaluate(ctx: &Ctx, req: EvaluateRequest) -> Result<OpOutput> {
         return Ok(OpOutput::new(json!({ "image_artifact_id": r.artifact_id, "sum": img.sum(), "min": min, "max": max })).with(r));
     }
     if req.x.len() != req.y.len() || req.x.is_empty() {
-        return Err(Error::new(ErrorCode::ShapeMismatch, "Give equal-length, nonempty x and y (or a grid).").at("/x"));
+        return Err(Error::new(ErrorCode::ShapeMismatch, "Give equal-length, nonempty x and y (or a grid).").at("/x_pixels"));
     }
     if req.x.len() > ctx.config().limits.max_inline_values {
-        return Err(Error::new(ErrorCode::ResourceLimit, "Too many points for an inline request; use grid.").at("/x"));
+        return Err(Error::new(ErrorCode::ResourceLimit, "Too many points for an inline request; use grid.").at("/x_pixels"));
     }
     let v: Vec<Value> = req.x.iter().zip(&req.y).map(|(x, y)| artpop_core::error::finite_or_null(m.eval(*x, *y))).collect();
     Ok(OpOutput::new(json!({ "values": v })))

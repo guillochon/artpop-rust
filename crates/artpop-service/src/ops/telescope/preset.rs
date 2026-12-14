@@ -72,7 +72,7 @@ pub struct Preset {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extended_size_pixels: Option<usize>,
     /// Additional Gaussian sigma in output pixels, scalar or partial filter map.
-    #[serde(default, alias = "gaussian_blur_sigma_pixels", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blur_sigma_pixels: Option<BandValue>,
     /// Broaden to a Gaussian core FWHM in arcsec, scalar or partial filter map.
     /// Mutually exclusive with blur_sigma_pixels. Omitted bands remain unchanged.
@@ -176,7 +176,7 @@ impl Preset {
         if let Some(inline) = &mut source.inline_stars {
             for i in 0..inline.stars.len() {
                 let path = inline.star_pointer("/source/inline_stars", i);
-                expand_map(&mut inline.stars[i].mags, &format!("{path}/mags"))?;
+                expand_map(&mut inline.stars[i].mags, &format!("{path}/apparent_magnitudes"))?;
             }
         }
         Ok(())

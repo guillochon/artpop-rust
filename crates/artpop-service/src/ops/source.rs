@@ -53,11 +53,13 @@ pub enum SpatialModelSpec {
     /// Sérsic profile. Only discrete stars need a square grid of side `2 ceil(r_eff_pix * num_effective_radii) + 1`.
     Sersic {
         effective_radius: Quantity,
+        #[serde(rename = "sersic_index")]
         n: f64,
         #[serde(default)]
         ellipticity: f64,
         /// Counterclockwise from +x.
         #[serde(default = "zero_deg")]
+        #[serde(rename = "position_angle")]
         theta: Quantity,
         #[serde(default = "ten")]
         num_effective_radii: f64,
@@ -78,6 +80,7 @@ pub enum SpatialModelSpec {
         ellipticity: f64,
         /// Counterclockwise from +x.
         #[serde(default = "zero_deg")]
+        #[serde(rename = "position_angle")]
         theta: Quantity,
     },
     /// 3D axisymmetric exponential-radial × vertical thick disk projected at `inclination_deg`
@@ -92,6 +95,7 @@ pub enum SpatialModelSpec {
         inclination_deg: f64,
         /// Major-axis position angle counterclockwise from +x (default `0 deg`).
         #[serde(default = "zero_deg")]
+        #[serde(rename = "position_angle")]
         theta: Quantity,
         /// Vertical profile: `sech2` (isothermal `sech^2(z / h_z)`, default) or `exponential` (`exp(-|z| / h_z)`).
         #[serde(default)]
@@ -114,6 +118,7 @@ pub enum SpatialModelSpec {
         ellipticity: f64,
         /// Position angle counterclockwise from +x (default `0 deg`).
         #[serde(default = "zero_deg")]
+        #[serde(rename = "position_angle")]
         theta: Quantity,
         /// Inner bulge cutout suppression radius in units of `scale_radius` (default `0.15`; `0` disables).
         #[serde(default = "taper015")]
@@ -184,14 +189,17 @@ pub struct UniformSurfaceBrightness {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct InlineStar {
+    #[serde(rename = "x_pixel")]
     pub x: f64,
+    #[serde(rename = "y_pixel")]
     pub y: f64,
     /// Apparent magnitude per band.
+    #[serde(rename = "apparent_magnitudes")]
     pub mags: IndexMap<String, f64>,
 }
 
 /// Inline foreground/field star list.
-/// Accepts either a bare list `[{"x": 100, "y": 100, "mags": {"F062": 12.0}}]`
+/// Accepts either a bare list `[{"x_pixel": 100, "y_pixel": 100, "apparent_magnitudes": {"F062": 12.0}}]`
 /// or an object `{"stars": [...], "magnitude_system": "AB"}`.
 #[derive(Debug, Clone, Serialize)]
 pub struct InlineStarsInput {
@@ -222,7 +230,7 @@ impl<'de> Deserialize<'de> for InlineStarsInput {
         impl<'de> serde::de::Visitor<'de> for Vis {
             type Value = InlineStarsInput;
             fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("an array `[{x, y, mags}]` or `{\"stars\": [{x, y, mags}], \"magnitude_system\": \"AB\"}` object")
+                f.write_str("an array `[{x_pixel, y_pixel, apparent_magnitudes}]` or `{\"stars\": [{x_pixel, y_pixel, apparent_magnitudes}], \"magnitude_system\": \"AB\"}` object")
             }
             fn visit_seq<A: serde::de::SeqAccess<'de>>(self, seq: A) -> std::result::Result<Self::Value, A::Error> {
                 let stars = Vec::<InlineStar>::deserialize(serde::de::value::SeqAccessDeserializer::new(seq))?;
@@ -245,7 +253,7 @@ impl JsonSchema for InlineStarsInput {
     fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
         let star_schema = generator.subschema_for::<InlineStar>();
         schemars::json_schema!({
-            "description": "Inline star list: either a bare array `[{x, y, mags}]` or `{\"stars\": [{x, y, mags}], \"magnitude_system\": \"AB\"}`.",
+            "description": "Inline star list: either a bare array `[{x_pixel, y_pixel, apparent_magnitudes}]` or `{\"stars\": [{x_pixel, y_pixel, apparent_magnitudes}], \"magnitude_system\": \"AB\"}`.",
             "anyOf": [
                 { "type": "array", "items": star_schema },
                 {
@@ -288,7 +296,7 @@ pub struct BuildRequest {
     /// Positions and apparent magnitudes from a CSV table.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog: Option<CatalogInput>,
-    /// Small inline star list (`[{"x": 100.0, "y": 100.0, "mags": {"F062": 12.0}}]` or `{"stars": [...]}`), ideal for injecting bright foreground stars without a CSV file.
+    /// Small inline star list (`[{"x_pixel": 100.0, "y_pixel": 100.0, "apparent_magnitudes": {"F062": 12.0}}]` or `{"stars": [...]}`), ideal for injecting bright foreground stars without a CSV file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_stars: Option<InlineStarsInput>,
     /// A population artifact OR inline `population.build` specification to place with `spatial_model`.
@@ -574,7 +582,7 @@ fn resolve_king_radii(
     if !(0.0..1.0).contains(&ellipticity) {
         return Err(Error::invalid("/spatial_model/ellipticity", "Ellipticity must satisfy 0 <= ellipticity < 1."));
     }
-    let theta_rad = crate::units::angle_rad(theta, "/spatial_model/theta")?;
+    let theta_rad = crate::units::angle_rad(theta, "/spatial_model/position_angle")?;
     Ok((rc_arcsec, rt_arcsec, rc_arcsec / ps, rt_arcsec / ps, theta_rad))
 }
 
@@ -608,7 +616,7 @@ pub fn build_spatial_recipe(
             let ps = g.pixel_scale("/geometry")?;
             let r_arcsec = radius_arcsec(effective_radius, distance_pc, "/spatial_model/effective_radius")?;
             let r_pc = distance_pc.map(|d| r_arcsec * d / 206_264.806_247_096_36);
-            let theta_rad = crate::units::angle_rad(theta, "/spatial_model/theta")?;
+            let theta_rad = crate::units::angle_rad(theta, "/spatial_model/position_angle")?;
             let r_pix = r_arcsec / ps;
             let side = sersic_sampling_side(r_pix, *num_effective_radii, n > 0, ctx.exec.max_grid_pixels)?;
             // Validate Sersic parameters early (e.g. n <= 0 or ellip >= 1).
@@ -635,7 +643,7 @@ pub fn build_spatial_recipe(
                 None,
                 Some(SmoothProfile::Sersic { r_eff_arcsec: r_arcsec, n: *sn, ellip: *ellipticity, theta_rad }),
                 Some(shape),
-                json!({ "kind": "sersic", "r_eff_pc": r_pc, "r_eff_arcsec": r_arcsec, "r_eff_pixels": r_pix, "grid_side": side, "sampler": sampler, "truncation": if side.is_some() { "square grid (ArtPop sersic_xy)" } else { "analytic, clipped to frame" } }),
+                json!({ "kind": "sersic", "half_light_radius_pc": r_pc, "half_light_radius_arcsec": r_arcsec, "half_light_radius_pixels": r_pix, "grid_side": side, "sampler": sampler, "truncation": if side.is_some() { "square grid (ArtPop sersic_xy)" } else { "analytic, clipped to frame" } }),
             )
         }
         SpatialModelSpec::Plummer { scale_radius } => {
@@ -709,7 +717,7 @@ pub fn build_spatial_recipe(
             let hz_arcsec = radius_arcsec(scale_height, distance_pc, "/spatial_model/scale_height")?;
             let hr_pix = hr_arcsec / ps;
             let hz_pix = hz_arcsec / ps;
-            let theta_rad = crate::units::angle_rad(theta, "/spatial_model/theta")?;
+            let theta_rad = crate::units::angle_rad(theta, "/spatial_model/position_angle")?;
             if !(0.0..=90.0).contains(inclination_deg) {
                 return Err(Error::invalid("/spatial_model/inclination_deg", "Disk inclination_deg must lie in [0, 90]."));
             }
@@ -776,7 +784,7 @@ pub fn build_spatial_recipe(
             let ps = g.pixel_scale("/geometry")?;
             let r_arcsec = radius_arcsec(scale_radius, distance_pc, "/spatial_model/scale_radius")?;
             let r_pix = r_arcsec / ps;
-            let theta_rad = crate::units::angle_rad(theta, "/spatial_model/theta")?;
+            let theta_rad = crate::units::angle_rad(theta, "/spatial_model/position_angle")?;
             if !(*num_scale_radii > 0.0 && num_scale_radii.is_finite()) {
                 return Err(Error::invalid("/spatial_model/num_scale_radii", "num_scale_radii must be positive and finite."));
             }
@@ -891,7 +899,7 @@ pub fn build_spatial_recipe(
 }
 
 /// Build a compact self-contained [`crate::recipe::RecipeSource`] together with
-/// its prepared spatial sampler (reused across bands in `simulate.run`).
+/// its prepared spatial sampler (reused across bands in `simulate`).
 #[allow(clippy::too_many_arguments)]
 pub fn build_recipe_source(
     ctx: &Ctx,
@@ -1064,7 +1072,7 @@ fn inline_stars_source(ctx: &Ctx, inl: &InlineStarsInput, req: &BuildRequest) ->
     }
     let bands: Vec<String> = inl.stars[0].mags.keys().cloned().collect();
     if bands.is_empty() {
-        return Err(Error::invalid("/inline_stars/stars/0/mags", "Each inline star must supply at least one band magnitude."));
+        return Err(Error::invalid("/inline_stars/stars/0/apparent_magnitudes", "Each inline star must supply at least one band magnitude."));
     }
     let coords = req.geometry.coordinates;
     let mut s = SourceData {
@@ -1105,15 +1113,19 @@ fn inline_stars_source(ctx: &Ctx, inl: &InlineStarsInput, req: &BuildRequest) ->
             }
         }
         for (k, b) in bands.iter().enumerate() {
-            let m = star.mags.get(b).copied().ok_or_else(|| Error::invalid(&format!("{sp}/mags"), format!("Star {r} is missing magnitude for band '{b}'.")))?;
+            let m = star
+                .mags
+                .get(b)
+                .copied()
+                .ok_or_else(|| Error::invalid(&format!("{sp}/apparent_magnitudes"), format!("Star {r} is missing magnitude for band '{b}'.")))?;
             if !m.is_finite() {
-                return Err(Error::nonfinite(&format!("{sp}/mags/{b}"), "Magnitude must be finite."));
+                return Err(Error::nonfinite(&format!("{sp}/apparent_magnitudes/{b}"), "Magnitude must be finite."));
             }
             s.mags[k].push(m);
         }
         if let Some(extra) = star.mags.keys().find(|k| !bands.contains(k)) {
             return Err(Error::invalid(
-                &format!("{sp}/mags/{extra}"),
+                &format!("{sp}/apparent_magnitudes/{extra}"),
                 format!("Star {r} has extra band '{extra}' not present on star 0; every inline star must share the same band keys."),
             ));
         }
@@ -1131,8 +1143,8 @@ fn inline_stars_source(ctx: &Ctx, inl: &InlineStarsInput, req: &BuildRequest) ->
 fn catalog_source(ctx: &Ctx, cat: &CatalogInput, req: &BuildRequest) -> Result<SourceData> {
     let text = ctx.read_text(&cat.path, "/catalog/path")?;
     let t = artpop_io::csv::parse(&text, crate::types::delimiter(&cat.delimiter, "/catalog/delimiter")?).map_err(|e| e.under("/catalog"))?;
-    let xs = t.require(&cat.x_column, "/catalog/x_column")?;
-    let ys = t.require(&cat.y_column, "/catalog/y_column")?;
+    let xs = t.require(&cat.x_pixel_column, "/catalog/x_pixel_column")?;
+    let ys = t.require(&cat.y_pixel_column, "/catalog/y_pixel_column")?;
     if cat.magnitude_columns.is_empty() {
         return Err(Error::invalid("/catalog/magnitude_columns", "Map at least one band to a magnitude column."));
     }
@@ -1289,7 +1301,7 @@ pub fn sample_spatial(
             let ps = g.pixel_scale("/geometry")?;
             let r_arcsec = radius_arcsec(effective_radius, distance_pc, "/spatial_model/effective_radius")?;
             let r_pc = distance_pc.map(|d| r_arcsec * d / 206_264.806_247_096_36);
-            let theta_rad = crate::units::angle_rad(theta, "/spatial_model/theta")?;
+            let theta_rad = crate::units::angle_rad(theta, "/spatial_model/position_angle")?;
             let r_pix = r_arcsec / ps;
             let side = sersic_sampling_side(r_pix, *num_effective_radii, n > 0, ctx.exec.max_grid_pixels)?;
             let c = (side.unwrap_or(1) / 2) as f64;
@@ -1306,7 +1318,7 @@ pub fn sample_spatial(
                 pos,
                 Some(SmoothProfile::Sersic { r_eff_arcsec: r_arcsec, n: *sn, ellip: *ellipticity, theta_rad }),
                 Some(shape),
-                json!({ "kind": "sersic", "r_eff_pc": r_pc, "r_eff_arcsec": r_arcsec, "r_eff_pixels": r_pix, "grid_side": side, "sampler": sampler, "truncation": if side.is_some() { "square grid (ArtPop sersic_xy)" } else { "analytic, clipped to frame" } }),
+                json!({ "kind": "sersic", "half_light_radius_pc": r_pc, "half_light_radius_arcsec": r_arcsec, "half_light_radius_pixels": r_pix, "grid_side": side, "sampler": sampler, "truncation": if side.is_some() { "square grid (ArtPop sersic_xy)" } else { "analytic, clipped to frame" } }),
             )
         }
         SpatialModelSpec::Plummer { scale_radius } => {
@@ -1366,7 +1378,7 @@ pub fn sample_spatial(
             let hz_arcsec = radius_arcsec(scale_height, distance_pc, "/spatial_model/scale_height")?;
             let hr_pix = hr_arcsec / ps;
             let hz_pix = hz_arcsec / ps;
-            let theta_rad = crate::units::angle_rad(theta, "/spatial_model/theta")?;
+            let theta_rad = crate::units::angle_rad(theta, "/spatial_model/position_angle")?;
             if !(0.0..=90.0).contains(inclination_deg) {
                 return Err(Error::invalid("/spatial_model/inclination_deg", "Disk inclination_deg must lie in [0, 90]."));
             }
@@ -1435,7 +1447,7 @@ pub fn sample_spatial(
             let ps = g.pixel_scale("/geometry")?;
             let r_arcsec = radius_arcsec(scale_radius, distance_pc, "/spatial_model/scale_radius")?;
             let r_pix = r_arcsec / ps;
-            let theta_rad = crate::units::angle_rad(theta, "/spatial_model/theta")?;
+            let theta_rad = crate::units::angle_rad(theta, "/spatial_model/position_angle")?;
             if !(*num_scale_radii > 0.0 && num_scale_radii.is_finite()) {
                 return Err(Error::invalid("/spatial_model/num_scale_radii", "num_scale_radii must be positive and finite."));
             }
@@ -1934,7 +1946,7 @@ pub enum QueryOutput {
 #[serde(deny_unknown_fields)]
 pub struct QueryRequest {
     pub artifact_id: String,
-    /// x, y, inside, component, star_index, label, or band names.
+    /// x_pixel, y_pixel, inside, component, star_index, label, or band names.
     #[serde(default)]
     pub columns: Vec<String>,
     #[serde(default)]
@@ -1961,7 +1973,7 @@ pub fn query(ctx: &Ctx, req: QueryRequest) -> Result<OpOutput> {
     }
     let mut cols = req.columns.clone();
     if cols.is_empty() {
-        cols = vec!["x".into(), "y".into(), "inside".into()];
+        cols = vec!["x_pixel".into(), "y_pixel".into(), "inside".into()];
         cols.extend(s.bands.iter().cloned());
     }
     let (start, limit) = req.page.resolve(ctx.config().limits.max_page_rows)?;
@@ -1972,8 +1984,8 @@ pub fn query(ctx: &Ctx, req: QueryRequest) -> Result<OpOutput> {
         let mut row = Vec::new();
         for (ci, c) in cols.iter().enumerate() {
             row.push(match c.as_str() {
-                "x" => json!(s.x[r]),
-                "y" => json!(s.y[r]),
+                "x_pixel" => json!(s.x[r]),
+                "y_pixel" => json!(s.y[r]),
                 "inside" => json!(s.inside[r]),
                 "component" => json!(s.component[r]),
                 "star_index" => json!(s.star_index[r]),
@@ -2037,9 +2049,9 @@ pub struct AmplitudeRequest {
     pub source: Option<ArtifactInput>,
     #[serde(default)]
     pub component_id: Option<u32>,
-    /// ...or an explicit profile: sersic {r_eff_arcsec, n, ellip, theta_rad}, plummer {scale_radius_arcsec}, constant.
+    /// Alternatively supply a surface brightness profile with explicit units.
     #[serde(default)]
-    pub profile: Option<Value>,
+    pub profile: Option<SmoothProfile>,
     /// Total magnitude of the smooth component (default: the component's unresolved magnitude in `band`).
     #[serde(default)]
     pub total_mag: Option<f64>,
@@ -2082,7 +2094,7 @@ pub fn amplitude(ctx: &Ctx, req: AmplitudeRequest) -> Result<OpOutput> {
             (c.profile.clone(), m, s.geometry.pixel_scale("/source")?, (s.geometry.width * s.geometry.height) as f64)
         }
         (None, Some(p)) => {
-            let prof: SmoothProfile = serde_json::from_value(p.clone()).map_err(|e| Error::invalid("/profile", e.to_string()))?;
+            let prof = p.clone();
             let m = req.total_mag.ok_or_else(|| Error::invalid("/total_mag", "total_mag is required with an explicit profile."))?;
             let ps = req.pixel_scale_arcsec.ok_or_else(|| Error::invalid("/pixel_scale_arcsec", "pixel_scale_arcsec is required with an explicit profile."))?;
             (prof, m, ps, req.frame_pixels.unwrap_or(f64::NAN))

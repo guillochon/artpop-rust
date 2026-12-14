@@ -352,11 +352,17 @@ pub enum WhiteBalance {
     /// color offsets in mag). Prefer a bandpass/channel map (`{"LSST_g": 0.95, "LSST_r": 0.35, "LSST_i": 0.0}`
     /// or `{"blue": 0.95, "green": 0.35, "red": 0.0}`) so band order is never ambiguous; positional arrays
     /// follow `[red, green, blue]` in 3-band mode or `bands` order in N-band mode.
-    Color { mags: ColorMags },
+    Color {
+        #[serde(rename = "reference_magnitudes")]
+        mags: ColorMags,
+    },
     /// Balance channels so the unresolved/typical light inside a circular region (native pixel coords) is neutral.
     Region {
+        #[serde(rename = "x_pixel")]
         x: f64,
+        #[serde(rename = "y_pixel")]
         y: f64,
+        #[serde(rename = "radius_pixels")]
         radius: f64,
         /// Optional odd median filter size (output pixels, e.g. `15`) applied before summing inside the region
         /// to reject bright giants and anchor white balance on the unresolved glow (`1` or omitted = raw pixel median).
@@ -372,7 +378,10 @@ pub enum WhiteBalance {
         percentile_high: f64,
     },
     /// Balance channels by matching each band's `q`-th positive percentile (e.g. 99.0).
-    Percentile { q: f64 },
+    Percentile {
+        #[serde(rename = "percentile")]
+        q: f64,
+    },
 }
 
 /// Native-pixel crop region `[x0..x0+width, y0..y0+height]` for `image.rgb`.
@@ -1205,23 +1214,26 @@ fn resolve_color_mags(mags: &ColorMags, bands_in: &[BandInput<'_>], identity_3ba
     match mags {
         ColorMags::Positional(v) => {
             if v.len() != nb {
-                return Err(Error::invalid("/white_balance/mags", format!("Color white_balance mags length ({}) must match band count ({nb}).", v.len())));
+                return Err(Error::invalid(
+                    "/white_balance/reference_magnitudes",
+                    format!("Color white_balance mags length ({}) must match band count ({nb}).", v.len()),
+                ));
             }
             if v.iter().any(|m| !m.is_finite()) {
-                return Err(Error::invalid("/white_balance/mags", "Color white_balance mags must be finite."));
+                return Err(Error::invalid("/white_balance/reference_magnitudes", "Color white_balance mags must be finite."));
             }
             Ok(v.clone())
         }
         ColorMags::ByName(map) => {
             if map.len() != nb {
                 return Err(Error::invalid(
-                    "/white_balance/mags",
+                    "/white_balance/reference_magnitudes",
                     format!("Color white_balance map has {} entries; expected {nb} (one per input band).", map.len()),
                 ));
             }
             for (k, &v) in map {
                 if !v.is_finite() {
-                    return Err(Error::invalid(&format!("/white_balance/mags/{k}"), "Color white_balance mags must be finite."));
+                    return Err(Error::invalid(&format!("/white_balance/reference_magnitudes/{k}"), "Color white_balance mags must be finite."));
                 }
             }
             let roles = ["red", "green", "blue"];
@@ -1240,12 +1252,12 @@ fn resolve_color_mags(mags: &ColorMags, bands_in: &[BandInput<'_>], identity_3ba
                         })
                         .collect();
                     return Err(Error::invalid(
-                        "/white_balance/mags",
+                        "/white_balance/reference_magnitudes",
                         format!("Color white_balance map is missing an entry for band {k}; expected keys matching {expected:?}."),
                     ));
                 };
                 if used_keys.iter().any(|u| u == mk) {
-                    return Err(Error::invalid("/white_balance/mags", format!("Key '{mk}' matched multiple input bands ambiguously.")));
+                    return Err(Error::invalid("/white_balance/reference_magnitudes", format!("Key '{mk}' matched multiple input bands ambiguously.")));
                 }
                 used_keys.push(mk.clone());
                 out.push(val);
@@ -1256,10 +1268,10 @@ fn resolve_color_mags(mags: &ColorMags, bands_in: &[BandInput<'_>], identity_3ba
 }
 
 /// Validate all scalar and advanced options for `render_multiband_rgb` upfront
-/// (used both inside `render_multiband_rgb` and before heavy compute in `simulate.run`).
+/// (used both inside `render_multiband_rgb` and before heavy compute in `simulate`).
 pub fn validate_multiband_rgb_options(q: f64, stretch_value: f64, minimum: f64, image_shape: Option<(usize, usize)>, adv: &RgbAdvancedOptions) -> Result<()> {
     if !(q > 0.0 && q.is_finite() && stretch_value > 0.0 && stretch_value.is_finite()) {
-        return Err(Error::invalid("/q", "q and stretch must be finite and positive."));
+        return Err(Error::invalid("/asinh_softening", "asinh_softening and stretch must be finite and positive."));
     }
     if !minimum.is_finite() {
         return Err(Error::invalid("/minimum", "minimum must be finite."));
@@ -1376,7 +1388,7 @@ pub fn validate_multiband_rgb_options(q: f64, stretch_value: f64, minimum: f64, 
             }
             WhiteBalance::Percentile { q: pq } => {
                 if !(pq.is_finite() && 0.0 < pq && pq <= 100.0) {
-                    return Err(Error::invalid("/white_balance/q", "Percentile white_balance q must be in (0, 100]."));
+                    return Err(Error::invalid("/white_balance/percentile", "Percentile white_balance q must be in (0, 100]."));
                 }
             }
         }
