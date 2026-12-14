@@ -8,7 +8,7 @@ Simulate stellar populations and telescope images from physical parameters or ob
 
 Paste this into your coding agent and change the subject as needed.
 
-> Simulate this astronomical observation and show me the resulting image using artpop-rust: `uvx artpop-rust agent simulate 'The globular cluster M13 as seen through the Roman Space Telescope'`
+> Show me what the globular cluster M13 would look like through the Roman Space Telescope. Use artpop-rust to simulate it by running `uvx artpop-rust agent simulate 'M13 observed with Roman WFI'`.
 
 The command prints instructions for the agent. Use a release with `agent` in its help or build from source.
 
