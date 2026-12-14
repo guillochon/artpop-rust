@@ -187,9 +187,14 @@ fn render_recipe(
     )?;
     let mut stats = serde_json::to_value(&st).unwrap();
     stats["marked_outside_excluded"] = json!(marked_outside);
+    let mut has_points = st.deposited > 0;
+    if let Some(overlay) = &rs.render_overlay {
+        let extra = overlay.observe(ctx, &rs.geometry, band, weight_scale, conv, &mut img)?;
+        has_points |= extra.deposited > 0;
+        stats["inline_stars"] = json!(extra);
+    }
     timings.lap("deposit");
-    let edge =
-        if st.deposited > 0 && ctx.operation == "observe.artificial" { psf.map_or(0.0, |(_, k, meta)| point_edge_signal(&img, k, meta, None)) } else { 0.0 };
+    let edge = if has_points && ctx.operation == "observe.artificial" { psf.map_or(0.0, |(_, k, meta)| point_edge_signal(&img, k, meta, None)) } else { 0.0 };
     let mut smooth = Vec::new();
     if let Some(units) = smooth_units {
         smooth = render_smooth_components(ctx.store(), &rs.smooth, &rs.geometry, band, None, units, &mut img)?;

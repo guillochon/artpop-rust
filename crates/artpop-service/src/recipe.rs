@@ -829,6 +829,7 @@ pub struct SourceRecipe {
 
 /// Loaded compact recipe-backed source (tiny embedded isochrones + recipes).
 pub struct RecipeSource {
+    pub(crate) render_overlay: Option<crate::ops::simulate::Overlay>,
     pub geometry: Geometry,
     pub bands: Vec<String>,
     pub magnitude_system: String,
@@ -892,6 +893,7 @@ impl RecipeSource {
             None
         };
         Ok(Some(RecipeSource {
+            render_overlay: l.manifest.metadata.get("render_overlay").map(|_| l.meta("render_overlay")).transpose()?,
             geometry,
             bands,
             magnitude_system,
@@ -1308,6 +1310,12 @@ impl RecipeSource {
     /// Materialize a `SourceData` (only requested columns; used by `source.query`,
     /// `source.compose`, `plot.render`, or selection-filtered `observe.*`).
     pub fn materialize(&self, load: &crate::codec::SourceLoad, max_grid_pixels: u64) -> Result<crate::codec::SourceData> {
+        if self.render_overlay.is_some() {
+            return Err(Error::invalid(
+                "/source",
+                "Inline stars are a render overlay and have no population rows. Use simulate.scene or an unselected observation to preserve the full source.",
+            ));
+        }
         let wanted: Vec<bool> =
             self.bands.iter().map(|b| load.bands.as_ref().is_none_or(|w| w.iter().any(|q| artpop_core::filters::bands_match(b, q)))).collect();
         if self.num_stars == 0 || self.recipe.spatial.generated_count() == 0 {

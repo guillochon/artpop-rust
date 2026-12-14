@@ -6,9 +6,9 @@ Start with `artpop-rust --help`. Run `artpop-rust simulate --help` and follow th
 
 Discover validation, estimates and build capabilities with `artpop-rust system --help`. Check errors, estimates, required data and effective settings before a small render. Preflight cannot promise that downloads, a referenced file, memory or output space will be available at execution. A partial MIST grid can cover a request. A locally recorded hash alone establishes no upstream provenance.
 
-Keep the input, seed, engine revision, reference hashes and warnings. The envelope's resolved request records normalized inputs. Simulation stages report effective settings after preset expansion. Compact responses omit the echoed request. Separately supplied field layers need their own inputs for replay. An inline stellar overlay belongs to the retained source.
+Keep the input, seed, engine revision, reference hashes and warnings. The envelope's resolved request records normalized inputs. Simulation stages report effective settings after preset expansion. Compact responses omit the echoed request. Separately supplied field layers need their own inputs for replay. An inline stellar overlay replays with the retained source in scenes and unselected observations. It has no population rows, so materializing the source for composition, selections or individual magnitude errors is unsupported.
 
-The artifact root stores reusable intermediates and jobs. Set the simulation's output directory for exports. Keep filenames unique even when replacing earlier files. Use a fresh directory for each experiment. MCP file roots restrict reads and writes. Durable jobs require persistent storage and inherit the submitting service's execution policy. Check job status before retrying a timeout.
+The artifact root stores reusable intermediates and jobs. Set the simulation's output directory for exports. Keep filenames unique even when replacing earlier files. Use a fresh directory for each experiment. Bundle exports preserve nonempty directories even with overwrite. MCP file roots restrict reads and writes. Durable jobs require persistent storage and inherit the submitting service's execution policy. Check job status before retrying a timeout.
 
 ## Interpreting images
 

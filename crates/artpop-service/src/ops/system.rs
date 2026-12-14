@@ -588,7 +588,8 @@ pub fn estimate(ctx: &Ctx, mut req: EstimateRequest) -> Result<OpOutput> {
             }
         }
         "simulate.run" => {
-            est["note"] = json!("simulate.run uses streaming O(1)-RAM multi-band deposition; pass outputs.retain=[] with outputs.rgb to skip disk artifacts.");
+            est["note"] =
+                json!("Star deposition uses bounded chunks. Allow additional memory for catalogs, sampling grids, optics, images and retained outputs.");
         }
         _ => {}
     }

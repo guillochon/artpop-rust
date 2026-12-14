@@ -24,7 +24,7 @@ pub const QUERY: Effects = Effects { read_only: true, writes_artifacts: false, w
 /// Writes content-addressed artifacts (same request => same artifact).
 pub const PRODUCE: Effects = Effects { read_only: false, writes_artifacts: true, writes_files: false, network: false, destructive: false, idempotent: true };
 /// Writes files outside the artifact store.
-pub const EXPORT: Effects = Effects { read_only: false, writes_artifacts: false, writes_files: true, network: false, destructive: false, idempotent: false };
+pub const EXPORT: Effects = Effects { read_only: false, writes_artifacts: false, writes_files: true, network: false, destructive: true, idempotent: false };
 /// Writes into the configured data cache.
 pub const DATA: Effects = Effects { read_only: false, writes_artifacts: false, writes_files: true, network: false, destructive: false, idempotent: true };
 pub const REFERENCE: Effects = Effects { network: true, writes_files: true, idempotent: false, ..PRODUCE };

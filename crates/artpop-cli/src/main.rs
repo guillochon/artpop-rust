@@ -1396,30 +1396,11 @@ fn main() {
             McpAction::Config { profile, style, allow_path } => {
                 let exe_path = std::env::current_exe().ok();
                 let (exe, mut args) = setup::resolve_mcp_command(setup::McpCommandMode::Auto, exe_path.as_deref(), profile == McpProfileArg::Full);
-                if let Some(ref d) = g.artifact_dir {
-                    let abs = if d.is_absolute() { d.clone() } else { std::env::current_dir().map(|cwd| cwd.join(d)).unwrap_or_else(|_| d.clone()) };
-                    args.push("--artifact-dir".into());
-                    args.push(artpop_service::config::normalize(&abs).display().to_string());
-                }
-                if let Some(ref d) = g.data_dir {
-                    let abs = if d.is_absolute() { d.clone() } else { std::env::current_dir().map(|cwd| cwd.join(d)).unwrap_or_else(|_| d.clone()) };
-                    args.push("--data-dir".into());
-                    args.push(artpop_service::config::normalize(&abs).display().to_string());
-                }
+                args.extend(launcher_args(&g));
                 for p in allow_path {
                     let abs = if p.is_absolute() { p } else { std::env::current_dir().map(|cwd| cwd.join(&p)).unwrap_or(p) };
                     args.push("--allow-path".into());
                     args.push(artpop_service::config::normalize(&abs).display().to_string());
-                }
-                if g.ephemeral {
-                    args.push("--ephemeral".into());
-                }
-                if g.offline {
-                    args.push("--offline".into());
-                }
-                if g.cache_mb != 256 {
-                    args.push("--cache-mb".into());
-                    args.push(g.cache_mb.to_string());
                 }
                 match style {
                     McpConfigStyle::Json => {
@@ -1577,6 +1558,31 @@ fn resolve_target_dir(raw: Option<PathBuf>) -> PathBuf {
     }
 }
 
+fn launcher_args(g: &Global) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(ref d) = g.artifact_dir {
+        let abs = if d.is_absolute() { d.clone() } else { std::env::current_dir().map(|cwd| cwd.join(d)).unwrap_or_else(|_| d.clone()) };
+        args.push("--artifact-dir".into());
+        args.push(artpop_service::config::normalize(&abs).display().to_string());
+    }
+    if let Some(ref d) = g.data_dir {
+        let abs = if d.is_absolute() { d.clone() } else { std::env::current_dir().map(|cwd| cwd.join(d)).unwrap_or_else(|_| d.clone()) };
+        args.push("--data-dir".into());
+        args.push(artpop_service::config::normalize(&abs).display().to_string());
+    }
+    if g.ephemeral {
+        args.push("--ephemeral".into());
+    }
+    if g.offline {
+        args.push("--offline".into());
+    }
+    if g.cache_mb != 256 {
+        args.push("--cache-mb".into());
+        args.push(g.cache_mb.to_string());
+    }
+    args
+}
+
 fn run_generate_cli(g: &Global, a: GenerateArgs) -> i32 {
     let prompt = a.prompt.join(" ").trim().to_string();
     if prompt.is_empty() {
@@ -1616,7 +1622,8 @@ fn run_generate_cli(g: &Global, a: GenerateArgs) -> i32 {
 
     let cwd = std::env::current_dir().map(|p| artpop_service::config::normalize(&p)).unwrap_or_else(|_| PathBuf::from("."));
     let exe = std::env::current_exe().ok();
-    let (cli_cmd, is_uvx) = setup::resolve_cli_command(exe.as_deref());
+    let (mut cli_cmd, is_uvx) = setup::resolve_cli_command(exe.as_deref());
+    setup::append_global_args(&mut cli_cmd, &launcher_args(g));
 
     let opts = generate::GenerateOptions {
         prompt,
@@ -1689,6 +1696,7 @@ fn run_init_cli(g: &Global, a: InitArgs) -> i32 {
     let exe = std::env::current_exe().ok();
     let (agents, auto_detect) = parse_agent_targets(&a.agent);
     let opts = setup::SetupOptions {
+        global_args: launcher_args(g),
         agents,
         auto_detect,
         scope,
@@ -1727,6 +1735,7 @@ fn run_setup_cli(g: &Global, a: SetupArgs) -> i32 {
     let exe = std::env::current_exe().ok();
     let (agents, auto_detect) = parse_agent_targets(&a.agent);
     let opts = setup::SetupOptions {
+        global_args: launcher_args(g),
         agents,
         auto_detect,
         scope: match a.scope {
@@ -1839,6 +1848,7 @@ fn run_skills_cli(g: &Global, action: SkillsAction) -> i32 {
             }
             let (agents, auto_detect) = parse_agent_targets(&agent);
             let opts = setup::SetupOptions {
+                global_args: launcher_args(g),
                 agents,
                 auto_detect,
                 scope: resolved_scope,

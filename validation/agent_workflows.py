@@ -130,6 +130,10 @@ def run(binary, repo, tmp, check):
                        "instrument": {"kind": "instrumental", "zero_points": {"g": 26}, **override}}
     cases["preview_collision"] = {**scene, "outputs": {"directory": "collision", "retain": [],
                                "overwrite": True, "export_formats": ["png"], "rgb": {"filename": "g_preview.png"}}}
+    cases["sky_without_scale"] = {
+        **base, "source": {**base["source"], "geometry": {"width":64,"height":64}},
+        "render": {"kind":"artificial"}, "instrument": {"kind":"instrumental","zero_points":{"g":26,"r":26}},
+        "observations": [{"bandpass":"g","exposure_s":30},{"bandpass":"r","exposure_s":30,"sky_sb_mag_arcsec2":21}]}
     out["preflight"] = {k: check_scene(q) for k, q in cases.items()}
     out["files"] = {str(f.relative_to(tmp)): f.read_bytes()[:8].hex()
                     for name in ("collision", "ideal") for f in (tmp / name).glob("*") if f.is_file()}
@@ -193,7 +197,7 @@ def run(binary, repo, tmp, check):
                 ("artpop_simulate_scene", ideal)], 100):
                 messages.append({"id": i, "method": "tools/call", "params": {"name": tool, "arguments": arguments}})
         wire = "".join(json.dumps({"jsonrpc": "2.0", **m}) + "\n" for m in messages)
-        p = subprocess.run([*cli, "mcp", "serve", "--profile", profile], cwd=tmp,
+        p = subprocess.run([*cli, "mcp", "serve", "--profile", profile, "--allow-path", str(tmp)], cwd=tmp,
                            input=wire, text=True, timeout=20, capture_output=True,
                            env={**os.environ, "HOME": str(tmp), "USERPROFILE": str(tmp)})
         replies = {json.loads(line).get("id"): line for line in p.stdout.splitlines(True)}
@@ -215,13 +219,46 @@ def run(binary, repo, tmp, check):
             "preflight_advertised": [t["name"] for t in items if t["name"] in
                                        ("artpop_system_validate", "artpop_system_estimate")],
             "annotations": {t["name"]: t.get("annotations") for t in items if t["name"] in
-                            ("artpop_simulate_scene", "artpop_image_rgb", "artpop_job_submit")},
+                            ("artpop_simulate_scene", "artpop_image_rgb", "artpop_job_submit","artpop_artifact_export")},
             "telescope_response_bytes": len(replies[3].encode()),
             "telescope_bands_without_version": len(listed["structuredContent"]["result"]["bands"]),
         }
     if check:
         from astropy.io import fits as astrofits
         import numpy as np
+
+        # Stored CSV and transient field rows must obey the same budgeting rules.
+        stored = result("source.catalog", q["source"])["source_artifact_id"]
+        limited = {**q,"source":stored,"execution":{"max_memory_bytes":2097152}}
+        for op in ("system.validate","system.estimate"):
+            assert status(invoke(op,{"operation":"simulate.scene","request":limited}))=="RESOURCE_LIMIT"
+        assert status(invoke("simulate.scene", limited)) == "RESOURCE_LIMIT"
+        layer = {"source":{"geometry":{"width":60,"height":60,"pixel_scale_arcsec":1.0},
+                           "rows":[{"x":25,"y":25,"mags":{"LSST_g":22}}]},
+                 "render":{"kind":"ideal"}, "observations":[{"bandpass":"LSST_g"}],
+                 "field":{"seed":1,"galaxies_per_arcmin2":220},
+                 "execution":{"max_memory_bytes":2097152}, "outputs":{"retain":[]}}
+        result("system.validate",{"operation":"simulate.scene","request":layer})
+        result("simulate.scene",layer)
+        layer["execution"]["max_memory_bytes"] = 512000
+        rejected=check_scene(layer)
+        assert rejected["validation"]==rejected["render"]=="RESOURCE_LIMIT", rejected
+        out["stored_and_field_budgets"]=True
+
+        # Independent Plummer strip integral at unequal phases, clipped at the left edge.
+        # Integrating density over one axis gives a normalized 1D primitive.
+        w = 0.326
+        cx, cy = 0.21, 79.63
+        plummer = {"geometry": geometry, "smooth_light":True, "offset_pixels":[cx-80, cy-80],
+                   "spatial_model":{"kind":"plummer","scale_radius":{"value":w*0.2, "unit":"arcsec"}}}
+        result("simulate.run",{**common, "source":plummer, "population":population,"execution":{"seed":42},
+                               "outputs":{"directory":"clip", "retain":[], "export_formats":["fits"]}})
+        frame = astrofits.getdata(tmp / "clip/LSST_i_image.fits")
+        edges = np.arange(frame.shape[1]+1)-0.5-cx
+        strips = np.diff(0.5*edges/np.hypot(edges,w))
+        residual = float(abs(frame.sum(axis=0)-strips).sum())
+        assert residual < 0.001 and frame.sum() < 0.99, residual
+        out["plummer_strip_l1"] = residual
 
         # Verify replay at pixel precision and successful mixed exports by signature.
         original = {**common, "population": population, "source": source, "execution": {"seed": 42},
@@ -231,6 +268,19 @@ def run(binary, repo, tmp, check):
                                   "outputs": {"retain": [], "directory": "replay", "export_formats": ["fits"]}})
         np.testing.assert_array_equal(astrofits.getdata(tmp / "original/LSST_i_image.fits"),
                                       astrofits.getdata(tmp / "replay/LSST_i_image.fits"))
+        obs = result("observe.ideal", {"source": saved["source_artifact_id"],"bandpass":"LSST_i","output_zpt":25})
+        assert abs(obs["image_sum"]-summary(first)["image_sum"]) < 1e-10
+        obs = result("observe.artificial", {"source": saved["source_artifact_id"],"bandpass":"LSST_i","exposure_s":1,
+                                         "instrument":{"kind":"instrumental","zero_points":{"LSST_i":25}},
+                                         "execution":{"seed":42}})
+        assert abs(obs["expected_source_counts"]-summary(first)["image_sum"]) < 1e-10, obs
+        directory = tmp / "user-files"
+        directory.mkdir()
+        note = directory / "personal.txt"
+        note.write_text("keep")
+        unsafe = invoke("artifact.export", {"artifact_id": stored, "format":"bundle",
+                                            "destination":str(directory),"overwrite":True})
+        assert status(unsafe) != "completed" and note.read_text() == "keep"
         mixed = {**scene, "outputs": {"retain": [], "directory": "mixed", "export_formats": ["fits", "png"],
                                       "fits_planes": ["image"], "rgb": {"filename": "all.png"}}}
         rendered = result("simulate.scene", mixed)
@@ -249,7 +299,7 @@ def run(binary, repo, tmp, check):
                                  for kind, value in [("regular", echoed), ("compact", compact)]}
         assert out["response_bytes"]["compact"] < 10000
         rubin = json.loads((repo / "examples/rubin-cluster.json").read_text())
-        mist = result("system.estimate", {"operation":"simulate.run","request":rubin})["plan"]["mist"][0]
+        mist = result("system.estimate", {"operation":"simulate.run","request":rubin})["mist"][0]
         assert len(mist["missing_feh_alpha"]) == 2 and mist["default_mirror_bytes"] > 0, mist
         out["cold_mist"] = mist
 
@@ -316,6 +366,8 @@ def run(binary, repo, tmp, check):
             assert doc.strip() == skill.read_text().strip()
             for command in re.findall(r"`([^`\n]*--help)`", doc):
                 args = shlex.split(command)
+                if args == ["--help"]:
+                    continue
                 if args[0] == "artpop-rust":
                     proc = call(*args[1:])
                 else:
@@ -335,12 +387,25 @@ def run(binary, repo, tmp, check):
         helper = root / "astro-scene-modeling/scripts/galaxy_structure.py"
         notes = helper.with_name("personal-recipe.txt")
         notes.write_text("keep me")
+        manifest = root / "astro-scene-modeling/.artpop-managed.json"
+        manifest.unlink()
+        assert call(*init).returncode == 0 and manifest.is_file()
         helper.unlink()
         assert call(*init).returncode == 0 and helper.is_file()
         helper.write_text("local changes")
         assert call(*init).returncode != 0
         assert helper.read_text() == "local changes" and notes.read_text() == "keep me"
         out["workspace_preserved"] = True
+        generated = json.loads(call("generate","a spiral galaxy","--format","json").stdout)
+        assert "--offline" in shlex.split(generated["cli_command"])
+        config = json.loads(call("mcp","config","--cache-mb","7").stdout)
+        launcher = config["mcpServers"]["artpop-rust"]["args"]
+        assert "--offline" in launcher and launcher[launcher.index("--cache-mb")+1]=="7"
+        setup = call("init", "config-project", "--with-mcp", "--agent", "codex", "--cache-mb", "7", "--format", "json")
+        assert setup.returncode == 0, setup.stderr
+        persisted = (tmp / "config-project/.codex/config.toml").read_text()
+        assert "--offline" in persisted and "--cache-mb" in persisted and str(tmp / "store") in persisted
+
 
         from jsonschema import Draft202012Validator
         bad = {}
@@ -383,6 +448,7 @@ def verify(r):
     core = r["mcp"]["core"]
     assert len(core["preflight_advertised"]) == 2 and core["require_version"] == 0
     assert core["list_bytes"] < 210_000
+    assert core["annotations"]["artpop_artifact_export"]["destructiveHint"]
     assert not core["annotations"]["artpop_simulate_scene"]["idempotentHint"]
     assert r["mcp"]["full"]["annotations"]["artpop_job_submit"]["openWorldHint"]
 

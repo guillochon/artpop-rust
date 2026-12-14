@@ -81,6 +81,28 @@ pub(super) struct CatalogCost {
     pub bytes: u64,
 }
 
+impl CatalogCost {
+    pub(super) fn row_bytes(bands: u64, smooth: bool) -> u64 {
+        if smooth { 2048 + 2048 * bands } else { 64 + 24 * bands }
+    }
+
+    pub(super) fn stored(source: &crate::store::Loaded, bands: u64, budget: u64) -> Result<Self> {
+        let points: u64 = source.meta("num_stars")?;
+        let smooth = source.manifest.metadata["smooth_components"].as_array().map_or(0, Vec::len) as u64;
+        let mut bytes = smooth.saturating_mul(Self::row_bytes(bands, true));
+        // Recipe point positions are streamed. Materialized catalogs need all selected columns.
+        if source.manifest.metadata.get("source_recipe").is_none() {
+            bytes = bytes.saturating_add(points.saturating_mul(Self::row_bytes(bands, false)));
+        }
+        if bytes > budget {
+            return Err(Error::new(ErrorCode::ResourceLimit, "Stored catalog exceeds the remaining execution.max_memory_bytes budget.")
+                .at("/source/artifact_id")
+                .with_details(json!({"catalog_bytes":bytes,"available_bytes":budget})));
+        }
+        Ok(Self { bytes, points: points as _, rows: points.saturating_add(smooth) as _ })
+    }
+}
+
 impl CatalogRequest {
     pub fn prepare(self, ctx: &Ctx, max_rows: u64) -> Result<SourceData> {
         self.scan(ctx, max_rows, ctx.exec.max_memory_bytes, false, true).map(|v| v.0)
@@ -169,7 +191,7 @@ impl CatalogRequest {
             let bands = scene.bands.len() as u64;
             // Include vector growth, per-band weights and prepared smooth profiles.
             // Retaining a catalog also builds component manifests and a store bundle.
-            let bytes = if r_eff_arcsec == 0. { 64 + 24 * bands } else { 2048 + 2048 * bands };
+            let bytes = CatalogCost::row_bytes(bands, r_eff_arcsec != 0.);
             cost.bytes = cost.bytes.saturating_add(if retain { bytes * 2 + 1536 } else { bytes });
             if cost.bytes > budget {
                 return Err(Error::new(ErrorCode::ResourceLimit, "Catalog exceeds the remaining execution.max_memory_bytes budget.")

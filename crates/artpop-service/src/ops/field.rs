@@ -112,7 +112,7 @@ impl FieldSpec {
         }
         let pixels = (g.width * g.height) as u64;
         let dust_bytes = if av > 0. { 4 * pixels + 16 * (g.width as u64 + 2) } else { 0 };
-        let galaxy_bytes = (galaxies as u64).saturating_mul(1024 + 2048 * obs.len() as u64);
+        let galaxy_bytes = (galaxies as u64).saturating_mul(super::catalog::CatalogCost::row_bytes(obs.len() as u64, true));
         if dust_bytes.saturating_add(galaxy_bytes) > available_bytes || (av > 0. && pixels > ctx.exec.max_grid_pixels) {
             return Err(limit("Screen or generated galaxy storage exceeds max_memory_bytes or max_grid_pixels."));
         }
@@ -185,7 +185,7 @@ impl FieldSpec {
             if galaxies > 0 {
                 let mut rng = seed.stream("field-galaxies-v1", &[]);
                 let rows = (0..galaxies).map(|_| galaxy(&mut rng, g, obs, &waves, gr)).collect();
-                catalogs.push(catalog_request(g, Some(rows), None).prepare(ctx, galaxies as u64).map_err(|e| e.under("/field"))?);
+                catalogs.push(catalog_request(g, Some(rows), None).scan(ctx, galaxies as u64, galaxy_bytes, false, false).map_err(|e| e.under("/field"))?.0);
             }
         }
         let av = if !validate_only && av > 0. { screen(g, seed, cell.max(1.), av) } else { vec![] };

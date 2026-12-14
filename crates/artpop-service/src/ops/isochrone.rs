@@ -323,7 +323,8 @@ pub fn mist(ctx: &Ctx, req: MistRequest) -> Result<OpOutput> {
 }
 
 fn find_grid_exact(grid: &[f64], val: f64) -> Option<f64> {
-    grid.iter().copied().find(|&g| (g - val).abs() < 1e-9)
+    let bounded = val.clamp(grid[0], grid[grid.len() - 1]);
+    grid.iter().copied().find(|&g| (g - bounded).abs() <= 1e-9)
 }
 
 struct GridSelection {
@@ -1052,4 +1053,20 @@ pub fn integrated(ctx: &Ctx, req: IntegratedRequest) -> Result<OpOutput> {
     out.insert("imf".into(), json!(imf));
     out.insert("norm_type".into(), json!(req.norm_type));
     Ok(OpOutput::new(Value::Object(out)))
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::*;
+
+    #[test]
+    fn tolerated_grid_endpoints_are_never_interpolation_intervals() {
+        for alpha in [-1e-9, 1e-9] {
+            let req: MistRequest = serde_json::from_value(json!({
+                "version":"1.2", "photometric_systems":["LSST"], "rotation":0.4, "alpha_enhancement":alpha, "feh":-1., "log_age_yr":10.
+            }))
+            .unwrap();
+            assert_eq!(select_grid(&req).unwrap().afe_bracket, (0., 0.));
+        }
+    }
 }

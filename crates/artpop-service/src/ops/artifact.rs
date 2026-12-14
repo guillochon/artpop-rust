@@ -479,8 +479,16 @@ pub fn export(ctx: &Ctx, req: ExportRequest) -> Result<OpOutput> {
             json!({ "member": member })
         }
         ExportFormat::Bundle => {
-            if dest.exists() && !req.overwrite {
-                return Err(Error::invalid("/destination", format!("{} exists; set overwrite to replace it.", dest.display())));
+            // Replacing a whole directory could discard unrelated work. Only
+            // reuse empty directories with explicit overwrite.
+            if dest.exists() {
+                if !req.overwrite || dest.is_symlink() || !dest.is_dir() {
+                    return Err(Error::invalid("/destination", "Choose a fresh bundle directory."));
+                }
+                let mut files = std::fs::read_dir(&dest).map_err(|e| Error::io(e.to_string()))?;
+                if files.next().is_some() {
+                    return Err(Error::invalid("/destination", "Preserved a nonempty bundle directory. Choose a fresh destination."));
+                }
             }
             let staging = tmp_path(&dest);
             std::fs::create_dir_all(&staging).map_err(|e| Error::io(e.to_string()))?;
@@ -492,7 +500,7 @@ pub fn export(ctx: &Ctx, req: ExportRequest) -> Result<OpOutput> {
                 std::fs::write(staging.join(&m.file), l.bytes(&m.name)?).map_err(|e| Error::io(e.to_string()))?;
             }
             if dest.exists() {
-                std::fs::remove_dir_all(&dest).map_err(|e| Error::io(e.to_string()))?;
+                std::fs::remove_dir(&dest).map_err(|e| Error::io(e.to_string()))?;
             }
             std::fs::rename(&staging, &dest).map_err(|e| Error::io(e.to_string()))?;
             json!({ "members": l.manifest.members.len() })

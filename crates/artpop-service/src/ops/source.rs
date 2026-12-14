@@ -993,6 +993,7 @@ pub fn build_recipe_source(
         label_type: label_type.map(String::from),
     };
     let rs = crate::recipe::RecipeSource {
+        render_overlay: None,
         geometry: g.clone(),
         bands: rp.filters.clone(),
         magnitude_system: rp.magnitude_system.clone(),

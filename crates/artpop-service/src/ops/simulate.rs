@@ -305,6 +305,12 @@ impl RunRequest {
 }
 
 fn population_plan(mut req: RunRequest) -> Result<Plan> {
+    if matches!(req.source.spatial_model, SpatialModelSpec::Positions { .. }) {
+        return Err(Error::invalid(
+            "/source/spatial_model",
+            "Build explicit positions with source.build and render the resulting artifact with simulate.scene.",
+        ));
+    }
     req.bind_filters()?;
     let RunRequest { population, source, field, psf, instrument, observations, render, outputs, telescope } = req;
     let render = resolve_render(render, telescope.is_some())?;
@@ -711,6 +717,33 @@ fn resolve_rgb(req: &Plan, geometry: &Geometry) -> Result<Option<ResolvedRgb>> {
     Ok(rgb_resolved)
 }
 
+#[derive(Deserialize)]
+pub(crate) struct Overlay {
+    inline_stars: super::source::InlineStarsInput,
+    offset_pixels: [f64; 2],
+    outside: OutsidePolicy,
+}
+
+impl Overlay {
+    fn inputs(&self) -> (&super::source::InlineStarsInput, [f64; 2], OutsidePolicy) {
+        (&self.inline_stars, self.offset_pixels, self.outside)
+    }
+
+    pub(super) fn observe(
+        &self,
+        ctx: &Ctx,
+        geometry: &Geometry,
+        band: &str,
+        scale: f64,
+        conv: artpop_core::spatial::Coordinates,
+        img: &mut Image,
+    ) -> Result<artpop_core::image::DepositStats> {
+        let obs = ObservationSpec { bandpass: band.into(), exposure_s: None, sky_sb_mag_arcsec2: None, psf: None };
+        let stars = prepare_stars(ctx, &[obs], geometry, self.inputs())?;
+        stars.deposit(img, conv, Default::default(), 0, scale)
+    }
+}
+
 struct PreparedInline {
     xs: Vec<f64>,
     ys: Vec<f64>,
@@ -722,89 +755,100 @@ struct PreparedInline {
     magnitude_system: Option<String>,
     digest: String,
 }
-fn prepare_inline(ctx: &Ctx, req: &Plan, geometry: &Geometry, source_spec: Option<&SourceSpec>) -> Result<Option<PreparedInline>> {
-    #[derive(Deserialize)]
-    struct Overlay {
-        inline_stars: super::source::InlineStarsInput,
-        offset_pixels: [f64; 2],
-        outside: OutsidePolicy,
+impl PreparedInline {
+    fn deposit(
+        &self,
+        img: &mut Image,
+        conv: artpop_core::spatial::Coordinates,
+        sampling: artpop_core::image::PointSampling,
+        bi: usize,
+        scale: f64,
+    ) -> Result<artpop_core::image::DepositStats> {
+        let weights: Vec<_> = self.band_mags[bi].iter().map(|&m| scale * 10f64.powf(-0.4 * m)).collect();
+        let (extra, stats) = sampling.deposit(conv, img.width, img.height, &self.xs, &self.ys, Some(&weights), Some(&self.inside), InvalidPolicy::Error)?;
+        for (dst, amount) in img.data.iter_mut().zip(extra.data) {
+            *dst += amount;
+        }
+        Ok(stats)
     }
+}
+
+fn prepare_inline(ctx: &Ctx, req: &Plan, geometry: &Geometry, source_spec: Option<&SourceSpec>) -> Result<Option<PreparedInline>> {
     let replay: Option<Overlay> = match &req.input {
         Input::Stored(l) if l.manifest.metadata.get("render_overlay").is_some() => Some(l.meta("render_overlay")?),
         _ => None,
     };
-    let overlay = source_spec
-        .and_then(|s| s.inline_stars.as_ref().map(|v| (v, s.offset_pixels, s.outside)))
-        .or_else(|| replay.as_ref().map(|s| (&s.inline_stars, s.offset_pixels, s.outside)));
-    let prepared_inline: Option<PreparedInline> = if let Some((inl, offset, outside)) = overlay {
-        if inl.stars.len() > ctx.config().limits.max_inline_values {
-            return Err(
-                Error::new(artpop_core::ErrorCode::ResourceLimit, "Inline stars exceed max_inline_values; use a CSV catalog.").at("/source/inline_stars")
-            );
-        }
-        let mut xs = Vec::with_capacity(inl.stars.len());
-        let mut ys = Vec::with_capacity(inl.stars.len());
-        let mut inside = Vec::with_capacity(inl.stars.len());
-        let mut band_mags: Vec<Vec<f64>> = vec![Vec::with_capacity(inl.stars.len()); req.observations.len()];
-        let (mut outside_marked, mut outside_dropped) = (0u64, 0u64);
-        let g = geometry;
-        for (r, star) in inl.stars.iter().enumerate() {
-            let sp = inl.star_pointer("/source/inline_stars", r);
-            let x = star.x + offset[0];
-            let y = star.y + offset[1];
-            if !x.is_finite() || !y.is_finite() {
-                return Err(Error::nonfinite(&sp, "Inline star coordinate is not finite."));
-            }
-            let ins = g.coordinates.inside(x, y, g.width, g.height);
-            if !ins {
-                match outside {
-                    OutsidePolicy::Error => {
-                        return Err(Error::new(artpop_core::ErrorCode::OutOfDomain, format!("Inline star {r} lies outside the frame.")).at("/source/outside"));
-                    }
-                    OutsidePolicy::Drop => {
-                        outside_dropped += 1;
-                        continue;
-                    }
-                    OutsidePolicy::RetainMarked => {
-                        outside_marked += 1;
-                    }
-                }
-            }
-            for (bi, obs) in req.observations.iter().enumerate() {
-                let m = star
-                    .mags
-                    .get(&obs.bandpass)
-                    .or_else(|| star.mags.iter().find(|(k, _)| artpop_core::filters::bands_match(k, &obs.bandpass)).map(|(_, v)| v))
-                    .copied()
-                    .ok_or_else(|| {
-                        Error::invalid(&format!("{sp}/mags"), format!("Inline star {r} is missing magnitude for observed bandpass '{}'.", obs.bandpass))
-                    })?;
-                if !m.is_finite() {
-                    return Err(Error::nonfinite(&format!("{sp}/mags/{}", obs.bandpass), "Inline star magnitude must be finite."));
-                }
-                band_mags[bi].push(m);
-            }
-            xs.push(x);
-            ys.push(y);
-            inside.push(ins);
-        }
-        let digest = format!("sha256:{}", crate::store::sha256_hex(&serde_json::to_vec(&inl.stars).map_err(|e| Error::internal(e.to_string()))?));
-        Some(PreparedInline {
-            xs,
-            ys,
-            inside,
-            band_mags,
-            total: inl.stars.len(),
-            outside_marked,
-            outside_dropped,
-            magnitude_system: inl.magnitude_system.clone(),
-            digest,
-        })
-    } else {
-        None
-    };
+    let overlay = source_spec.and_then(|s| s.inline_stars.as_ref().map(|v| (v, s.offset_pixels, s.outside))).or_else(|| replay.as_ref().map(Overlay::inputs));
+    overlay.map(|v| prepare_stars(ctx, &req.observations, geometry, v)).transpose()
+}
 
-    Ok(prepared_inline)
+fn prepare_stars(
+    ctx: &Ctx,
+    observations: &[ObservationSpec],
+    geometry: &Geometry,
+    (inl, offset, outside): (&super::source::InlineStarsInput, [f64; 2], OutsidePolicy),
+) -> Result<PreparedInline> {
+    if inl.stars.len() > ctx.config().limits.max_inline_values {
+        return Err(Error::new(artpop_core::ErrorCode::ResourceLimit, "Inline stars exceed max_inline_values; use a CSV catalog.").at("/source/inline_stars"));
+    }
+    let mut xs = Vec::with_capacity(inl.stars.len());
+    let mut ys = Vec::with_capacity(inl.stars.len());
+    let mut inside = Vec::with_capacity(inl.stars.len());
+    let mut band_mags: Vec<Vec<f64>> = vec![Vec::with_capacity(inl.stars.len()); observations.len()];
+    let (mut outside_marked, mut outside_dropped) = (0u64, 0u64);
+    let g = geometry;
+    for (r, star) in inl.stars.iter().enumerate() {
+        let sp = inl.star_pointer("/source/inline_stars", r);
+        let x = star.x + offset[0];
+        let y = star.y + offset[1];
+        if !x.is_finite() || !y.is_finite() {
+            return Err(Error::nonfinite(&sp, "Inline star coordinate is not finite."));
+        }
+        let ins = g.coordinates.inside(x, y, g.width, g.height);
+        if !ins {
+            match outside {
+                OutsidePolicy::Error => {
+                    return Err(Error::new(artpop_core::ErrorCode::OutOfDomain, format!("Inline star {r} lies outside the frame.")).at("/source/outside"));
+                }
+                OutsidePolicy::Drop => {
+                    outside_dropped += 1;
+                    continue;
+                }
+                OutsidePolicy::RetainMarked => {
+                    outside_marked += 1;
+                }
+            }
+        }
+        for (bi, obs) in observations.iter().enumerate() {
+            let m = star
+                .mags
+                .get(&obs.bandpass)
+                .or_else(|| star.mags.iter().find(|(k, _)| artpop_core::filters::bands_match(k, &obs.bandpass)).map(|(_, v)| v))
+                .copied()
+                .ok_or_else(|| {
+                    Error::invalid(&format!("{sp}/mags"), format!("Inline star {r} is missing magnitude for observed bandpass '{}'.", obs.bandpass))
+                })?;
+            if !m.is_finite() {
+                return Err(Error::nonfinite(&format!("{sp}/mags/{}", obs.bandpass), "Inline star magnitude must be finite."));
+            }
+            band_mags[bi].push(m);
+        }
+        xs.push(x);
+        ys.push(y);
+        inside.push(ins);
+    }
+    let digest = format!("sha256:{}", crate::store::sha256_hex(&serde_json::to_vec(&inl.stars).map_err(|e| Error::internal(e.to_string()))?));
+    Ok(PreparedInline {
+        xs,
+        ys,
+        inside,
+        band_mags,
+        total: inl.stars.len(),
+        outside_marked,
+        outside_dropped,
+        magnitude_system: inl.magnitude_system.clone(),
+        digest,
+    })
 }
 
 fn resolve_units(req: &Plan, geometry: &Geometry, photometry: &Photometry) -> Result<(f64, String)> {
@@ -851,9 +895,15 @@ fn check_systems(source: Option<&str>, instrument: Option<&imager::Instrument>, 
 }
 
 /// Resolved once before sampling, opening reference optics or publishing any files.
+struct BandCalibration {
+    scale: f64,
+    sky: f64,
+    calibration: f64,
+}
+
 struct Camera {
     inst_built: Option<imager::Instrument>,
-    scales: Vec<f64>,
+    calibration: Vec<BandCalibration>,
     obs_seed: Option<artpop_core::rng::Seed>,
     boundary: Boundary,
     output_zpt: f64,
@@ -949,16 +999,32 @@ fn render_plan(ctx: &Ctx, mut req: Plan, action: Action) -> Result<OpOutput> {
     let prepared_inline = prepare_inline(ctx, &req, geometry, source_spec)?;
     let field_bytes = field.as_ref().and_then(|f| f.info["working_bytes_estimate"].as_u64()).unwrap_or(0);
     let catalog_budget = available.saturating_sub(field_bytes);
+    let stored_cost = match &req.input {
+        Input::Stored(source) => Some(catalog::CatalogCost::stored(source, num_bands, catalog_budget)?),
+        _ => None,
+    };
 
     let inst_built = if req.render.kind == RenderKind::Artificial { Some(req.instrument.as_ref().unwrap().build(ctx, "/instrument")?) } else { None };
     check_systems(photometry.system.as_deref(), inst_built.as_ref(), prepared_inline.as_ref())?;
-    let scales = req
+    let calibration = req
         .observations
         .iter()
         .enumerate()
         .map(|(i, o)| match &inst_built {
-            Some(inst) => inst.mag_count_scale(&o.bandpass, o.exposure_s.unwrap()).map_err(|e| e.under(&format!("/observations/{i}"))),
-            None => Ok(10f64.powf(0.4 * output_zpt)),
+            Some(inst) => {
+                let path = format!("/observations/{i}");
+                let exposure = o.exposure_s.unwrap();
+                let scale = inst.mag_count_scale(&o.bandpass, exposure).map_err(|e| e.under(&path))?;
+                let sky = match o.sky_sb_mag_arcsec2 {
+                    Some(sb) => {
+                        inst.sb_to_counts_per_pixel(sb, &o.bandpass, exposure, geometry.pixel_scale("/source/geometry")?).map_err(|e| e.under(&path))?
+                    }
+                    None => 0.,
+                };
+                let calibration = inst.calibration_factor(&o.bandpass, exposure, output_zpt).map_err(|e| e.under(&path))?;
+                Ok(BandCalibration { scale, sky, calibration })
+            }
+            None => Ok(BandCalibration { scale: 10f64.powf(0.4 * output_zpt), sky: 0., calibration: 1. }),
         })
         .collect::<Result<Vec<_>>>()?;
     let obs_seed = if inst_built.is_some() { Some(ctx.seed()?) } else { None };
@@ -1018,7 +1084,11 @@ fn render_plan(ctx: &Ctx, mut req: Plan, action: Action) -> Result<OpOutput> {
                 estimate["catalog_rows_retained"] = json!(cost.rows);
                 estimate["working_catalog_bytes"] = json!(cost.bytes);
             }
-            Input::Stored(_) => estimate["catalog_rows_retained"] = Value::Null,
+            Input::Stored(_) => {
+                let cost = stored_cost.unwrap();
+                estimate["catalog_rows_retained"] = json!(cost.rows);
+                estimate["working_catalog_bytes"] = json!(cost.bytes);
+            }
         }
         if let Some(bands) = photometry.bands {
             for (i, obs) in req.observations.iter().enumerate() {
@@ -1039,7 +1109,7 @@ fn render_plan(ctx: &Ctx, mut req: Plan, action: Action) -> Result<OpOutput> {
         req,
         Camera {
             inst_built,
-            scales,
+            calibration,
             obs_seed,
             boundary,
             output_zpt,
@@ -1107,7 +1177,7 @@ impl PreparedSource {
 fn execute_plan(ctx: &Ctx, mut req: Plan, camera: Camera) -> Result<OpOutput> {
     let Camera {
         inst_built,
-        scales,
+        calibration,
         obs_seed,
         boundary,
         output_zpt,
@@ -1226,7 +1296,7 @@ fn execute_plan(ctx: &Ctx, mut req: Plan, camera: Camera) -> Result<OpOutput> {
     for (i, obs) in req.observations.iter().enumerate() {
         let p = format!("/observations/{i}");
         let bi = artpop_core::filters::find_band(bands, &obs.bandpass).ok_or_else(|| Error::unknown_filter(&format!("{p}/bandpass"), &obs.bandpass, bands))?;
-        let scale = scales[i];
+        let scale = calibration[i].scale;
         band_specs.push((bi, scale));
     }
 
@@ -1240,20 +1310,7 @@ fn execute_plan(ctx: &Ctx, mut req: Plan, camera: Camera) -> Result<OpOutput> {
         if !inl.xs.is_empty() {
             for (bi, (img, _, _)) in deposited.iter_mut().enumerate() {
                 let scale = band_specs[bi].1;
-                let weights: Vec<f64> = inl.band_mags[bi].iter().map(|&m| scale * 10f64.powf(-0.4 * m)).collect();
-                let (add_img, add_st) = sampling.deposit(
-                    geometry.coordinates,
-                    geometry.width,
-                    geometry.height,
-                    &inl.xs,
-                    &inl.ys,
-                    Some(&weights),
-                    Some(&inl.inside),
-                    InvalidPolicy::Error,
-                )?;
-                for (d, a) in img.data.iter_mut().zip(&add_img.data) {
-                    *d += a;
-                }
+                let add_st = inl.deposit(img, geometry.coordinates, sampling, bi, scale)?;
                 inline_flux[bi] = (add_st.selected_signal, add_st.deposited_signal);
                 if bi == 0 {
                     deposited_count = add_st.deposited;
@@ -1401,13 +1458,10 @@ fn execute_plan(ctx: &Ctx, mut req: Plan, camera: Camera) -> Result<OpOutput> {
                     let inst = inst_built.as_ref().unwrap();
                     let exposure_s = obs.exposure_s.unwrap();
                     let clamped = imager::sanitize_expected(&mut img).map_err(|e| e.under(&p))?;
-                    let sky = match obs.sky_sb_mag_arcsec2 {
-                        Some(sb) => inst.sb_to_counts_per_pixel(sb, &obs.bandpass, exposure_s, geometry.pixel_scale("/source/geometry")?).map_err(|e| e.under(&p))?,
-                        None => 0.0,
-                    };
+                    let sky=calibration[i].sky;
                     let raw = imager::realize_counts(&img, sky, inst.read_noise, obs_seed.unwrap(), &obs.bandpass).map_err(|e| e.under(&p))?;
                     timings.lap("noise");
-                    let cal = inst.calibration_factor(&obs.bandpass, exposure_s, output_zpt).map_err(|e| e.under(&p))?;
+                    let cal=calibration[i].calibration;
                     let rn2 = inst.read_noise * inst.read_noise;
                     let (expected_sum, raw_sum) = rayon::join(|| img.sum(), || raw.sum());
                     let (width, height) = (img.width, img.height);

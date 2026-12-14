@@ -146,6 +146,7 @@ pub enum McpCommandMode {
 }
 
 pub struct SetupOptions {
+    pub global_args: Vec<String>,
     pub agents: Vec<Harness>,
     pub auto_detect: bool,
     pub scope: Scope,
@@ -366,12 +367,36 @@ pub fn resolve_mcp_command(mode: McpCommandMode, current_exe: Option<&Path>, pro
     }
 }
 
+pub fn append_global_args(prefix: &mut String, args: &[String]) {
+    for arg in args {
+        prefix.push(' ');
+        prefix.push_str(&crate::generate::shell_quote_arg(arg));
+    }
+}
+
 pub fn skill_dir_matches(dest_skill_dir: &Path, skill: &EmbeddedSkill) -> bool {
     if !dest_skill_dir.is_dir() || dest_skill_dir.symlink_metadata().map(|m| m.file_type().is_symlink()).unwrap_or(false) {
         return false;
     }
+    let path = dest_skill_dir.join(".artpop-managed.json");
+    let Some(manifest) = fs::read(&path).ok().and_then(|v| serde_json::from_slice::<Value>(&v).ok()) else {
+        return false;
+    };
+    if path.is_symlink() || manifest["version"] != env!("CARGO_PKG_VERSION") {
+        return false;
+    }
     for f in skill.files {
         let target = dest_skill_dir.join(f.rel_path);
+        if target.is_symlink() || manifest["files"][f.rel_path] != artpop_service::store::sha256_hex(f.contents.as_bytes()) {
+            return false;
+        }
+        #[cfg(unix)]
+        if f.executable {
+            use std::os::unix::fs::PermissionsExt;
+            if !target.metadata().is_ok_and(|m| m.permissions().mode() & 0o111 != 0) {
+                return false;
+            }
+        }
         match fs::read(&target) {
             Ok(bytes) if bytes == f.contents.as_bytes() => {}
             _ => return false,
@@ -633,7 +658,8 @@ where
         }
     }
 
-    let (mcp_cmd, mcp_args) = resolve_mcp_command(opts.mcp_command, current_exe, opts.mcp_profile_full);
+    let (mcp_cmd, mut mcp_args) = resolve_mcp_command(opts.mcp_command, current_exe, opts.mcp_profile_full);
+    mcp_args.extend_from_slice(&opts.global_args);
     let mut mcp_actions = Vec::new();
     let mut mcp_modified = false;
     if opts.configure_mcp {
@@ -683,7 +709,8 @@ where
     }
 
     let entry_skill_path = canonical_skills_dir.join(ENTRY_SKILL_NAME).join("SKILL.md");
-    let (cli_prefix, _) = resolve_cli_command(current_exe);
+    let (mut cli_prefix, _) = resolve_cli_command(current_exe);
+    append_global_args(&mut cli_prefix, &opts.global_args);
     let mut next_steps = Vec::new();
     next_steps.push(format!(
         "Ready immediately via CLI (no client restart needed): read {} or run `{cli_prefix} skill {}`.",
@@ -742,6 +769,7 @@ mod tests {
         fs::write(home.join(".codex/config.toml"), "model = \"gpt-5\"\n\n[mcp_servers.other]\ncommand = \"other\"\n").unwrap();
 
         let opts = SetupOptions {
+            global_args: vec![],
             agents: vec![],
             auto_detect: true,
             scope: Scope::Global,
@@ -813,6 +841,7 @@ mod tests {
 
         // 1. Fresh directory with active CLAUDECODE env var -> detects Claude directly.
         let opts = SetupOptions {
+            global_args: vec![],
             agents: vec![],
             auto_detect: true,
             scope: Scope::Project,

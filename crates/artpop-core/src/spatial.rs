@@ -1031,19 +1031,18 @@ impl PreparedModel {
     // vertical profile analytically over the chord inside this detector
     // pixel, then integrate along the major axis. A thin ridge can otherwise
     // fall between quadrature nodes far from the center.
-    fn edge_on_pixel(&self, dx: f64, dy: f64) -> f64 {
-        let PreparedKind::Disk { cos_t: c, sin_t: s, vertical_profile, amplitude, scale_radius: r, inv_hz, .. } = self.kind else { unreachable!() };
+    fn projected_pixel(&self, dx: f64, dy: f64, c: f64, s: f64, r: f64, h: f64) -> f64 {
+        let extent = match self.kind {
+            PreparedKind::King { xt, .. } => xt.sqrt(),
+            _ => 32.,
+        };
         let mid = dx * c + dy * s;
         let half = 0.5 * (s.abs() + c.abs());
-        let lo = (mid - half).max(-32. * r);
-        let hi = (mid + half).min(32. * r);
-        if lo >= hi || ((dy * c - dx * s).abs() - half) * inv_hz > 32. {
+        let lo = (mid - half).max(-extent * r);
+        let hi = (mid + half).min(extent * r);
+        if lo >= hi || (dy * c - dx * s).abs() - half > extent * h {
             return 0.;
         }
-        let integral = |z: f64| match vertical_profile {
-            VerticalProfile::Exponential => -z.signum() * (-z.abs()).exp_m1(),
-            VerticalProfile::Sech2 => z.tanh(),
-        };
         // Intersect x and y bounds at fixed major coordinate. If a bound
         // is parallel to the chord it was already handled by lo/hi.
         let bounds = |offset: f64, slope: f64| {
@@ -1057,8 +1056,42 @@ impl PreparedModel {
         let chord = |u: f64| {
             let (a, b) = bounds(dx - u * c, -s);
             let (d, e) = bounds(dy - u * s, c);
-            let width = integral(b.min(e) * inv_hz) - integral(a.max(d) * inv_hz);
-            amplitude * r * crate::special::x_bessel_k1(u.abs() / r) * width.max(0.)
+            let (low, high) = ((a.max(d) / h).max(-extent), (b.min(e) / h).min(extent));
+            if high <= low {
+                return 0.;
+            }
+            if let PreparedKind::Disk { proj, amplitude, vertical_profile, .. } = self.kind {
+                let integral = |z: f64| match vertical_profile {
+                    VerticalProfile::Exponential => -z.signum() * (-z.abs()).exp_m1(),
+                    VerticalProfile::Sech2 => z.tanh(),
+                };
+                // Integrate physical height first. At inclination i the
+                // detector minor coordinate is Y cos(i) + Z sin(i).
+                // In scale units t=Y/r only one radial quadrature remains.
+                let (slope, factor) = match proj {
+                    DiskProjection::EdgeOn => return amplitude * r * crate::special::x_bessel_k1(u.abs() / r) * (integral(high) - integral(low)),
+                    DiskProjection::InclinedLow { shift, .. } => (r / shift, r / shift),
+                    DiskProjection::InclinedHigh { z_slope, .. } => (z_slope, 1.),
+                    DiskProjection::FaceOn => unreachable!(),
+                };
+                let (z0, z1) = (low * factor, high * factor);
+                let radial = |t: f64| {
+                    let dz = integral(z1 - slope * t) - integral(z0 - slope * t);
+                    dz * (-(u / r).hypot(t)).exp()
+                };
+                let cuts = [-12., -3., 0., 3., 12., z0 / slope, z1 / slope];
+                return 0.5 * amplitude * r * gl16_panels(-32., 32., &cuts, &radial);
+            }
+            // Integrate the minor coordinate in scale units. These nodes
+            // resolve the narrow ridge at every point along the major axis.
+            let profile = |v: f64| match self.kind {
+                PreparedKind::King { scale, inv_sqrt_1_xt, xt, .. } => {
+                    let r2 = (u / r).powi(2) + v * v;
+                    if r2 >= xt { 0. } else { scale * (1. / (1. + r2).sqrt() - inv_sqrt_1_xt).powi(2) }
+                }
+                _ => unreachable!(),
+            };
+            h * gl16_panels(low, high, &[-16., -4., -1., 0., 1., 4., 16.], &profile)
         };
         // Break at projected corners, the mid-plane crossings and the cusp.
         let diff = 0.5 * (c.abs() - s.abs());
@@ -1067,22 +1100,24 @@ impl PreparedModel {
     }
 
     fn add_compact_row(&self, y: f64, start: usize, out: &mut [f64]) -> f64 {
-        if let PreparedKind::Disk { x0, y0, scale_radius, inv_hz, proj: DiskProjection::EdgeOn, .. } = self.kind
-            && scale_radius.min(1. / inv_hz) <= 6.
-        {
+        let mut project = |x0: f64, y0: f64, c: f64, s: f64, r: f64, h: f64| {
             let mut sum = 0.;
             for (i, dst) in out.iter_mut().enumerate() {
-                let value = self.edge_on_pixel((start + i) as f64 - x0, y - y0);
+                let value = self.projected_pixel((start + i) as f64 - x0, y - y0, c, s, r, h);
                 *dst += value;
                 sum += value;
             }
-            return sum;
-        }
+            sum
+        };
         let (x0, y0, minor, metric, radius) = match self.kind {
             PreparedKind::Plummer { x0, y0, scale_radius, .. } => (x0, y0, scale_radius, [0.5, 0., 0., 0.5], 12.),
             PreparedKind::King { x0, y0, c_r, s_r, neg_s_b, c_b, .. } => {
                 let minor = 1. / neg_s_b.hypot(c_b);
                 let q = minor * c_r.hypot(s_r);
+                if q < 0.08 && minor <= 6. {
+                    let r = minor / q;
+                    return project(x0, y0, c_r * r, s_r * r, r, minor);
+                }
                 (x0, y0, minor, [c_r, s_r, neg_s_b, c_b].map(|x| x * minor * 0.5), (12. / q).min(128.))
             }
             PreparedKind::Disk { x0, y0, scale_radius, inv_hz, cos_t, sin_t, proj, .. } => {
@@ -1093,6 +1128,9 @@ impl PreparedModel {
                     DiskProjection::InclinedHigh { inv_sin, .. } => 1. / (inv_sin * inv_hz),
                 };
                 let minor = height.min(scale_radius);
+                if minor <= 6. && (matches!(proj, DiskProjection::EdgeOn) || height < 0.08 * scale_radius) {
+                    return project(x0, y0, cos_t, sin_t, scale_radius, height);
+                }
                 let a = 0.5 * minor / scale_radius;
                 let b = 0.5 * minor / height;
                 (x0, y0, minor, [a * cos_t, a * sin_t, -b * sin_t, b * cos_t], (12. * height.max(scale_radius) / minor).min(256.))
@@ -2224,17 +2262,29 @@ mod tests {
             (0..65).map(|y| p.add_smooth_row_range(y as f64, 0, &mut [0.; 65])).sum::<f64>()
         };
         for theta in [0., 0.15, 0.7, PI / 2.] {
-            let flux = sum(Model::Disk {
-                x0: 32.4,
-                y0: 32.49,
-                amplitude: 1. / (8. * PI),
-                scale_radius: 2.,
-                scale_height: 0.0001,
-                inclination_deg: 90.,
+            let king = sum(Model::King {
+                x0: 32.,
+                y0: 32.,
+                amplitude: 1. / king_effective_area(2., 10., 0.9999),
+                core_radius: 2.,
+                tidal_radius: 10.,
+                ellip: 0.9999,
                 theta,
-                vertical_profile: VerticalProfile::Exponential,
             });
-            assert!((flux - 1.).abs() < 0.001, "thin disk {theta} {flux}");
+            assert!((king - 1.).abs() < 0.001, "flattened King {theta}: {king}");
+            for inclination_deg in [90., 89.999, 89.99] {
+                let flux = sum(Model::Disk {
+                    x0: 32.4,
+                    y0: 32.49,
+                    amplitude: 1. / (8. * PI),
+                    scale_radius: 2.,
+                    scale_height: 0.0001,
+                    inclination_deg,
+                    theta,
+                    vertical_profile: VerticalProfile::Exponential,
+                });
+                assert!((flux - 1.).abs() < 0.001, "thin disk {theta} {inclination_deg} {flux}");
+            }
         }
         for (dx, dy) in [(0., 0.), (0.25, -0.33), (0.5, 0.5)] {
             let (x0, y0) = (32. + dx, 32. + dy);
