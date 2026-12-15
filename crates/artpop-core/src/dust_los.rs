@@ -4,7 +4,7 @@
 //! The galaxy frame is `(X, Y, Z)` with `Z` along the rotation axis. A sky offset `(x, y)` (arcsec, after
 //! rotating by the position angle) maps onto the line of sight at depth `d` (positive towards the observer):
 //! `X = x`, `Y = y cos i - d sin i`, `Z = y sin i + d cos i`. Dust is absorption-only; the column in front of
-//! each point dims the light emitted there.
+//! each point dims the light emitted there. The model and its sources are described in docs/DUST_MODEL.md.
 //!
 //! * Stellar components: a 3-D Sérsic spheroid (Prugniel-Simien deprojection, intrinsic axis ratio `q`) and an
 //!   exponential disk with an optional central hole and outer edge (sech² vertical profile).
@@ -31,7 +31,8 @@ pub enum Vertical {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum StarComponent {
-    /// Prugniel-Simien 3-D Sérsic: `s^-p exp(-b s^(1/n))`, `s = sqrt(X² + Y² + (Z/q)²) / re`.
+    /// Prugniel-Simien (1997) 3-D Sérsic: `s^-p exp(-b s^(1/n))`, `s = sqrt(X² + Y² + (Z/q)²) / re`, with
+    /// `p = 1 - 0.6097/n + 0.05463/n²` (Lima Neto, Gerbal & Márquez 1999).
     Sersic { re: f64, n: f64, q: f64 },
     /// `exp(-R/l) (1 - exp(-(R/hole)³)) / (1 + exp((R - edge)/edge_width)) sech²(Z/h)`.
     Disk { scale_length: f64, scale_height: f64, hole: f64, edge: f64, edge_width: f64 },

@@ -351,6 +351,9 @@ fn put_map(ctx: &Ctx, map: DustMap, mut meta: serde_json::Value, inputs: Vec<Str
 fn default_levels() -> Vec<f64> {
     vec![0.0, 0.25, 0.6, 1.0, 1.6, 2.4, 3.5, 5.0, 7.0, 10.0, 14.0]
 }
+/// Dust surface density per magnitude of `A_V` (Msun pc^-2 mag^-1): `N_H / A_V = 1.87e21 cm^-2 mag^-1` (Bohlin, Savage &
+/// Drake 1978 with `R_V = 3.1`; Draine 2003) times `m_H` is 15.1 Msun pc^-2, and Milky Way grain models have a dust-to-H
+/// mass ratio of 0.01 (Weingartner & Draine 2001; Draine & Li 2007). See docs/DUST_MODEL.md.
 fn dust_per_av() -> f64 {
     0.151
 }
@@ -502,9 +505,13 @@ fn spiral_arms(s: &LosSpiral, a: impl Fn(f64) -> f64, p: &str) -> Result<artpop_
     ))
 }
 
+/// Turbulence forcing parameter `b`: 1/3 solenoidal to 1 compressive; 0.4 is a natural mixture (Federrath et al. 2010)
+/// and close to the 0.48 measured in Taurus (Brunt 2010).
 fn forcing() -> f64 {
     0.4
 }
+/// 3-D density power-spectrum index: between dust emission (2.7, Miville-Deschenes et al. 2010) and SMC HI density
+/// (3.3, Stanimirovic & Lazarian 2001); 3 gives each octave equal variance.
 fn beta() -> f64 {
     3.0
 }
@@ -521,7 +528,7 @@ fn seed7() -> u64 {
     7
 }
 
-/// Supersonic turbulence: log-normal density with `sigma² = ln(1 + b² M²)`, octaves from the outer to the inner
+/// Supersonic turbulence: log-normal density with `sigma² = ln(1 + b² M²)` (Padoan, Nordlund & Jones 1997; Federrath et al. 2008), octaves from the outer to the inner
 /// scale on a `k^-spectral_index` spectrum, stretched `elongation` times along the azimuthal field and wound up by
 /// a flat rotation curve with a solid-body core for `shear_age_myr`.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
