@@ -158,14 +158,18 @@ pub fn resolve(ctx: &Ctx, spec: &DustSpec, bands: &[String], geometry: &crate::t
                     return Err(Error::invalid(&format!("/dust/extinction_law/a_band_over_a_v/{k}"), "Ratios must be finite and non-negative."));
                 }
             }
+            let mut missing = Vec::new();
             for b in bands {
                 let r = a_band_over_a_v.get(b).or_else(|| a_band_over_a_v.iter().find(|(k, _)| artpop_core::filters::bands_match(k, b)).map(|(_, v)| v));
                 match r {
                     Some(r) => {
                         ratios.insert(b.clone(), *r);
                     }
-                    None => ctx.warn("DUST_BAND_UNATTENUATED", format!("No A_band/A_V ratio for band {b}; the dust map does not dim it.")),
+                    None => missing.push(b.as_str()),
                 }
+            }
+            if !missing.is_empty() {
+                ctx.warn("DUST_BAND_UNATTENUATED", format!("No A_band/A_V ratio for bands {}; the dust map does not dim them.", missing.join(", ")));
             }
         }
         ExtinctionLaw::Ccm89 { r_v } => {
