@@ -94,14 +94,8 @@ impl DustMap {
 
     /// Pixel holding the continuous position `(x, y)`, if inside the frame.
     pub fn pixel_of(&self, coords: Coordinates, x: f64, y: f64) -> Option<(usize, usize)> {
-        if !coords.inside(x, y, self.width, self.height) {
-            return None;
-        }
-        let (x0, _) = coords.frame(self.width);
-        let (y0, _) = coords.frame(self.height);
-        let ix = ((x - x0).floor() as usize).min(self.width - 1);
-        let iy = ((y - y0).floor() as usize).min(self.height - 1);
-        Some((ix, iy))
+        // The renderer's binning rule, so a star reads the dust of the pixel it lands in.
+        crate::image::pixel_cell(coords, self.width, self.height, x, y)
     }
 
     /// Stored fractions of a pixel, or `None` when all its light is at level 0.
@@ -279,8 +273,14 @@ mod tests {
     fn pixel_of_follows_coordinates() {
         let m = map_2x2();
         assert_eq!(m.pixel_of(Coordinates::PixelCentersV1, -0.4, 0.6), Some((0, 1)));
-        assert_eq!(m.pixel_of(Coordinates::ArtPop012, 0.4, 1.6), Some((0, 1)));
+        assert_eq!(m.pixel_of(Coordinates::ArtPop012, 0.4, 0.6), Some((0, 1)));
+        assert_eq!(m.pixel_of(Coordinates::ArtPop012, 0.4, 1.6), None); // not deposited by the legacy binner either
         assert_eq!(m.pixel_of(Coordinates::PixelCentersV1, 1.6, 0.0), None);
+        // ArtPop 0.1.2 bins like fast-histogram: on a 5x5 frame a star at (1.8, 1) lands in, and reads dust from,
+        // column 2 (review case).
+        let m5 = DustMap::from_parts(5, 5, vec![0.0, 1.0], 0, 0, vec![]).unwrap();
+        assert_eq!(m5.pixel_of(Coordinates::ArtPop012, 1.8, 1.0), Some((2, 1)));
+        assert_eq!(m5.pixel_of(Coordinates::ArtPop012, 1.8, 1.0), crate::image::pixel_cell(Coordinates::ArtPop012, 5, 5, 1.8, 1.0));
     }
 
     #[test]

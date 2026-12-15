@@ -410,6 +410,14 @@ pub fn validate(ctx: &Ctx, mut req: ValidateRequest) -> Result<OpOutput> {
             plan_population(&nested, &pop, &mut plan).map_err(|e| e.under("/request"))?;
         }
         "source.build" => super::source::preflight(&nested, crate::parse_request(resolved.clone(), "/request")?, &mut plan).map_err(|e| e.under("/request"))?,
+        "dust.map-build" => {
+            let (w, h) = super::dust::map_preflight(&nested, &crate::parse_request(resolved.clone(), "/request")?).map_err(|e| e.under("/request"))?;
+            plan = json!({ "width": w, "height": h });
+        }
+        "dust.los-build" => {
+            let (_, _, p) = super::dust::los_preflight(&nested, &crate::parse_request(resolved.clone(), "/request")?).map_err(|e| e.under("/request"))?;
+            plan = json!({ "integrated_rows": [p.rows.0, p.rows.1], "rows_per_batch": p.batch_rows, "raw_row_bytes": p.row_bytes, "output_bytes": p.output_bytes });
+        }
         "simulate" => {
             plan = super::simulate::preflight(&nested, resolved.clone(), super::simulate::Action::Validate).map_err(|e| e.under("/request"))?;
         }

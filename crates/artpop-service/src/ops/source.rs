@@ -418,6 +418,9 @@ pub(super) fn preflight_spatial(
 
 pub(super) fn preflight(ctx: &Ctx, req: BuildRequest, report: &mut Value) -> Result<()> {
     check_input(ctx, &req)?;
+    if let Some(d) = &req.dust {
+        crate::ops::dust::check_map_shape(ctx, d, &req.geometry)?;
+    }
     if let (Some(PopulationInput::Build(pop)), Some(model)) = (&req.population, &req.spatial_model) {
         let meta = preflight_spatial(ctx, model, &req.geometry, req.offset_pixels, req.outside, pop, ctx.exec.max_memory_bytes, report)?;
         report["spatial_model"] = meta;
