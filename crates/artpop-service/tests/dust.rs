@@ -219,3 +219,18 @@ fn los_build_makes_maps_that_drive_sources() {
         assert_eq!(e.err("dust.los-build", req)["path"], "/backend");
     }
 }
+
+#[test]
+fn los_build_example_is_a_valid_model() {
+    let mut ex = artpop_service::ops::system::example("dust.los-build");
+    // The envelope fields (schema_version, execution) are stripped before the request reaches the operation.
+    ex.as_object_mut().unwrap().remove("schema_version");
+    assert_eq!(artpop_service::ops::system::example_kind("dust.los-build"), "offline");
+    let req: artpop_service::ops::dust::LosBuildRequest = serde_json::from_value(ex).unwrap();
+    let (m, derived) = artpop_service::ops::dust::los_model(&req).unwrap();
+    m.validate().unwrap();
+    assert_eq!((m.stars.len(), m.dust.len()), (3, 2));
+    // The example's spiral has a plausible face-on optical depth.
+    let av = derived["dust"][0]["peak_face_on_av"].as_f64().unwrap();
+    assert!((0.2..2.0).contains(&av), "{av}");
+}
