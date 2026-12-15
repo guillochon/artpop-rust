@@ -282,3 +282,462 @@ pub fn inspect(ctx: &Ctx, req: InspectRequest) -> Result<OpOutput> {
     }
     Ok(OpOutput::new(out))
 }
+
+// ------------------------------------------------------------------ dust.los-build
+
+fn put_map(ctx: &Ctx, map: DustMap, mut meta: serde_json::Value, inputs: Vec<String>) -> Result<crate::store::ArtifactRef> {
+    let summary = summarize(&map);
+    let m = meta.as_object_mut().ok_or_else(|| Error::internal("dust map metadata must be an object"))?;
+    m.insert("width".into(), json!(map.width));
+    m.insert("height".into(), json!(map.height));
+    m.insert("av_levels".into(), json!(map.levels));
+    m.insert("row_start".into(), json!(map.row_start));
+    m.insert("rows".into(), json!(map.rows));
+    m.insert("layout".into(), json!("fractions[row - row_start][x][level], u8 quanta summing to 255"));
+    m.insert("summary".into(), summary);
+    let shape = vec![map.rows, map.width, map.levels.len()];
+    ctx.put(KIND, meta, vec![Member::u8_owned("fractions", map.fractions, shape)], inputs)
+}
+
+fn default_levels() -> Vec<f64> {
+    vec![0.0, 0.25, 0.6, 1.0, 1.6, 2.4, 3.5, 5.0, 7.0, 10.0, 14.0]
+}
+fn dust_per_av() -> f64 {
+    0.151
+}
+fn sech2_kind() -> VerticalKind {
+    VerticalKind::Sech2
+}
+fn yes() -> bool {
+    true
+}
+fn max_steps() -> usize {
+    20_000
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum VerticalKind {
+    Sech2,
+    Gaussian,
+}
+
+/// A stellar component (light source) of the 3-D model.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LosStar {
+    /// Oblate Sérsic spheroid (Prugniel-Simien deprojection); `axis_ratio` is intrinsic (short/long).
+    Sersic { label: String, effective_radius_pc: f64, sersic_index: f64, axis_ratio: f64 },
+    /// Exponential disk, sech² vertical profile, optional central hole and soft outer edge.
+    Disk {
+        label: String,
+        scale_length_pc: f64,
+        scale_height_pc: f64,
+        #[serde(default)]
+        inner_hole_pc: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outer_edge_pc: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edge_width_pc: Option<f64>,
+    },
+}
+
+/// A dust component, normalized by its total dust mass.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LosDust {
+    /// Ring: two-sided Gaussian in radius around `radius_pc`.
+    Ring {
+        mass_msun: f64,
+        radius_pc: f64,
+        width_inner_pc: f64,
+        width_outer_pc: f64,
+        scale_height_pc: f64,
+        #[serde(default = "sech2_kind")]
+        vertical: VerticalKind,
+        /// Rms height warp (pc).
+        #[serde(default)]
+        warp_pc: f64,
+        #[serde(default = "yes")]
+        turbulent: bool,
+    },
+    /// Exponential disk with optional central hole and sharp outer edge.
+    Exponential {
+        mass_msun: f64,
+        scale_length_pc: f64,
+        scale_height_pc: f64,
+        #[serde(default)]
+        inner_hole_pc: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outer_edge_pc: Option<f64>,
+        #[serde(default = "sech2_kind")]
+        vertical: VerticalKind,
+        #[serde(default)]
+        warp_pc: f64,
+        #[serde(default = "yes")]
+        turbulent: bool,
+    },
+}
+
+fn forcing() -> f64 {
+    0.4
+}
+fn beta() -> f64 {
+    3.0
+}
+fn elong() -> f64 {
+    8.0
+}
+fn shear_age() -> f64 {
+    30.0
+}
+fn core_pc() -> f64 {
+    1000.0
+}
+fn seed7() -> u64 {
+    7
+}
+
+/// Supersonic turbulence: log-normal density with `sigma² = ln(1 + b² M²)`, octaves from the outer to the inner
+/// scale on a `k^-spectral_index` spectrum, stretched `elongation` times along the azimuthal field and wound up by
+/// a flat rotation curve with a solid-body core for `shear_age_myr`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LosTurbulence {
+    pub mach: f64,
+    #[serde(default = "forcing")]
+    pub forcing: f64,
+    pub outer_scale_pc: f64,
+    pub inner_scale_pc: f64,
+    #[serde(default = "beta")]
+    pub spectral_index: f64,
+    #[serde(default = "elong")]
+    pub elongation: f64,
+    #[serde(default = "shear_age")]
+    pub shear_age_myr: f64,
+    pub rotation_speed_kms: f64,
+    #[serde(default = "core_pc")]
+    pub rotation_core_pc: f64,
+    #[serde(default = "seed7")]
+    pub seed: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Backend {
+    /// Canonical f64 result on all CPU cores.
+    #[default]
+    Cpu,
+    /// f32 GPU kernel (needs a build with `--features gpu`); fails if no GPU is available.
+    Gpu,
+    /// GPU when built in and available, otherwise CPU.
+    Auto,
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LosBuildRequest {
+    pub geometry: crate::types::Geometry,
+    pub distance: crate::types::Quantity,
+    /// Galaxy centre relative to the frame model centre, pixels.
+    #[serde(default)]
+    pub offset_pixels: [f64; 2],
+    pub inclination_deg: f64,
+    /// Major axis counterclockwise from +x.
+    #[serde(default)]
+    pub position_angle_deg: f64,
+    pub stars: Vec<LosStar>,
+    pub dust: Vec<LosDust>,
+    /// Dust surface density per magnitude of face-on `A_V` (Milky Way dust, `R_V = 3.1`).
+    #[serde(default = "dust_per_av")]
+    pub dust_per_av_msun_pc2: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turbulence: Option<LosTurbulence>,
+    /// Horizontal scale of ring warps (pc), default the first ring's outer width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warp_scale_pc: Option<f64>,
+    #[serde(default = "default_levels")]
+    pub av_levels: Vec<f64>,
+    /// Step along the line of sight inside the thin layers (pc); default from the scale heights and turbulence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_pc: Option<f64>,
+    #[serde(default = "max_steps")]
+    pub max_steps: usize,
+    #[serde(default)]
+    pub backend: Backend,
+}
+
+fn positive(v: f64, p: &str) -> Result<f64> {
+    if v.is_finite() && v > 0.0 { Ok(v) } else { Err(Error::invalid(p, "Must be positive and finite.")) }
+}
+
+/// Convert a request into the core model (arcsec units) and report derived quantities.
+pub fn los_model(req: &LosBuildRequest) -> Result<(artpop_core::dust_los::LosModel, serde_json::Value)> {
+    use artpop_core::dust_los::*;
+    let dist = crate::units::length_pc(&req.distance, "/distance")?;
+    let pc_per_as = dist * std::f64::consts::PI / 648000.0;
+    let a = |pc: f64| pc / pc_per_as;
+    let ps = req.geometry.pixel_scale("/geometry")?;
+    let (cx, cy) = req.geometry.coordinates.model_center(req.geometry.width, req.geometry.height);
+    let half = if req.geometry.coordinates == artpop_core::spatial::Coordinates::ArtPop012 { 0.5 } else { 0.0 };
+    let inc = req.inclination_deg;
+    if !(0.0..=90.0).contains(&inc) {
+        return Err(Error::invalid("/inclination_deg", "Inclination must be between 0 and 90 degrees."));
+    }
+    let vert = |v: VerticalKind| if v == VerticalKind::Sech2 { Vertical::Sech2 } else { Vertical::Gaussian };
+    let mut stars = Vec::new();
+    for (k, s) in req.stars.iter().enumerate() {
+        let p = format!("/stars/{k}");
+        stars.push(match *s {
+            LosStar::Sersic { effective_radius_pc, sersic_index, axis_ratio, .. } => {
+                if !(0.2..=12.0).contains(&sersic_index) || !(axis_ratio > 0.0 && axis_ratio <= 1.0) {
+                    return Err(Error::invalid(&p, "Sersic index must be 0.2-12 and axis ratio in (0, 1]."));
+                }
+                StarComponent::Sersic { re: a(positive(effective_radius_pc, &p)?), n: sersic_index, q: axis_ratio }
+            }
+            LosStar::Disk { scale_length_pc, scale_height_pc, inner_hole_pc, outer_edge_pc, edge_width_pc, .. } => StarComponent::Disk {
+                scale_length: a(positive(scale_length_pc, &p)?),
+                scale_height: a(positive(scale_height_pc, &p)?),
+                hole: a(inner_hole_pc.max(0.0)),
+                edge: outer_edge_pc.map_or(f64::INFINITY, a),
+                edge_width: a(edge_width_pc.unwrap_or(0.03 * outer_edge_pc.unwrap_or(0.0)).max(scale_height_pc)),
+            },
+        });
+    }
+    let mut dust = Vec::new();
+    let mut masses = Vec::new();
+    for (k, d) in req.dust.iter().enumerate() {
+        let p = format!("/dust/{k}");
+        let (mass, shape, h, v, warp, turbulent) = match *d {
+            LosDust::Ring { mass_msun, radius_pc, width_inner_pc, width_outer_pc, scale_height_pc, vertical, warp_pc, turbulent } => (
+                mass_msun,
+                DustShape::Ring { r0: a(positive(radius_pc, &p)?), s_in: a(positive(width_inner_pc, &p)?), s_out: a(positive(width_outer_pc, &p)?) },
+                scale_height_pc,
+                vertical,
+                warp_pc,
+                turbulent,
+            ),
+            LosDust::Exponential { mass_msun, scale_length_pc, scale_height_pc, inner_hole_pc, outer_edge_pc, vertical, warp_pc, turbulent } => (
+                mass_msun,
+                DustShape::Exponential {
+                    scale_length: a(positive(scale_length_pc, &p)?),
+                    hole: a(inner_hole_pc.max(0.0)),
+                    edge: outer_edge_pc.map_or(f64::INFINITY, a),
+                },
+                scale_height_pc,
+                vertical,
+                warp_pc,
+                turbulent,
+            ),
+        };
+        positive(mass, &format!("{p}/mass_msun"))?;
+        // Face-on A_V at the profile peak from the mass: M = dust_per_av * integral(A_V dArea).
+        let rmax = match shape {
+            DustShape::Ring { r0, s_out, .. } => r0 + 10.0 * s_out,
+            DustShape::Exponential { scale_length, edge, .. } => edge.min(40.0 * scale_length),
+        };
+        let f = |r: f64| std::f64::consts::TAU * r * dust_radial(&shape, r);
+        let area_pc2 = artpop_core::special::integrate_gk15(&f, 0.0, rmax, 0.0, 1e-10, 40)? * pc_per_as * pc_per_as;
+        let amplitude = mass / (positive(req.dust_per_av_msun_pc2, "/dust_per_av_msun_pc2")? * area_pc2);
+        masses.push(json!({ "mass_msun": mass, "peak_face_on_av": amplitude }));
+        dust.push(DustComponent {
+            amplitude,
+            shape,
+            scale_height: a(positive(h, &format!("{p}/scale_height_pc"))?),
+            vertical: vert(v),
+            warp: a(warp.max(0.0)),
+            turbulent,
+        });
+    }
+    // Reference radius and height for shear and normalization: the first ring, else the first dust disk.
+    let (r_ref, h_ref) =
+        dust.iter().find_map(|d| if let DustShape::Ring { r0, .. } = d.shape { Some((r0, d.scale_height)) } else { None }).unwrap_or_else(|| {
+            match dust.first().map(|d| (&d.shape, d.scale_height)) {
+                Some((DustShape::Exponential { scale_length, .. }, h)) => (2.0 * scale_length, h),
+                _ => (1.0, 1.0),
+            }
+        });
+    let mut derived = json!({ "pc_per_arcsec": pc_per_as, "dust": masses });
+    let turbulence = match &req.turbulence {
+        None => None,
+        Some(t) => {
+            let p = "/turbulence";
+            let sigma = (1.0 + (t.forcing * t.mach).powi(2)).ln().sqrt();
+            let oct = octaves(a(positive(t.outer_scale_pc, p)?), a(positive(t.inner_scale_pc, p)?), t.spectral_index, positive(t.elongation, p)?, t.seed);
+            let (scale, shift) = normalization(&oct, sigma, r_ref, 3.0 * h_ref, t.seed);
+            derived["turbulence"] =
+                json!({ "sigma_ln": sigma, "octaves": oct.len(), "scales_pc": oct.iter().map(|o| pc_per_as / o.inv_lambda).collect::<Vec<_>>() });
+            Some(Turbulence {
+                octaves: oct,
+                scale,
+                shift,
+                speed: t.rotation_speed_kms * 1.0227 / pc_per_as,
+                core: a(t.rotation_core_pc),
+                shear_time: t.shear_age_myr,
+                r_ref,
+            })
+        }
+    };
+    let warp = if dust.iter().any(|d| d.warp > 0.0) {
+        let first_width = req.dust.iter().find_map(|d| if let LosDust::Ring { width_outer_pc, .. } = d { Some(*width_outer_pc) } else { None });
+        let scale = a(req.warp_scale_pc.or(first_width).unwrap_or(500.0));
+        let oct = octaves(4.0 * scale, 2.0 * scale, 3.0, 4.0, req.turbulence.as_ref().map_or(7, |t| t.seed) + 101);
+        let (norm, _) = normalization(&oct, 1.0, r_ref, 0.0, 11);
+        Some(Warp { octaves: oct, norm })
+    } else {
+        None
+    };
+    let (si, ci) = inc.to_radians().sin_cos();
+    let step = match req.step_pc {
+        Some(s) => a(positive(s, "/step_pc")?),
+        None => {
+            // Resolve every layer vertically (h/4 along z) and radially, and the smallest turbulent cell.
+            let mut s = f64::INFINITY;
+            for d in &dust {
+                s = s.min(0.25 * d.scale_height / ci.max(1e-3));
+                if let DustShape::Ring { s_in, .. } = d.shape {
+                    s = s.min(0.25 * s_in / si.max(1e-3));
+                }
+            }
+            for st in &stars {
+                if let StarComponent::Disk { scale_height, .. } = st {
+                    s = s.min(0.25 * scale_height / ci.max(1e-3));
+                }
+            }
+            if let Some(t) = &turbulence {
+                s = s.min(0.7 / t.octaves.last().map_or(f64::INFINITY, |o| o.inv_lambda));
+            }
+            s.max(0.02 * ps)
+        }
+    };
+    derived["step_arcsec"] = json!(step);
+    let m = LosModel {
+        width: req.geometry.width,
+        height: req.geometry.height,
+        pixel_scale: ps,
+        center: (cx + req.offset_pixels[0] - half, cy + req.offset_pixels[1] - half),
+        inclination: inc.to_radians(),
+        position_angle: req.position_angle_deg.to_radians(),
+        stars,
+        dust,
+        turbulence,
+        warp,
+        levels: req.av_levels.clone(),
+        step,
+        max_steps: req.max_steps.clamp(1, 200_000),
+    };
+    m.validate()?;
+    Ok((m, derived))
+}
+
+/// Run the line-of-sight pass on the requested backend; returns the raw rows and the backend used.
+fn integrate(
+    ctx: &Ctx,
+    m: &artpop_core::dust_los::LosModel,
+    backend: Backend,
+    r0: usize,
+    r1: usize,
+) -> Result<(Vec<artpop_core::dust_los::RowRaw>, serde_json::Value)> {
+    #[cfg(feature = "gpu")]
+    {
+        if backend != Backend::Cpu {
+            match artpop_core::dust_los_gpu::integrate_rows_gpu(m, r0, r1) {
+                Ok((rows, adapter)) => return Ok((rows, json!({ "kind": "gpu", "precision": "f32", "adapter": adapter }))),
+                Err(e) if backend == Backend::Auto => ctx.warn("GPU_UNAVAILABLE", format!("GPU line-of-sight pass failed, using the CPU: {}", e.message)),
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    #[cfg(not(feature = "gpu"))]
+    {
+        if backend == Backend::Gpu {
+            return Err(Error::invalid("/backend", "This build has no GPU support; rebuild artpop-rust with `--features gpu` or use backend cpu/auto."));
+        }
+        let _ = ctx;
+    }
+    Ok((artpop_core::dust_los::integrate_rows_cpu(m, r0, r1)?, json!({ "kind": "cpu", "precision": "f64", "threads": rayon::current_num_threads() })))
+}
+
+pub fn los_build(ctx: &Ctx, req: LosBuildRequest) -> Result<OpOutput> {
+    let t0 = std::time::Instant::now();
+    req.geometry.validate("/geometry", ctx.config().limits.max_image_pixels)?;
+    if req.stars.is_empty() || req.dust.is_empty() {
+        return Err(Error::invalid("/stars", "Give at least one stellar and one dust component."));
+    }
+    let (m, derived) = los_model(&req)?;
+    let (r0, r1) = artpop_core::dust_los::thin_rows(&m);
+    let (raw, backend) = integrate(ctx, &m, req.backend, r0, r1)?;
+    let t_los = t0.elapsed().as_secs_f64();
+    let out = artpop_core::dust_los::assemble(&m, r0, raw)?;
+    let pc_per_as = derived["pc_per_arcsec"].as_f64().unwrap_or(1.0);
+    let pix_area = m.pixel_scale * m.pixel_scale;
+    let dust_in_frame = out.av_total.iter().sum::<f64>() * pix_area * pc_per_as * pc_per_as * req.dust_per_av_msun_pc2;
+    let request = serde_json::to_value(&req).unwrap_or_default();
+    let (w, h) = (m.width, m.height);
+    let mut artifacts = Vec::new();
+    let mut comps = Vec::new();
+    for (k, (map, light)) in out.maps.into_iter().zip(out.light).enumerate() {
+        let label = match &req.stars[k] {
+            LosStar::Sersic { label, .. } | LosStar::Disk { label, .. } => label.clone(),
+        };
+        let total = artpop_core::dust_los::total_light(&m, k)?;
+        let in_frame = light.iter().sum::<f64>() * pix_area;
+        let t_mean = |ratio: f64| {
+            let tr = map.transmissions(ratio);
+            let mut s = 0.0;
+            for y in map.row_start..map.row_start + map.rows {
+                for x in 0..w {
+                    s += light[y * w + x] * map.pixel_transmission(x, y, &tr);
+                }
+            }
+            let outside: f64 = light[..map.row_start * w].iter().chain(&light[(map.row_start + map.rows) * w..]).sum();
+            (s + outside) / light.iter().sum::<f64>().max(1e-300)
+        };
+        let tv = t_mean(1.0);
+        let img = artpop_core::image::Image::new(w, h, light)?;
+        let li = ctx.put(
+            "image",
+            json!({ "width": w, "height": h, "unit": "relative", "component": label, "los_build": request }),
+            vec![crate::codec::image_member_owned("image", img, "relative")],
+            vec![],
+        )?;
+        let mm = put_map(ctx, map, json!({ "component": label, "backend": backend, "los_build": request }), vec![])?;
+        comps.push(json!({
+            "label": label,
+            "dust_map_artifact_id": mm.artifact_id,
+            "light_image_artifact_id": li.artifact_id,
+            "light_fraction_in_frame": in_frame / total,
+            "mean_v_transmission": tv,
+        }));
+        artifacts.push(mm);
+        artifacts.push(li);
+    }
+    let av = artpop_core::image::Image::new(w, h, out.av_total)?;
+    let (_, av_max) = av.min_max();
+    let ai = ctx.put(
+        "image",
+        json!({ "width": w, "height": h, "unit": "mag A_V", "quantity": "total A_V through the galaxy", "los_build": request }),
+        vec![crate::codec::image_member_owned("image", av, "mag")],
+        vec![],
+    )?;
+    let mut res = json!({
+        "components": comps,
+        "av_total_image_artifact_id": ai.artifact_id,
+        "max_av_through_galaxy": av_max,
+        "dust_mass_in_frame_msun": dust_in_frame,
+        "dusty_rows": [out.rows.0, out.rows.1],
+        "integrated_rows": [r0, r1],
+        "backend": backend,
+        "derived": derived,
+        "timings_s": { "line_of_sight": t_los, "total": t0.elapsed().as_secs_f64() },
+    });
+    if req.backend == Backend::Cpu {
+        res["backend"]["canonical"] = json!(true);
+    }
+    artifacts.push(ai);
+    let mut o = OpOutput::new(res);
+    for a in artifacts {
+        o = o.with(a);
+    }
+    Ok(o)
+}

@@ -164,3 +164,58 @@ fn fused_multi_band_render_dims_each_band_by_its_own_ratio() {
     let t = 10f64.powf(-0.4 * AV * RATIO_I);
     assert!((b[1] / a[1] - t).abs() < 1e-9, "i {} vs {t}", b[1] / a[1]);
 }
+
+fn los_request() -> Value {
+    json!({
+        "geometry": { "width": 340, "height": 100, "pixel_scale_arcsec": 0.5 },
+        "distance": { "value": 10, "unit": "Mpc" },
+        "inclination_deg": 80, "position_angle_deg": 5,
+        "stars": [
+            { "kind": "sersic", "label": "bulge", "effective_radius_pc": 600, "sersic_index": 3, "axis_ratio": 0.7 },
+            { "kind": "disk", "label": "disk", "scale_length_pc": 900, "scale_height_pc": 120, "outer_edge_pc": 3000 }
+        ],
+        "dust": [
+            { "kind": "ring", "mass_msun": 2e6, "radius_pc": 1800, "width_inner_pc": 150, "width_outer_pc": 300, "scale_height_pc": 60, "warp_pc": 20 },
+            { "kind": "exponential", "mass_msun": 2e5, "scale_length_pc": 800, "scale_height_pc": 20, "turbulent": false }
+        ],
+        "turbulence": { "mach": 10, "outer_scale_pc": 150, "inner_scale_pc": 40, "rotation_speed_kms": 250 },
+        "av_levels": [0, 0.5, 1, 2, 4, 8]
+    })
+}
+
+#[test]
+fn los_build_makes_maps_that_drive_sources() {
+    let e = Env::new("dust-los");
+    let r = e.ok("dust.los-build", los_request());
+    let res = &r["result"];
+    assert_eq!(res["backend"]["kind"], "cpu");
+    let comps = res["components"].as_array().unwrap();
+    assert_eq!(comps.len(), 2);
+    // Everything sits inside the frame: the dust mass and the disk light are recovered.
+    let m = res["dust_mass_in_frame_msun"].as_f64().unwrap();
+    assert!((m / 2.2e6 - 1.0).abs() < 0.03, "dust mass {m}");
+    let fd = comps[1]["light_fraction_in_frame"].as_f64().unwrap();
+    assert!((fd - 1.0).abs() < 0.02, "disk in frame {fd}");
+    // The disk shares the dust plane, so it is dimmed more than the bulge.
+    let (tb, td) = (comps[0]["mean_v_transmission"].as_f64().unwrap(), comps[1]["mean_v_transmission"].as_f64().unwrap());
+    assert!(td < tb && td < 0.95, "{tb} {td}");
+    // Same request, same artifacts (deterministic).
+    let again = e.ok("dust.los-build", los_request());
+    assert_eq!(again["result"]["components"], res["components"]);
+    // The disk's light image and dust map build a source directly.
+    let grid = e.ok("spatial.grid-build", json!({ "weights_image": { "artifact_id": comps[1]["light_image_artifact_id"] }, "width": 340, "height": 100 }));
+    let iso = e.fixture_isochrone();
+    e.ok("source.build", json!({
+        "population": { "isochrone": { "artifact_id": iso }, "normalization": { "kind": "current_mass", "value": 1e6 }, "distance": { "value": 10, "unit": "Mpc" }, "mag_limit": { "magnitude": 27, "band": "LSST_i" } },
+        "spatial_model": { "kind": "grid", "grid": { "artifact_id": grid["result"]["spatial_grid_artifact_id"] } },
+        "geometry": { "width": 340, "height": 100, "pixel_scale_arcsec": 0.5 },
+        "dust": { "map": { "artifact_id": comps[1]["dust_map_artifact_id"] }, "extinction_law": { "kind": "ccm89" } },
+        "execution": seed("0000000000000d05"),
+    }));
+    #[cfg(not(feature = "gpu"))]
+    {
+        let mut req = los_request();
+        req["backend"] = json!("gpu");
+        assert_eq!(e.err("dust.los-build", req)["path"], "/backend");
+    }
+}
