@@ -11,6 +11,9 @@
 
 pub mod convolve;
 pub mod dust;
+pub mod dust_los;
+#[cfg(feature = "gpu")]
+pub mod dust_los_gpu;
 pub mod error;
 pub mod fastmath;
 pub mod filters;

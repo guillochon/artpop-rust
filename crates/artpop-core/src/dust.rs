@@ -73,7 +73,7 @@ impl DustMap {
                     f[k] = p[i];
                 }
                 let dst = &mut fractions[(r * width + x) * nl..(r * width + x + 1) * nl];
-                quantize(&f, dst);
+                quantize_into(&f, dst);
             }
         }
         Ok(DustMap { width, height, levels: levels.to_vec(), row_start, rows, fractions })
@@ -166,7 +166,7 @@ fn check_levels(levels: &[f64]) -> Result<()> {
 }
 
 /// Largest-remainder quantization of non-negative weights into bytes summing to [`QUANTA`].
-fn quantize(w: &[f64], out: &mut [u8]) {
+pub fn quantize_into(w: &[f64], out: &mut [u8]) {
     let total: f64 = w.iter().sum();
     out.fill(0);
     if !(total > 0.0) {
