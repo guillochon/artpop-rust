@@ -10,6 +10,7 @@
 #![allow(clippy::result_large_err, clippy::neg_cmp_op_on_partial_ord)]
 
 pub mod convolve;
+pub mod dust;
 pub mod error;
 pub mod fastmath;
 pub mod filters;
