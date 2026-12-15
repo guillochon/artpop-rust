@@ -234,3 +234,34 @@ fn los_build_example_is_a_valid_model() {
     let av = derived["dust"][0]["peak_face_on_av"].as_f64().unwrap();
     assert!((0.2..2.0).contains(&av), "{av}");
 }
+
+#[test]
+fn los_spiral_dust_conserves_mass_and_is_validated() {
+    let e = Env::new("dust-spiral");
+    let req = |spiral: Value| {
+        json!({
+            "geometry": { "width": 240, "height": 240, "pixel_scale_arcsec": 0.5 },
+            "distance": { "value": 10, "unit": "Mpc" },
+            "inclination_deg": 10,
+            "stars": [{ "kind": "disk", "label": "disk", "scale_length_pc": 900, "scale_height_pc": 150, "outer_edge_pc": 2500 }],
+            "dust": [{ "kind": "exponential", "mass_msun": 1e6, "scale_length_pc": 700, "scale_height_pc": 50, "outer_edge_pc": 2400,
+                       "turbulent": false, "spiral": spiral }]
+        })
+    };
+    let smooth = e.ok("dust.los-build", req(Value::Null));
+    let arms = e.ok("dust.los-build", req(json!({ "scale_radius_pc": 900, "pitch_deg": 20, "arm_contrast": 1.0, "arm_width_fraction": 0.15 })));
+    let (ms, ma) = (smooth["result"]["dust_mass_in_frame_msun"].as_f64().unwrap(), arms["result"]["dust_mass_in_frame_msun"].as_f64().unwrap());
+    // Arms move dust around without changing its total (pixelization limits the agreement).
+    assert!((ma / ms - 1.0).abs() < 5e-3, "{ma} vs {ms}");
+    // ... but they make the face-on A_V much patchier: a higher peak for the same mass.
+    let (ps, pa) = (smooth["result"]["max_av_through_galaxy"].as_f64().unwrap(), arms["result"]["max_av_through_galaxy"].as_f64().unwrap());
+    assert!(pa > 1.5 * ps, "{pa} vs {ps}");
+    for (bad, path) in [
+        (json!({ "scale_radius_pc": 900, "arms": 0 }), "/dust/0/spiral/arms"),
+        (json!({ "scale_radius_pc": 900, "pitch_deg": 90 }), "/dust/0/spiral/pitch_deg"),
+        (json!({ "scale_radius_pc": 900, "arm_width_fraction": 0.01 }), "/dust/0/spiral/arm_width_fraction"),
+        (json!({ "scale_radius_pc": -1 }), "/dust/0/spiral/scale_radius_pc"),
+    ] {
+        assert_eq!(e.err("dust.los-build", req(bad))["path"], path);
+    }
+}

@@ -360,6 +360,8 @@ pub enum LosDust {
         warp_pc: f64,
         #[serde(default = "yes")]
         turbulent: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spiral: Option<LosSpiral>,
     },
     /// Exponential disk with optional central hole and sharp outer edge.
     Exponential {
@@ -376,7 +378,79 @@ pub enum LosDust {
         warp_pc: f64,
         #[serde(default = "yes")]
         turbulent: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        spiral: Option<LosSpiral>,
     },
+}
+
+/// Spiral arms imposed on a dust component, conserving its mass (the azimuthal mean density is unchanged).
+/// The arm phase matches the `spiral` spatial model: give the same `scale_radius_pc`, `arms` and `pitch_deg` as the
+/// stellar spiral, and the same position angle (`position_angle_deg` here, `position_angle` there), and the dust
+/// arms lie on the stellar arms. A positive `phase_offset_deg` moves the lanes to the arms' inner (concave) edge.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LosSpiral {
+    /// Radial scale of the arm winding (pc): the stellar spiral's `scale_radius`.
+    pub scale_radius_pc: f64,
+    /// Number of arms, 1-12 (default `2`).
+    #[serde(default = "two_arms")]
+    pub arms: usize,
+    /// Pitch angle in degrees in `(2, 60]` (default `18`).
+    #[serde(default = "pitch18")]
+    pub pitch_deg: f64,
+    /// Arm contrast in `[0, 1]`: 0 leaves the layer smooth, 1 empties the inter-arm regions (default `0.8`).
+    #[serde(default = "arm_contrast")]
+    pub arm_contrast: f64,
+    /// Full width at half maximum of an arm as a fraction of the arm spacing, in `[0.05, 1]` (default `0.2`).
+    #[serde(default = "arm_width")]
+    pub arm_width_fraction: f64,
+    /// Azimuthal offset of the dust arms from the stellar arm crests (deg); positive = inner edge (default `0`).
+    #[serde(default)]
+    pub phase_offset_deg: f64,
+    /// Radius in units of `scale_radius_pc` inside which the arms fade out (`0` = disabled, default).
+    #[serde(default)]
+    pub arm_start_radius: f64,
+}
+
+fn two_arms() -> usize {
+    2
+}
+fn pitch18() -> f64 {
+    18.0
+}
+fn arm_contrast() -> f64 {
+    0.8
+}
+fn arm_width() -> f64 {
+    0.2
+}
+
+fn spiral_arms(s: &LosSpiral, a: impl Fn(f64) -> f64, p: &str) -> Result<artpop_core::dust_los::SpiralArms> {
+    if !(1..=12).contains(&s.arms) {
+        return Err(Error::invalid(&format!("{p}/arms"), "Spiral arms must be between 1 and 12."));
+    }
+    if !(s.pitch_deg > 2.0 && s.pitch_deg <= 60.0) {
+        return Err(Error::invalid(&format!("{p}/pitch_deg"), "Spiral pitch_deg must lie in (2, 60]."));
+    }
+    if !(0.0..=1.0).contains(&s.arm_contrast) {
+        return Err(Error::invalid(&format!("{p}/arm_contrast"), "Spiral arm_contrast must lie in [0, 1]."));
+    }
+    if !(0.05..=1.0).contains(&s.arm_width_fraction) {
+        return Err(Error::invalid(&format!("{p}/arm_width_fraction"), "Spiral arm_width_fraction must lie in [0.05, 1]."));
+    }
+    if !(s.arm_start_radius >= 0.0 && s.arm_start_radius.is_finite() && s.phase_offset_deg.is_finite()) {
+        return Err(Error::invalid(&format!("{p}/arm_start_radius"), "Spiral arm_start_radius must be non-negative and phase_offset_deg finite."));
+    }
+    let scale = a(positive(s.scale_radius_pc, &format!("{p}/scale_radius_pc"))?);
+    Ok(artpop_core::dust_los::SpiralArms::new(
+        s.arms as f64,
+        s.pitch_deg,
+        scale,
+        s.phase_offset_deg.to_radians(),
+        s.arm_width_fraction,
+        s.arm_contrast,
+        s.arm_start_radius * scale,
+    ))
 }
 
 fn forcing() -> f64 {
@@ -508,16 +582,17 @@ pub fn los_model(req: &LosBuildRequest) -> Result<(artpop_core::dust_los::LosMod
     let mut masses = Vec::new();
     for (k, d) in req.dust.iter().enumerate() {
         let p = format!("/dust/{k}");
-        let (mass, shape, h, v, warp, turbulent) = match *d {
-            LosDust::Ring { mass_msun, radius_pc, width_inner_pc, width_outer_pc, scale_height_pc, vertical, warp_pc, turbulent } => (
+        let (mass, shape, h, v, warp, turbulent, spiral) = match *d {
+            LosDust::Ring { mass_msun, radius_pc, width_inner_pc, width_outer_pc, scale_height_pc, vertical, warp_pc, turbulent, spiral } => (
                 mass_msun,
                 DustShape::Ring { r0: a(positive(radius_pc, &p)?), s_in: a(positive(width_inner_pc, &p)?), s_out: a(positive(width_outer_pc, &p)?) },
                 scale_height_pc,
                 vertical,
                 warp_pc,
                 turbulent,
+                spiral,
             ),
-            LosDust::Exponential { mass_msun, scale_length_pc, scale_height_pc, inner_hole_pc, outer_edge_pc, vertical, warp_pc, turbulent } => (
+            LosDust::Exponential { mass_msun, scale_length_pc, scale_height_pc, inner_hole_pc, outer_edge_pc, vertical, warp_pc, turbulent, spiral } => (
                 mass_msun,
                 DustShape::Exponential {
                     scale_length: a(positive(scale_length_pc, &p)?),
@@ -528,8 +603,10 @@ pub fn los_model(req: &LosBuildRequest) -> Result<(artpop_core::dust_los::LosMod
                 vertical,
                 warp_pc,
                 turbulent,
+                spiral,
             ),
         };
+        let spiral = spiral.map(|s| spiral_arms(&s, a, &format!("{p}/spiral"))).transpose()?;
         positive(mass, &format!("{p}/mass_msun"))?;
         // Face-on A_V at the profile peak from the mass: M = dust_per_av * integral(A_V dArea).
         let rmax = match shape {
@@ -547,6 +624,7 @@ pub fn los_model(req: &LosBuildRequest) -> Result<(artpop_core::dust_los::LosMod
             vertical: vert(v),
             warp: a(warp.max(0.0)),
             turbulent,
+            spiral,
         });
     }
     // Reference radius and height for shear and normalization: the first ring, else the first dust disk.
