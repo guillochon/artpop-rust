@@ -152,7 +152,8 @@ pub fn example_kind(id: &str) -> &'static str {
         | "filters.list"
         | "filters.inspect"
         | "system.capabilities"
-        | "system.schema" => "offline",
+        | "system.schema"
+        | "dust.los-build" => "offline",
         _ => "template",
     }
 }
@@ -238,6 +239,32 @@ pub fn example(id: &str) -> Value {
         }),
         "source.inspect" => json!({ "schema_version": "1", "artifact_id": "sha256:..." }),
         "source.query" => json!({ "schema_version": "1", "artifact_id": "sha256:...", "columns": ["x_pixel", "y_pixel", "LSST_i"], "page": { "limit": 10 } }),
+        // An edge-on Sb at 12 Mpc: bulge, thin and thick disks, a dust disk plus a turbulent ring. Runs offline.
+        "dust.los-build" => json!({
+            "schema_version": "1",
+            "geometry": { "width": 1200, "height": 400, "pixel_scale_arcsec": 0.5 },
+            "distance": { "value": 12, "unit": "Mpc" },
+            "inclination_deg": 87.5,
+            "position_angle_deg": 0,
+            "stars": [
+                { "kind": "sersic", "label": "bulge", "effective_radius_pc": 1500, "sersic_index": 1.5, "axis_ratio": 0.65 },
+                { "kind": "disk", "label": "thin", "scale_length_pc": 5000, "scale_height_pc": 350, "outer_edge_pc": 16000, "edge_width_pc": 1000 },
+                { "kind": "disk", "label": "thick", "scale_length_pc": 5000, "scale_height_pc": 1300, "outer_edge_pc": 16000, "edge_width_pc": 1500 }
+            ],
+            "dust": [
+                { "kind": "exponential", "mass_msun": 3e7, "scale_length_pc": 7000, "scale_height_pc": 180, "inner_hole_pc": 2000, "outer_edge_pc": 17000 },
+                { "kind": "ring", "mass_msun": 1e7, "radius_pc": 6000, "width_inner_pc": 1500, "width_outer_pc": 3000, "scale_height_pc": 150, "warp_pc": 40 }
+            ],
+            "turbulence": { "mach": 10, "outer_scale_pc": 800, "inner_scale_pc": 60, "rotation_speed_kms": 240 },
+            "av_levels": [0, 0.25, 0.6, 1, 1.6, 2.4, 3.5, 5, 7, 10, 14, 20, 30, 45],
+            "backend": "auto"
+        }),
+        "dust.map-build" => json!({
+            "schema_version": "1",
+            "av_levels": [0, 1, 3, 10],
+            "light_images": [{ "artifact_id": "sha256:..." }, { "artifact_id": "sha256:..." }, { "artifact_id": "sha256:..." }, { "artifact_id": "sha256:..." }]
+        }),
+        "dust.inspect" => json!({ "schema_version": "1", "map": { "artifact_id": "sha256:..." }, "a_band_over_a_v": 0.36 }),
         "spatial.grid-build" => json!({ "schema_version": "1", "weights_yx": [[0, 1], [2, 3]], "width": 2, "height": 2 }),
         "spatial.sample" => {
             json!({ "schema_version": "1", "distribution": { "kind": "uniform" }, "count": 100000, "geometry": { "width": 501, "height": 501 }, "execution": seed })
