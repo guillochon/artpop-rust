@@ -55,6 +55,67 @@ pub struct DustComponent {
     /// Rms height of the warp (arcsec), 0 for a flat layer.
     pub warp: f64,
     pub turbulent: bool,
+    /// Optional spiral-arm modulation of the layer (mass-conserving).
+    pub spiral: Option<SpiralArms>,
+}
+
+/// Logarithmic spiral arms imposed on a dust layer.
+///
+/// The arm phase is that of the `spiral` spatial model, `psi = arms * (phi - phase - winding * ln(1 + 4 R / scale))`
+/// in the disk plane, so a dust layer with the same scale, arm count, pitch and position angle as a stellar spiral
+/// puts its arms on the stellar arms (`phase = 0`); a positive `phase` moves them to the inner (concave) edge.
+/// Across the arms the density follows a von Mises profile `exp(kappa (cos psi - 1))`, normalized so that the
+/// azimuthal mean of the modulation is exactly 1 at every radius: arms redistribute dust without changing its mass.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpiralArms {
+    pub arms: f64,
+    /// `cot(pitch)`.
+    pub winding: f64,
+    /// Radial scale of the log term (arcsec).
+    pub scale: f64,
+    /// Azimuthal offset from the stellar arm crest (radians).
+    pub phase: f64,
+    /// Von Mises concentration across the arm.
+    pub kappa: f64,
+    /// `1 / (e^-kappa I0(kappa))`: makes the azimuthal mean of the profile 1.
+    pub inv_mean: f64,
+    /// Arm contrast in `[0, 1]` (0: no arms, 1: no dust between arms).
+    pub contrast: f64,
+    /// Radius (arcsec) inside which the contrast fades to zero, 0 to disable.
+    pub start: f64,
+}
+
+/// `e^-x I0(x)` for `x >= 0`: power series below 30, asymptotic expansion above (relative error < 1e-9).
+pub fn bessel_i0e(x: f64) -> f64 {
+    if x < 30.0 {
+        let (q, mut term, mut sum) = (0.25 * x * x, 1.0, 1.0);
+        for k in 1..200 {
+            term *= q / (k * k) as f64;
+            sum += term;
+            if term < 1e-17 * sum {
+                break;
+            }
+        }
+        sum * (-x).exp()
+    } else {
+        let t = 1.0 / (8.0 * x);
+        (1.0 + t * (1.0 + t * (4.5 + t * (37.5 + t * (459.375 + t * 7441.875))))) / (std::f64::consts::TAU * x).sqrt()
+    }
+}
+
+impl SpiralArms {
+    /// `width_fraction` is the arm's full width at half maximum as a fraction of the arm spacing.
+    pub fn new(arms: f64, pitch_deg: f64, scale: f64, phase: f64, width_fraction: f64, contrast: f64, start: f64) -> Self {
+        let kappa = std::f64::consts::LN_2 / (1.0 - (std::f64::consts::PI * width_fraction).cos());
+        SpiralArms { arms, winding: 1.0 / pitch_deg.to_radians().tan(), scale, phase, kappa, inv_mean: 1.0 / bessel_i0e(kappa), contrast, start }
+    }
+
+    /// Density factor at disk-plane azimuth `phi` and radius `r` (arcsec).
+    pub fn factor(&self, phi: f64, r: f64) -> f64 {
+        let psi = self.arms * (phi - self.phase - self.winding * (1.0 + 4.0 * r / self.scale).ln());
+        let c = if self.start > 0.0 { self.contrast * (1.0 - (-(r / self.start).powi(2)).exp()) } else { self.contrast };
+        1.0 - c + c * (self.kappa * (psi.cos() - 1.0)).exp() * self.inv_mean
+    }
 }
 
 /// One octave of gradient noise.
@@ -413,7 +474,7 @@ impl LosModel {
 pub fn dust_density(m: &LosModel, x: f64, y: f64, z: f64) -> f64 {
     let r = (x * x + y * y).sqrt();
     let need_phi = m.warp.is_some() && m.dust.iter().any(|d| d.warp > 0.0);
-    let phi = if need_phi || m.turbulence.is_some() { y.atan2(x) } else { 0.0 };
+    let phi = if need_phi || m.turbulence.is_some() || m.dust.iter().any(|d| d.spiral.is_some()) { y.atan2(x) } else { 0.0 };
     let gw = match (&m.warp, need_phi) {
         (Some(w), true) => w.norm * noise_field(phi, r, 0.0, &w.octaves),
         _ => 0.0,
@@ -424,7 +485,10 @@ pub fn dust_density(m: &LosModel, x: f64, y: f64, z: f64) -> f64 {
         if rad < 1e-12 {
             continue;
         }
-        let v = d.amplitude * rad * vertical(d.vertical, z - d.warp * gw, d.scale_height);
+        let mut v = d.amplitude * rad * vertical(d.vertical, z - d.warp * gw, d.scale_height);
+        if let Some(s) = &d.spiral {
+            v *= s.factor(phi, r);
+        }
         if d.turbulent { turb += v } else { smooth += v }
     }
     if turb > 1e-9
@@ -678,6 +742,7 @@ mod tests {
                 vertical: Vertical::Sech2,
                 warp: 0.0,
                 turbulent: true,
+                spiral: None,
             }],
             turbulence: t,
             warp: None,
@@ -714,6 +779,7 @@ mod tests {
             vertical: Vertical::Sech2,
             warp: 0.0,
             turbulent: false,
+            spiral: None,
         }];
         let out = build_cpu(&m).unwrap();
         let (x, y) = m.sky(30, 20);
@@ -779,5 +845,67 @@ mod tests {
         let s: f64 = out.light[0].iter().sum::<f64>() * m.pixel_scale * m.pixel_scale;
         let t = total_light(&m, 0).unwrap();
         assert!((s / t - 1.0).abs() < 0.02, "{s} vs {t}");
+    }
+
+    #[test]
+    fn spiral_arms_conserve_mass_and_follow_the_stellar_spiral() {
+        // e^-x I0(x): series and asymptotic branches agree at the switch, and match known values.
+        // Both branches (series below 30, asymptotic above) against 50-digit references.
+        for (x, want) in [(29.999, 0.073_147_176_129_132_13), (30.001, 0.073_144_716_897_363_21), (45.0, 0.059_638_115_011_731_95)] {
+            assert!((bessel_i0e(x) / want - 1.0).abs() < 1e-9, "{x}: {} vs {want}", bessel_i0e(x));
+        }
+        assert!((bessel_i0e(20.0) - 0.089_780_311_884_826).abs() < 1e-14);
+        assert!((bessel_i0e(1.0) - 0.465_759_607_593_640_3).abs() < 1e-14);
+        // The azimuthal mean of the modulation is 1 at every radius, for narrow and wide arms.
+        for (width, contrast) in [(0.05, 1.0), (0.2, 0.8), (1.0, 0.5)] {
+            let s = SpiralArms::new(2.0, 18.0, 30.0, 0.3, width, contrast, 10.0);
+            for r in [0.5, 7.0, 40.0, 150.0] {
+                let n = 20_000;
+                let mean = (0..n).map(|i| s.factor(std::f64::consts::TAU * (i as f64 + 0.5) / n as f64 - std::f64::consts::PI, r)).sum::<f64>() / n as f64;
+                assert!((mean - 1.0).abs() < 1e-9, "width {width} r {r}: mean {mean}");
+            }
+        }
+        // Dust crests sit on the crests of the `spiral` spatial model with the same scale, arms and pitch.
+        let scale = 40.0;
+        let stars = crate::spatial::Model::Spiral {
+            x0: 0.0,
+            y0: 0.0,
+            amplitude: 1.0,
+            scale_radius: scale,
+            arms: 2,
+            pitch_deg: 20.0,
+            arm_contrast: 1.0,
+            ellip: 0.0,
+            theta: 0.0,
+            inner_taper: 0.0,
+            clumpiness: 0.0,
+            outer_radius: 0.0,
+            arm_start_radius: 0.0,
+            flocculence: 0.0,
+        }
+        .prepare()
+        .unwrap();
+        let dust = SpiralArms::new(2.0, 20.0, scale, 0.0, 0.2, 1.0, 0.0);
+        for r in [20.0, 60.0, 120.0] {
+            let (mut best_s, mut best_d) = ((f64::MIN, 0.0), (f64::MIN, 0.0));
+            for i in 0..36_000 {
+                let phi = std::f64::consts::TAU * i as f64 / 36_000.0 - std::f64::consts::PI;
+                let (sv, dv) = (stars.eval(r * phi.cos(), r * phi.sin()), dust.factor(phi, r));
+                if sv > best_s.0 {
+                    best_s = (sv, phi);
+                }
+                if dv > best_d.0 {
+                    best_d = (dv, phi);
+                }
+            }
+            // Two arms: crests repeat every pi, compare modulo pi.
+            let d = (best_s.1 - best_d.1).rem_euclid(std::f64::consts::PI);
+            assert!(d.min(std::f64::consts::PI - d) < 2e-3, "r {r}: stellar crest {} vs dust {}", best_s.1, best_d.1);
+        }
+        // A positive phase offset moves the dust crest to smaller radius at fixed azimuth (the inner edge).
+        let led = SpiralArms::new(2.0, 20.0, scale, 0.2, 0.2, 1.0, 0.0);
+        // One crest in 25-40": phi = 1 rad, psi = -2 pi -> R = 10 (e^((1 + pi) / cot 20deg) - 1) = 35.2" (32" with 0.2 rad).
+        let crest = |s: &SpiralArms| (0..15_000).map(|i| 25.0 + i as f64 * 0.001).max_by(|a, b| s.factor(1.0, *a).total_cmp(&s.factor(1.0, *b))).unwrap();
+        assert!(crest(&led) < crest(&dust));
     }
 }

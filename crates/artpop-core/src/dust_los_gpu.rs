@@ -10,9 +10,10 @@ const SRC: &str = include_str!("dust_los.wgsl");
 const H_LEVELS: usize = 32;
 const H_STARS: usize = 96;
 const H_DUST: usize = 128;
-const H_OCT: usize = 224;
-const H_WOCT: usize = 304;
-const LEN: usize = 384;
+const DUST_STRIDE: usize = 20;
+const H_OCT: usize = H_DUST + 8 * DUST_STRIDE;
+const H_WOCT: usize = H_OCT + 80;
+const LEN: usize = H_WOCT + 80;
 
 fn gpu_err(msg: impl Into<String>) -> Error {
     Error::new(ErrorCode::ResourceLimit, msg)
@@ -88,6 +89,7 @@ pub fn pack(m: &LosModel, r_floor: f64) -> Result<Vec<f32>> {
         }
     }
     p[26] = r_floor as f32;
+    p[28] = if m.dust.iter().any(|d| d.spiral.is_some()) { 1.0 } else { 0.0 };
     for (i, l) in m.levels.iter().enumerate() {
         p[H_LEVELS + i] = *l as f32;
     }
@@ -119,10 +121,16 @@ pub fn pack(m: &LosModel, r_floor: f64) -> Result<Vec<f32>> {
             if d.turbulent { 1.0 } else { 0.0 },
             rmax,
             zmax,
-            0.0,
+            if d.spiral.is_some() { 1.0 } else { 0.0 },
         ];
         for (i, x) in v.iter().enumerate() {
-            p[H_DUST + 12 * k + i] = finite(*x);
+            p[H_DUST + DUST_STRIDE * k + i] = finite(*x);
+        }
+        if let Some(s) = &d.spiral {
+            let w = [s.arms, s.winding, 4.0 / s.scale, s.phase, s.kappa, s.inv_mean, s.contrast, if s.start > 0.0 { 1.0 / (s.start * s.start) } else { 0.0 }];
+            for (i, x) in w.iter().enumerate() {
+                p[H_DUST + DUST_STRIDE * k + 12 + i] = finite(*x);
+            }
         }
     }
     Ok(p)
@@ -295,6 +303,7 @@ mod tests {
                     vertical: Vertical::Sech2,
                     warp: 0.2,
                     turbulent: true,
+                    spiral: Some(SpiralArms::new(2.0, 18.0, 6.0, 0.2, 0.2, 0.8, 2.0)),
                 },
                 DustComponent {
                     amplitude: 0.3,
@@ -303,6 +312,7 @@ mod tests {
                     vertical: Vertical::Gaussian,
                     warp: 0.0,
                     turbulent: false,
+                    spiral: None,
                 },
             ],
             turbulence: Some(Turbulence { octaves: oct, scale, shift, speed: 0.5, core: 2.0, shear_time: 10.0, r_ref: 10.0 }),

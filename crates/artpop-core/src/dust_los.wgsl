@@ -8,8 +8,9 @@
 const H_LEVELS: u32 = 32u;
 const H_STARS: u32 = 96u;
 const H_DUST: u32 = 128u;
-const H_OCT: u32 = 224u;
-const H_WOCT: u32 = 304u;
+const DUST_STRIDE: u32 = 20u;
+const H_OCT: u32 = 288u;
+const H_WOCT: u32 = 368u;
 const BIG: f32 = 1e30;
 const TAU: f32 = 6.283185307179586;
 
@@ -99,22 +100,31 @@ fn dust_radial(b: u32, r: f32) -> f32 {
     return exp(-r / l) * hh;
 }
 
+// Spiral-arm modulation (see dust_los.rs SpiralArms): s = arms, winding, 4/scale, phase, kappa, inv_mean, contrast, 1/start^2.
+fn spiral_factor(s: u32, phi: f32, r: f32) -> f32 {
+    let psi = P[s] * (phi - P[s + 3u] - P[s + 1u] * log(1.0 + P[s + 2u] * r));
+    var c = P[s + 6u];
+    if (P[s + 7u] > 0.0) { c *= 1.0 - exp(-r * r * P[s + 7u]); }
+    return 1.0 - c + c * exp(P[s + 4u] * (cos(psi) - 1.0)) * P[s + 5u];
+}
+
 fn dust_density(x: f32, y: f32, z: f32) -> f32 {
     let r = sqrt(x * x + y * y);
     let nd = hdru(5u);
     let any_warp = hdr(27u) > 0.5;
     let turb_on = hdr(18u) > 0.5;
     var phi = 0.0;
-    if (any_warp || turb_on) { phi = atan2(y, x); }
+    if (any_warp || turb_on || hdr(28u) > 0.5) { phi = atan2(y, x); }
     var gw = 0.0;
     if (any_warp) { gw = hdr(25u) * noise(H_WOCT, hdru(7u), phi, r, 0.0); }
     var smooth_av = 0.0;
     var turb = 0.0;
     for (var k = 0u; k < nd; k++) {
-        let b = H_DUST + 12u * k;
+        let b = H_DUST + DUST_STRIDE * k;
         let rad = dust_radial(b, r);
         if (rad < 1e-12) { continue; }
-        let v = P[b + 1u] * rad * vert(P[b + 6u], z - P[b + 7u] * gw, P[b + 5u]);
+        var v = P[b + 1u] * rad * vert(P[b + 6u], z - P[b + 7u] * gw, P[b + 5u]);
+        if (P[b + 11u] > 0.5) { v *= spiral_factor(b + 12u, phi, r); }
         if (P[b + 8u] > 0.5) { turb += v; } else { smooth_av += v; }
     }
     if (turb > 1e-9 && turb_on) {
@@ -209,7 +219,7 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     var dust_iv = vec2<f32>(1.0, -1.0);
     for (var k = 0u; k < nd; k++) {
-        let b = H_DUST + 12u * k;
+        let b = H_DUST + DUST_STRIDE * k;
         dust_iv = merge(dust_iv, interval(x, y, P[b + 9u], P[b + 10u]));
     }
     var thin = dust_iv;
