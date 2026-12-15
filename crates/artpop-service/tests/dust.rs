@@ -265,3 +265,230 @@ fn los_spiral_dust_conserves_mass_and_is_validated() {
         assert_eq!(e.err("dust.los-build", req(bad))["path"], path);
     }
 }
+
+// ------------------------------------------------------------------ review regressions (PR #19)
+
+/// Smooth exponential stellar and dust disks (1 kpc scale length, 100 pc scale height, 1e6 Msun of dust) on a
+/// 501 x 51 frame at 1"/pixel and 10 Mpc.
+fn edge_on_request(inclination: f64, step_pc: Option<f64>) -> Value {
+    let mut r = json!({
+        "geometry": { "width": 501, "height": 51, "pixel_scale_arcsec": 1.0 },
+        "distance": { "value": 10, "unit": "Mpc" },
+        "inclination_deg": inclination,
+        "stars": [{ "kind": "disk", "label": "disk", "scale_length_pc": 1000, "scale_height_pc": 100 }],
+        "dust": [{ "kind": "exponential", "mass_msun": 1e6, "scale_length_pc": 1000, "scale_height_pc": 100, "turbulent": false }],
+        "av_levels": [0, 0.5, 1, 2, 4, 8, 16, 32, 64]
+    });
+    if let Some(s) = step_pc {
+        r["step_pc"] = json!(s);
+    }
+    r
+}
+
+#[test]
+fn edge_on_default_step_matches_a_fine_run() {
+    let e = Env::new("dust-edge-on");
+    for inc in [89.9, 90.0] {
+        let coarse = e.ok("dust.los-build", edge_on_request(inc, None))["result"].clone();
+        let fine = e.ok("dust.los-build", edge_on_request(inc, Some(25.0)))["result"].clone();
+        let get = |r: &Value| {
+            (
+                r["dust_mass_in_frame_msun"].as_f64().unwrap(),
+                r["max_av_through_galaxy"].as_f64().unwrap(),
+                r["components"][0]["light_fraction_in_frame"].as_f64().unwrap(),
+                r["components"][0]["mean_v_transmission"].as_f64().unwrap(),
+            )
+        };
+        let (c, f) = (get(&coarse), get(&fine));
+        eprintln!(
+            "i = {inc}: default step {} arcsec -> mass {:.6e}, central A_V {:.4}, starlight {:.5}, <T_V> {:.5}",
+            coarse["derived"]["step_arcsec"], c.0, c.1, c.2, c.3
+        );
+        eprintln!("i = {inc}: step 25 pc         -> mass {:.6e}, central A_V {:.4}, starlight {:.5}, <T_V> {:.5}", f.0, f.1, f.2, f.3);
+        assert!((c.0 / f.0 - 1.0).abs() < 2e-3, "i {inc}: dust mass {} vs {}", c.0, f.0);
+        assert!((f.0 / 1e6 - 1.0).abs() < 2e-3, "i {inc}: fine dust mass {}", f.0);
+        assert!((c.1 / f.1 - 1.0).abs() < 5e-3, "i {inc}: central A_V {} vs {}", c.1, f.1);
+        assert!((c.2 / f.2 - 1.0).abs() < 2e-3, "i {inc}: enclosed starlight {} vs {}", c.2, f.2);
+        assert!((c.3 - f.3).abs() < 5e-3, "i {inc}: mean transmission {} vs {}", c.3, f.3);
+    }
+}
+
+#[test]
+fn invalid_dust_requests_fail_alike_in_validate_and_execution() {
+    let e = Env::new("dust-validate");
+    let same = |op: &str, req: Value| -> Value {
+        let run = e.err(op, req.clone());
+        let check = e.err("system.validate", json!({ "operation": op, "request": req }));
+        assert_eq!(run["code"], check["code"], "{op}: {run} vs {check}");
+        assert_eq!(format!("/request{}", run["path"].as_str().unwrap_or("")), check["path"].as_str().unwrap_or(""), "{op}: {run} vs {check}");
+        run
+    };
+    // No levels and no images: an error, not a panic.
+    let r = same("dust.map-build", json!({ "av_levels": [], "light_images": [] }));
+    assert_eq!(r["path"], "/av_levels");
+    // Nonpositive distance and outer radii.
+    let mut bad = edge_on_request(80.0, None);
+    bad["distance"] = json!({ "value": 0, "unit": "Mpc" });
+    assert_eq!(same("dust.los-build", bad)["path"], "/distance");
+    let mut bad = edge_on_request(80.0, None);
+    bad["distance"] = json!({ "value": -3, "unit": "Mpc" });
+    assert_eq!(same("dust.los-build", bad)["path"], "/distance");
+    let mut bad = edge_on_request(80.0, None);
+    bad["stars"][0]["outer_edge_pc"] = json!(0);
+    assert_eq!(same("dust.los-build", bad)["path"], "/stars/0/outer_edge_pc");
+    let mut bad = edge_on_request(80.0, None);
+    bad["dust"][0]["outer_edge_pc"] = json!(-100);
+    assert_eq!(same("dust.los-build", bad)["path"], "/dust/0/outer_edge_pc");
+    // A dust map that does not match the source frame.
+    let pop = population(&e);
+    let small = id(
+        &e.ok("dust.map-build", json!({ "av_levels": [0.0, 1.0], "light_images": [
+            { "artifact_id": id(&e.ok("spatial.evaluate", json!({ "model": { "kind": "constant", "amplitude": 1.0 }, "grid": { "width": 5, "height": 5 } })), "image_artifact_id") },
+            { "artifact_id": id(&e.ok("spatial.evaluate", json!({ "model": { "kind": "constant", "amplitude": 1.0 }, "grid": { "width": 5, "height": 5 } })), "image_artifact_id") }] })),
+        "dust_map_artifact_id",
+    );
+    let req = json!({
+        "population": { "artifact_id": pop },
+        "spatial_model": { "kind": "sersic", "effective_radius": { "value": 40, "unit": "pc" }, "sersic_index": 1.0 },
+        "geometry": { "width": W, "height": H, "pixel_scale_arcsec": 0.2 },
+        "dust": { "map": { "artifact_id": small }, "extinction_law": { "kind": "ratios", "a_band_over_a_v": { "LSST_i": 0.5 } } },
+        "execution": seed("0000000000000d03"),
+    });
+    let r = same("source.build", req);
+    assert_eq!(r["code"], "SHAPE_MISMATCH");
+    assert_eq!(r["path"], "/dust/map");
+}
+
+#[test]
+fn los_build_respects_the_memory_budget_and_batches_rows() {
+    let e = Env::new("dust-memory");
+    let mut tiny = edge_on_request(85.0, None);
+    tiny["execution"] = json!({ "max_memory_bytes": 1024 });
+    let r = e.err("dust.los-build", tiny.clone());
+    assert_eq!(r["code"], "RESOURCE_LIMIT");
+    let v = e.err("system.validate", json!({ "operation": "dust.los-build", "request": tiny }));
+    assert_eq!(v["code"], "RESOURCE_LIMIT");
+    // A budget that only fits a few raw rows at a time gives the same artifacts as one batch.
+    let whole = e.ok("dust.los-build", edge_on_request(85.0, None))["result"].clone();
+    assert_eq!(whole["derived"]["batches"]["count"], 1);
+    let out = whole["derived"]["batches"]["output_bytes"].as_u64().unwrap();
+    let row = whole["derived"]["batches"]["raw_row_bytes"].as_u64().unwrap();
+    let mut tight = edge_on_request(85.0, None);
+    tight["execution"] = json!({ "max_memory_bytes": 2 * out + 7 * row });
+    let batched = e.ok("dust.los-build", tight)["result"].clone();
+    eprintln!("batched: {}", batched["derived"]["batches"]);
+    assert_eq!(batched["derived"]["batches"]["rows_per_batch"], 7);
+    assert!(batched["derived"]["batches"]["count"].as_u64().unwrap() > 1);
+    assert_eq!(batched["components"], whole["components"]);
+    assert_eq!(batched["av_total_image_artifact_id"], whole["av_total_image_artifact_id"]);
+}
+
+#[test]
+fn dust_maps_and_dusty_sources_survive_bundles() {
+    let a = Env::new("dust-bundle-a");
+    let pop = population(&a);
+    let map = dust_map(&a, 0.3, 0.7);
+    let sid = source(&a, &pop, Some(&map));
+    let want = mags(&a, &sid);
+    let map_dir = a.path("map-bundle");
+    let src_dir = a.path("source-bundle");
+    a.ok("artifact.export", json!({ "artifact_id": map, "destination": map_dir, "format": "bundle" }));
+    let ex = a.ok("artifact.export", json!({ "artifact_id": sid, "destination": src_dir, "format": "bundle" }));
+    assert_eq!(ex["result"]["details"]["dependencies"], json!([map]));
+    // The map on its own, into an empty store.
+    let b = Env::new("dust-bundle-b");
+    let r = b.ok("artifact.import", json!({ "format": "bundle", "path": map_dir }));
+    assert_eq!(r["result"]["kind"], "dust_map");
+    assert_eq!(r["result"]["artifact_id"].as_str().unwrap(), map);
+    b.ok("dust.inspect", json!({ "map": { "artifact_id": map }, "a_band_over_a_v": 0.5 }));
+    // The source on its own, into another empty store: it brings its map, and queries give the same stars.
+    let c = Env::new("dust-bundle-c");
+    let r = c.ok("artifact.import", json!({ "format": "bundle", "path": src_dir }));
+    assert_eq!(r["result"]["artifact_id"].as_str().unwrap(), sid);
+    assert_eq!(r["result"]["dependencies"], json!([map]));
+    assert_eq!(mags(&c, &sid), want);
+}
+
+#[test]
+fn peak_face_on_av_is_the_profile_maximum() {
+    let e = Env::new("dust-peak");
+    let req = json!({
+        "geometry": { "width": 301, "height": 301, "pixel_scale_arcsec": 1.0 },
+        "distance": { "value": 10, "unit": "Mpc" },
+        "inclination_deg": 0,
+        "stars": [{ "kind": "disk", "label": "disk", "scale_length_pc": 1500, "scale_height_pc": 200 }],
+        "dust": [{ "kind": "exponential", "mass_msun": 1e6, "scale_length_pc": 1000, "scale_height_pc": 100, "inner_hole_pc": 2000, "turbulent": false }]
+    });
+    let r = e.ok("dust.los-build", req)["result"].clone();
+    let peak = r["derived"]["dust"][0]["peak_face_on_av"].as_f64().unwrap();
+    let seen = r["max_av_through_galaxy"].as_f64().unwrap();
+    eprintln!("peak_face_on_av {peak:.5}, largest face-on pixel A_V {seen:.5}");
+    // Face-on, the largest pixel A_V samples the ring of maximum column (to within pixelization).
+    assert!((peak / seen - 1.0).abs() < 0.01, "{peak} vs {seen}");
+}
+
+#[test]
+fn los_maps_do_not_depend_on_thread_count() {
+    let e = Env::new("dust-threads");
+    let run = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
+        pool.install(|| e.ok("dust.los-build", los_request()))["result"].clone()
+    };
+    let (one, four) = (run(1), run(4));
+    assert_eq!(one["backend"]["threads"], 1);
+    assert_eq!(four["backend"]["threads"], 4);
+    assert_eq!(one["components"], four["components"]);
+    assert_eq!(one["av_total_image_artifact_id"], four["av_total_image_artifact_id"]);
+}
+
+#[test]
+fn fused_multi_band_path_draws_one_dust_level_per_star() {
+    // One count-normalized population with no magnitude cut takes the fused multi-band deposition path.
+    let e = Env::new("dust-fused");
+    let iso = e.fixture_isochrone();
+    let pop = id(
+        &e.ok(
+            "population.build",
+            json!({ "isochrone": { "artifact_id": iso }, "normalization": { "kind": "count", "value": 200000 },
+                                           "distance": { "value": 4, "unit": "Mpc" }, "execution": seed("0000000000000d11") }),
+        ),
+        "population_artifact_id",
+    );
+    let map = dust_map(&e, 0.4, 0.6);
+    let build = |dust: bool| {
+        let mut req = json!({
+            "population": { "artifact_id": pop },
+            "spatial_model": { "kind": "sersic", "effective_radius": { "value": 40, "unit": "pc" }, "sersic_index": 1.0 },
+            "geometry": { "width": W, "height": H, "pixel_scale_arcsec": 0.2 }, "outside": "drop",
+            "execution": seed("0000000000000d12"),
+        });
+        if dust {
+            req["dust"] = json!({ "map": { "artifact_id": map }, "extinction_law": { "kind": "ratios", "a_band_over_a_v": { "LSST_g": 1.2, "LSST_i": 0.5 } } });
+        }
+        id(&e.ok("source.build", req), "source_artifact_id")
+    };
+    let (clear, dusty) = (build(false), build(true));
+    let totals = |sid: &str, bands: &[&str]| -> Vec<f64> {
+        let obs: Vec<Value> = bands.iter().map(|b| json!({ "bandpass": b })).collect();
+        let r = e.ok(
+            "simulate",
+            json!({ "source_artifact_id": sid, "psf": { "kind": "gaussian", "fwhm": { "value": 2.0, "unit": "pixel" } },
+                                          "observations": obs, "render": { "kind": "ideal" } }),
+        );
+        r["result"]["stages"]["observations"].as_array().unwrap().iter().map(|o| o["summary"]["target_before_psf"]["in_frame"].as_f64().unwrap()).collect()
+    };
+    let fused = totals(&dusty, &["LSST_g", "LSST_i"]);
+    let single = [totals(&dusty, &["LSST_g"])[0], totals(&dusty, &["LSST_i"])[0]];
+    let base = totals(&clear, &["LSST_g", "LSST_i"]);
+    // The fused path and the per-band path give the same per-star draws.
+    for b in 0..2 {
+        assert!((fused[b] / single[b] - 1.0).abs() < 1e-9, "band {b}: fused {} vs single {}", fused[b], single[b]);
+    }
+    // Each band is dimmed by its own ratio (0.4 of the light clear, 0.6 behind A_V = 2), within the draw noise.
+    for (b, ratio) in [(0, 1.2), (1, 0.5)] {
+        let t = 0.4 + 0.6 * 10f64.powf(-0.4 * AV * ratio);
+        let got = fused[b] / base[b];
+        eprintln!("band {b}: transmission {got:.4} (expected {t:.4})");
+        assert!((got / t - 1.0).abs() < 0.03, "band {b}: {got} vs {t}");
+    }
+}

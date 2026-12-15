@@ -631,19 +631,25 @@ pub fn integrate_rows_cpu(m: &LosModel, r0: usize, r1: usize) -> Result<Vec<RowR
         .collect())
 }
 
-/// Projected light of a Sérsic component (analytic 2-D profile with the projected axis ratio).
+/// Projected light of a Sérsic component: the 2-D profile with the projected axis ratio, rendered by the same
+/// pixel integration as smooth Sérsic light elsewhere ([`crate::spatial::PreparedModel::add_smooth_row_range`]),
+/// so steep cores keep their flux on even and odd grids. Units: surface brightness `I_e = 1` at `re`.
 fn sersic_image(m: &LosModel, re: f64, n: f64, q: f64) -> Result<Vec<f64>> {
-    let b = crate::special::sersic_bn(n)?;
     let (si, ci) = m.inclination.sin_cos();
-    let qp = (q * q * si * si + ci * ci).sqrt().max(1e-3);
-    let floor = 0.25 * m.pixel_scale;
+    let qp = (q * q * si * si + ci * ci).sqrt().clamp(1e-3, 1.0);
+    let model = crate::spatial::Model::Sersic {
+        x0: m.center.0,
+        y0: m.center.1,
+        amplitude: 1.0,
+        r_eff: re / m.pixel_scale,
+        n,
+        ellip: 1.0 - qp,
+        theta: m.position_angle,
+    };
+    let prepared = model.prepare()?;
     let mut out = vec![0.0; m.width * m.height];
     out.par_chunks_mut(m.width).enumerate().for_each(|(iy, row)| {
-        for (ix, v) in row.iter_mut().enumerate() {
-            let (x, y) = m.sky(ix, iy);
-            let r = (x * x + (y / qp).powi(2)).sqrt().max(floor);
-            *v = (-b * ((r / re).powf(1.0 / n) - 1.0)).exp();
-        }
+        prepared.add_smooth_row_range(iy as f64, 0, row);
     });
     Ok(out)
 }
@@ -665,45 +671,88 @@ pub fn total_light(m: &LosModel, k: usize) -> Result<f64> {
     }
 }
 
+/// Bytes of one raw row of the line-of-sight pass (levels, line-of-sight light and `A_V`, f64).
+pub fn raw_row_bytes(m: &LosModel) -> u64 {
+    let (ns, nl, w) = (m.stars.len() as u64, m.levels.len() as u64, m.width as u64);
+    (ns * w * nl + ns * w + w) * 8
+}
+
+/// Bytes held by a finished [`LosOutput`]: light images, the `A_V` image and the quantized dust maps.
+pub fn output_bytes(m: &LosModel) -> u64 {
+    let (ns, nl, w, h) = (m.stars.len() as u64, m.levels.len() as u64, m.width as u64, m.height as u64);
+    let (d0, d1) = dusty_rows(m);
+    (ns + 1) * w * h * 8 + ns * (d1 - d0) as u64 * w * nl
+}
+
+/// Builds a [`LosOutput`] from raw rows that arrive in batches (from the CPU or GPU pass), so the f64 per-level
+/// light of the whole frame never has to be held at once.
+pub struct Accumulator<'a> {
+    m: &'a LosModel,
+    d0: usize,
+    d1: usize,
+    light: Vec<Vec<f64>>,
+    av_total: Vec<f64>,
+    fractions: Vec<Vec<u8>>,
+}
+
+impl<'a> Accumulator<'a> {
+    pub fn new(m: &'a LosModel) -> Result<Self> {
+        let (ns, nl, w, h) = (m.stars.len(), m.levels.len(), m.width, m.height);
+        let (d0, d1) = dusty_rows(m);
+        let mut light = Vec::with_capacity(ns);
+        for s in &m.stars {
+            light.push(match *s {
+                StarComponent::Sersic { re, n, q } => sersic_image(m, re, n, q)?,
+                StarComponent::Disk { .. } => vec![0.0; w * h],
+            });
+        }
+        // Pixels the pass never reaches keep all their light at level 0.
+        let mut empty = vec![0u8; (d1 - d0) * w * nl];
+        empty.par_chunks_mut(nl).for_each(|px| px[0] = QUANTA as u8);
+        let fractions = vec![empty; ns];
+        Ok(Accumulator { m, d0, d1, light, av_total: vec![0.0; w * h], fractions })
+    }
+
+    /// Add raw rows `r0..r0 + raw.len()`.
+    pub fn add(&mut self, r0: usize, raw: &[RowRaw]) {
+        let (nl, w) = (self.m.levels.len(), self.m.width);
+        for (j, row) in raw.iter().enumerate() {
+            let iy = r0 + j;
+            self.av_total[iy * w..(iy + 1) * w].copy_from_slice(&row.av);
+            for (k, s) in self.m.stars.iter().enumerate() {
+                if matches!(s, StarComponent::Disk { .. }) {
+                    self.light[k][iy * w..(iy + 1) * w].copy_from_slice(&row.light[k * w..(k + 1) * w]);
+                }
+            }
+        }
+        let (d0, d1) = (self.d0, self.d1);
+        for (k, fr) in self.fractions.iter_mut().enumerate() {
+            let lo = r0.max(d0);
+            let hi = (r0 + raw.len()).min(d1);
+            if lo >= hi {
+                continue;
+            }
+            fr[(lo - d0) * w * nl..(hi - d0) * w * nl].par_chunks_mut(w * nl).enumerate().for_each(|(r, dst)| {
+                let row = &raw[lo + r - r0];
+                for ix in 0..w {
+                    crate::dust::quantize_into(&row.levels[(k * w + ix) * nl..(k * w + ix + 1) * nl], &mut dst[ix * nl..(ix + 1) * nl]);
+                }
+            });
+        }
+    }
+
+    pub fn finish(self) -> Result<LosOutput> {
+        let (w, h, d0, d1) = (self.m.width, self.m.height, self.d0, self.d1);
+        let maps = self.fractions.into_iter().map(|fr| DustMap::from_parts(w, h, self.m.levels.clone(), d0, d1 - d0, fr)).collect::<Result<Vec<_>>>()?;
+        Ok(LosOutput { maps, light: self.light, av_total: self.av_total, rows: (d0, d1) })
+    }
+}
+
 /// Assemble raw rows (from the CPU or GPU pass over `r0..r1`) into dust maps and light images.
 pub fn assemble(m: &LosModel, r0: usize, raw: Vec<RowRaw>) -> Result<LosOutput> {
-    let (ns, nl, w, h) = (m.stars.len(), m.levels.len(), m.width, m.height);
-    let (d0, d1) = dusty_rows(m);
-    let mut light: Vec<Vec<f64>> = Vec::with_capacity(ns);
-    for (k, s) in m.stars.iter().enumerate() {
-        light.push(match *s {
-            StarComponent::Sersic { re, n, q } => sersic_image(m, re, n, q)?,
-            StarComponent::Disk { .. } => {
-                let mut img = vec![0.0; w * h];
-                for (j, row) in raw.iter().enumerate() {
-                    img[(r0 + j) * w..(r0 + j + 1) * w].copy_from_slice(&row.light[k * w..(k + 1) * w]);
-                }
-                img
-            }
-        });
-    }
-    let mut av_total = vec![0.0; w * h];
-    for (j, row) in raw.iter().enumerate() {
-        av_total[(r0 + j) * w..(r0 + j + 1) * w].copy_from_slice(&row.av);
-    }
-    let rows = d1.saturating_sub(d0);
-    let mut maps = Vec::with_capacity(ns);
-    for k in 0..ns {
-        let mut fr = vec![0u8; rows * w * nl];
-        fr.par_chunks_mut(w * nl).enumerate().for_each(|(r, dst)| {
-            let iy = d0 + r;
-            let src = iy.checked_sub(r0).and_then(|j| raw.get(j));
-            for ix in 0..w {
-                let px = &mut dst[ix * nl..(ix + 1) * nl];
-                match src {
-                    Some(row) => crate::dust::quantize_into(&row.levels[(k * w + ix) * nl..(k * w + ix + 1) * nl], px),
-                    None => px[0] = QUANTA as u8,
-                }
-            }
-        });
-        maps.push(DustMap::from_parts(w, h, m.levels.clone(), d0, rows, fr)?);
-    }
-    Ok(LosOutput { maps, light, av_total, rows: (d0, d1) })
+    let mut acc = Accumulator::new(m)?;
+    acc.add(r0, &raw);
+    acc.finish()
 }
 
 /// Canonical CPU build.
@@ -907,5 +956,50 @@ mod tests {
         // One crest in 25-40": phi = 1 rad, psi = -2 pi -> R = 10 (e^((1 + pi) / cot 20deg) - 1) = 35.2" (32" with 0.2 rad).
         let crest = |s: &SpiralArms| (0..15_000).map(|i| 25.0 + i as f64 * 0.001).max_by(|a, b| s.factor(1.0, *a).total_cmp(&s.factor(1.0, *b))).unwrap();
         assert!(crest(&led) < crest(&dust));
+    }
+
+    #[test]
+    fn steep_bulges_keep_their_light_on_even_and_odd_grids() {
+        // Review case: centred n = 4 bulge, effective radius 2.06 pixels, projected axis ratio 0.5.
+        for size in [100usize, 101] {
+            let c = (size as f64 - 1.0) / 2.0;
+            let m = LosModel {
+                width: size,
+                height: size,
+                pixel_scale: 1.0,
+                center: (c, c),
+                inclination: std::f64::consts::FRAC_PI_2,
+                position_angle: 0.3,
+                stars: vec![StarComponent::Sersic { re: 2.06, n: 4.0, q: 0.5 }],
+                dust: vec![DustComponent {
+                    amplitude: 1e-6,
+                    shape: DustShape::Exponential { scale_length: 5.0, hole: 0.0, edge: f64::INFINITY },
+                    scale_height: 0.5,
+                    vertical: Vertical::Sech2,
+                    warp: 0.0,
+                    turbulent: false,
+                    spiral: None,
+                }],
+                turbulence: None,
+                warp: None,
+                levels: vec![0.0, 1.0],
+                step: 0.25,
+                max_steps: 20_000,
+            };
+            let img = sersic_image(&m, 2.06, 4.0, 0.5).unwrap();
+            let enclosed = img.iter().sum::<f64>() / total_light(&m, 0).unwrap();
+            // The existing smooth renderer on the same frame.
+            let prepared = crate::spatial::Model::Sersic { x0: c, y0: c, amplitude: 1.0, r_eff: 2.06, n: 4.0, ellip: 0.5, theta: 0.3 }.prepare().unwrap();
+            let mut row = vec![0.0; size];
+            let mut renderer = 0.0;
+            for y in 0..size {
+                row.fill(0.0);
+                renderer += prepared.add_smooth_row_range(y as f64, 0, &mut row);
+            }
+            let renderer = renderer / total_light(&m, 0).unwrap();
+            eprintln!("{size} x {size}: LOS bulge image encloses {:.2}% of the light, renderer {:.2}%", 100.0 * enclosed, 100.0 * renderer);
+            assert!((enclosed - renderer).abs() < 1e-12, "{enclosed} vs {renderer}");
+            assert!((enclosed - 0.997).abs() < 0.005, "{size}: {enclosed}");
+        }
     }
 }

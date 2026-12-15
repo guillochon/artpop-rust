@@ -29,20 +29,58 @@ pub struct MapBuildRequest {
     pub light_images: Vec<ArtifactInput>,
 }
 
-pub fn map_build(ctx: &Ctx, req: MapBuildRequest) -> Result<OpOutput> {
+/// Checks shared by `dust.map-build` and `system.validate`: level and image counts, image shapes (from metadata,
+/// without reading pixels) and the memory the build needs. Returns the frame size.
+pub fn map_preflight(ctx: &Ctx, req: &MapBuildRequest) -> Result<(usize, usize)> {
+    if !(2..=64).contains(&req.av_levels.len()) {
+        return Err(Error::invalid("/av_levels", "Give 2 to 64 extinction levels."));
+    }
     if req.light_images.len() != req.av_levels.len() {
         return Err(Error::new(ErrorCode::ShapeMismatch, "Give one light image per extinction level.").at("/light_images"));
     }
+    DustMap::from_parts(1, 1, req.av_levels.clone(), 0, 0, vec![]).map_err(|e| e.under("/av_levels"))?;
+    let mut shape = None;
+    for (k, a) in req.light_images.iter().enumerate() {
+        let p = format!("/light_images/{k}");
+        let l = ctx.store().load(&a.artifact_id, &p, &["image"])?;
+        let wh: (usize, usize) = (l.meta("width").map_err(|e| e.at(&p))?, l.meta("height").map_err(|e| e.at(&p))?);
+        match shape {
+            None => shape = Some(wh),
+            Some(s) if s != wh => {
+                return Err(Error::new(ErrorCode::ShapeMismatch, "All light images must have the same shape.").at(&p));
+            }
+            _ => {}
+        }
+    }
+    let (w, h) = shape.expect("at least two images");
+    let cells = artpop_core::spatial::checked_pixels(w, h, ctx.config().limits.max_image_pixels)? as u64;
+    let nl = req.av_levels.len() as u64;
+    // Every plane in f64 plus the quantized map.
+    require_memory(ctx, cells * nl * 8 + cells * nl, "the light planes and the dust map")?;
+    Ok((w, h))
+}
+
+/// `RESOURCE_LIMIT` unless `bytes` fits in `execution.max_memory_bytes`.
+fn require_memory(ctx: &Ctx, bytes: u64, what: &str) -> Result<()> {
+    let budget = ctx.exec.max_memory_bytes;
+    if bytes > budget {
+        return Err(Error::new(ErrorCode::ResourceLimit, format!("Holding {what} needs {bytes} bytes, more than execution.max_memory_bytes ({budget})."))
+            .with_details(json!({ "required_bytes": bytes, "available_bytes": budget })));
+    }
+    Ok(())
+}
+
+pub fn map_build(ctx: &Ctx, req: MapBuildRequest) -> Result<OpOutput> {
+    let (w, h) = map_preflight(ctx, &req)?;
     let mut planes = Vec::with_capacity(req.light_images.len());
     for (k, a) in req.light_images.iter().enumerate() {
         let p = format!("/light_images/{k}");
         let l = ctx.store().load(&a.artifact_id, &p, &["image"])?;
-        planes.push(read_image(&l, "image").map_err(|e| e.at(&p))?);
-    }
-    let (w, h) = (planes[0].width, planes[0].height);
-    artpop_core::spatial::checked_pixels(w, h, ctx.config().limits.max_image_pixels)?;
-    if planes.iter().any(|p| p.width != w || p.height != h) {
-        return Err(Error::new(ErrorCode::ShapeMismatch, "All light images must have the same shape.").at("/light_images"));
+        let img = read_image(&l, "image").map_err(|e| e.at(&p))?;
+        if img.width != w || img.height != h {
+            return Err(Error::new(ErrorCode::ShapeMismatch, "All light images must have the same shape.").at(&p));
+        }
+        planes.push(img);
     }
     let views: Vec<&[f64]> = planes.iter().map(|p| p.data.as_slice()).collect();
     let map = DustMap::from_light_planes(w, h, &req.av_levels, &views).map_err(|e| e.under("/light_images"))?;
@@ -141,6 +179,17 @@ impl DustRef {
 }
 
 /// Validate a dust spec against a source frame and its bands.
+/// Check that a dust map exists and matches the source frame, from its metadata only (`system.validate`).
+pub fn check_map_shape(ctx: &Ctx, spec: &DustSpec, geometry: &crate::types::Geometry) -> Result<()> {
+    let l = ctx.store().load(&spec.map.artifact_id, "/dust/map/artifact_id", &[KIND])?;
+    let (w, h): (usize, usize) = (l.meta("width")?, l.meta("height")?);
+    if w != geometry.width || h != geometry.height {
+        return Err(Error::new(ErrorCode::ShapeMismatch, format!("Dust map is {w}x{h} but the source frame is {}x{}.", geometry.width, geometry.height))
+            .at("/dust/map"));
+    }
+    Ok(())
+}
+
 pub fn resolve(ctx: &Ctx, spec: &DustSpec, bands: &[String], geometry: &crate::types::Geometry, seed: artpop_core::rng::Seed) -> Result<(DustRef, DustMap)> {
     let map = load_map(ctx.store(), &spec.map.artifact_id, "/dust/map/artifact_id")?;
     if map.width != geometry.width || map.height != geometry.height {
@@ -532,7 +581,8 @@ pub struct LosBuildRequest {
     pub warp_scale_pc: Option<f64>,
     #[serde(default = "default_levels")]
     pub av_levels: Vec<f64>,
-    /// Step along the line of sight inside the thin layers (pc); default from the scale heights and turbulence.
+    /// Step along the line of sight inside the thin layers (pc). The default resolves every scale height, scale length,
+    /// ring width, hole and edge the sight line crosses at this inclination, the bulge radius and the turbulence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_pc: Option<f64>,
     #[serde(default = "max_steps")]
@@ -545,10 +595,34 @@ fn positive(v: f64, p: &str) -> Result<f64> {
     if v.is_finite() && v > 0.0 { Ok(v) } else { Err(Error::invalid(p, "Must be positive and finite.")) }
 }
 
+fn non_negative(v: f64, p: &str) -> Result<f64> {
+    if v.is_finite() && v >= 0.0 { Ok(v) } else { Err(Error::invalid(p, "Must be non-negative and finite.")) }
+}
+
+/// Maximum of a face-on radial dust profile (1 for rings and plain exponentials; lower with a central hole).
+fn profile_peak(shape: &artpop_core::dust_los::DustShape, rmax: f64) -> f64 {
+    let f = |r: f64| artpop_core::dust_los::dust_radial(shape, r);
+    let n = 4000;
+    let (mut best, mut at) = (f(0.0), 0usize);
+    for i in 1..=n {
+        let v = f(rmax * i as f64 / n as f64);
+        if v > best {
+            (best, at) = (v, i);
+        }
+    }
+    // Golden-section refinement between the neighbouring samples.
+    let (mut lo, mut hi) = (rmax * at.saturating_sub(1) as f64 / n as f64, rmax * (at + 1).min(n) as f64 / n as f64);
+    for _ in 0..80 {
+        let (m1, m2) = (hi - 0.618_033_988_75 * (hi - lo), lo + 0.618_033_988_75 * (hi - lo));
+        if f(m1) < f(m2) { lo = m1 } else { hi = m2 }
+    }
+    best.max(f(0.5 * (lo + hi)))
+}
+
 /// Convert a request into the core model (arcsec units) and report derived quantities.
 pub fn los_model(req: &LosBuildRequest) -> Result<(artpop_core::dust_los::LosModel, serde_json::Value)> {
     use artpop_core::dust_los::*;
-    let dist = crate::units::length_pc(&req.distance, "/distance")?;
+    let dist = positive(crate::units::length_pc(&req.distance, "/distance")?, "/distance")?;
     let pc_per_as = dist * std::f64::consts::PI / 648000.0;
     let a = |pc: f64| pc / pc_per_as;
     let ps = req.geometry.pixel_scale("/geometry")?;
@@ -569,13 +643,17 @@ pub fn los_model(req: &LosBuildRequest) -> Result<(artpop_core::dust_los::LosMod
                 }
                 StarComponent::Sersic { re: a(positive(effective_radius_pc, &p)?), n: sersic_index, q: axis_ratio }
             }
-            LosStar::Disk { scale_length_pc, scale_height_pc, inner_hole_pc, outer_edge_pc, edge_width_pc, .. } => StarComponent::Disk {
-                scale_length: a(positive(scale_length_pc, &p)?),
-                scale_height: a(positive(scale_height_pc, &p)?),
-                hole: a(inner_hole_pc.max(0.0)),
-                edge: outer_edge_pc.map_or(f64::INFINITY, a),
-                edge_width: a(edge_width_pc.unwrap_or(0.03 * outer_edge_pc.unwrap_or(0.0)).max(scale_height_pc)),
-            },
+            LosStar::Disk { scale_length_pc, scale_height_pc, inner_hole_pc, outer_edge_pc, edge_width_pc, .. } => {
+                let edge = outer_edge_pc.map(|e| positive(e, &format!("{p}/outer_edge_pc"))).transpose()?;
+                let width = edge_width_pc.map(|e| positive(e, &format!("{p}/edge_width_pc"))).transpose()?;
+                StarComponent::Disk {
+                    scale_length: a(positive(scale_length_pc, &format!("{p}/scale_length_pc"))?),
+                    scale_height: a(positive(scale_height_pc, &format!("{p}/scale_height_pc"))?),
+                    hole: a(non_negative(inner_hole_pc, &format!("{p}/inner_hole_pc"))?),
+                    edge: edge.map_or(f64::INFINITY, a),
+                    edge_width: a(width.unwrap_or(0.03 * edge.unwrap_or(0.0)).max(scale_height_pc)),
+                }
+            }
         });
     }
     let mut dust = Vec::new();
@@ -595,9 +673,9 @@ pub fn los_model(req: &LosBuildRequest) -> Result<(artpop_core::dust_los::LosMod
             LosDust::Exponential { mass_msun, scale_length_pc, scale_height_pc, inner_hole_pc, outer_edge_pc, vertical, warp_pc, turbulent, spiral } => (
                 mass_msun,
                 DustShape::Exponential {
-                    scale_length: a(positive(scale_length_pc, &p)?),
-                    hole: a(inner_hole_pc.max(0.0)),
-                    edge: outer_edge_pc.map_or(f64::INFINITY, a),
+                    scale_length: a(positive(scale_length_pc, &format!("{p}/scale_length_pc"))?),
+                    hole: a(non_negative(inner_hole_pc, &format!("{p}/inner_hole_pc"))?),
+                    edge: outer_edge_pc.map(|e| positive(e, &format!("{p}/outer_edge_pc"))).transpose()?.map_or(f64::INFINITY, a),
                 },
                 scale_height_pc,
                 vertical,
@@ -616,7 +694,7 @@ pub fn los_model(req: &LosBuildRequest) -> Result<(artpop_core::dust_los::LosMod
         let f = |r: f64| std::f64::consts::TAU * r * dust_radial(&shape, r);
         let area_pc2 = artpop_core::special::integrate_gk15(&f, 0.0, rmax, 0.0, 1e-10, 40)? * pc_per_as * pc_per_as;
         let amplitude = mass / (positive(req.dust_per_av_msun_pc2, "/dust_per_av_msun_pc2")? * area_pc2);
-        masses.push(json!({ "mass_msun": mass, "peak_face_on_av": amplitude }));
+        masses.push(json!({ "mass_msun": mass, "peak_face_on_av": amplitude * profile_peak(&shape, rmax) }));
         dust.push(DustComponent {
             amplitude,
             shape,
@@ -669,17 +747,29 @@ pub fn los_model(req: &LosBuildRequest) -> Result<(artpop_core::dust_los::LosMod
     let step = match req.step_pc {
         Some(s) => a(positive(s, "/step_pc")?),
         None => {
-            // Resolve every layer vertically (h/4 along z) and radially, and the smallest turbulent cell.
+            // A step `ds` along the sight line moves `ds cos i` vertically and up to `ds sin i` radially. Resolve
+            // every layer's scale height and every radial scale (scale lengths, ring widths, holes, edges) to a
+            // quarter, the bulge's effective radius, and the smallest turbulent cell. Near edge-on the radial
+            // terms set the step; near face-on the vertical ones do.
             let mut s = f64::INFINITY;
+            let vert = |h: f64| 0.25 * h / ci.max(1e-6);
+            let rad = |l: f64| if l > 0.0 && l.is_finite() { 0.25 * l / si.max(1e-6) } else { f64::INFINITY };
             for d in &dust {
-                s = s.min(0.25 * d.scale_height / ci.max(1e-3));
-                if let DustShape::Ring { s_in, .. } = d.shape {
-                    s = s.min(0.25 * s_in / si.max(1e-3));
-                }
+                s = s.min(vert(d.scale_height));
+                s = s.min(match d.shape {
+                    DustShape::Ring { s_in, s_out, .. } => rad(s_in).min(rad(s_out)),
+                    DustShape::Exponential { scale_length, hole, .. } => rad(scale_length).min(rad(hole)),
+                });
             }
             for st in &stars {
-                if let StarComponent::Disk { scale_height, .. } = st {
-                    s = s.min(0.25 * scale_height / ci.max(1e-3));
+                match *st {
+                    StarComponent::Disk { scale_length, scale_height, hole, edge, edge_width } => {
+                        s = s.min(vert(scale_height)).min(rad(scale_length)).min(rad(hole));
+                        if edge.is_finite() {
+                            s = s.min(rad(edge_width));
+                        }
+                    }
+                    StarComponent::Sersic { re, .. } => s = s.min(0.25 * re),
                 }
             }
             if let Some(t) = &turbulence {
@@ -736,17 +826,62 @@ fn integrate(
     Ok((artpop_core::dust_los::integrate_rows_cpu(m, r0, r1)?, json!({ "kind": "cpu", "precision": "f64", "threads": rayon::current_num_threads() })))
 }
 
+/// Memory plan of a line-of-sight build: the finished outputs plus batches of raw rows.
+pub struct LosPlan {
+    pub rows: (usize, usize),
+    pub batch_rows: usize,
+    pub output_bytes: u64,
+    pub row_bytes: u64,
+}
+
+/// Checks shared by `dust.los-build` and `system.validate`: the request converts to a valid model and the build fits
+/// in `execution.max_memory_bytes` with raw rows processed in batches.
+pub fn los_preflight(ctx: &Ctx, req: &LosBuildRequest) -> Result<(artpop_core::dust_los::LosModel, serde_json::Value, LosPlan)> {
+    req.geometry.validate("/geometry", ctx.config().limits.max_image_pixels)?;
+    if req.stars.is_empty() {
+        return Err(Error::invalid("/stars", "Give at least one stellar component."));
+    }
+    if req.dust.is_empty() {
+        return Err(Error::invalid("/dust", "Give at least one dust component."));
+    }
+    let (m, derived) = los_model(req)?;
+    let rows = artpop_core::dust_los::thin_rows(&m);
+    let output_bytes = artpop_core::dust_los::output_bytes(&m);
+    let row_bytes = artpop_core::dust_los::raw_row_bytes(&m);
+    // Outputs are held once more while they are stored as artifacts; at least one raw row must fit beside them.
+    let fixed = output_bytes.saturating_mul(2);
+    require_memory(ctx, fixed.saturating_add(row_bytes), "the dust maps, light images and one row of the line-of-sight pass")?;
+    let n = (rows.1 - rows.0).max(1);
+    let batch_rows = (((ctx.exec.max_memory_bytes - fixed) / row_bytes.max(1)) as usize).clamp(1, n);
+    Ok((m, derived, LosPlan { rows, batch_rows, output_bytes, row_bytes }))
+}
+
 pub fn los_build(ctx: &Ctx, req: LosBuildRequest) -> Result<OpOutput> {
     let t0 = std::time::Instant::now();
-    req.geometry.validate("/geometry", ctx.config().limits.max_image_pixels)?;
-    if req.stars.is_empty() || req.dust.is_empty() {
-        return Err(Error::invalid("/stars", "Give at least one stellar and one dust component."));
+    let (m, mut derived, plan) = los_preflight(ctx, &req)?;
+    let (r0, r1) = plan.rows;
+    let mut acc = artpop_core::dust_los::Accumulator::new(&m)?;
+    let mut backend = serde_json::Value::Null;
+    let mut batches = 0;
+    let mut y = r0;
+    while y < r1 {
+        let y1 = (y + plan.batch_rows).min(r1);
+        // Once `auto` has fallen back to the CPU, keep the remaining batches there.
+        let requested = if req.backend == Backend::Auto && backend["kind"] == "cpu" { Backend::Cpu } else { req.backend };
+        let (raw, b) = integrate(ctx, &m, requested, y, y1)?;
+        acc.add(y, &raw);
+        backend = b;
+        batches += 1;
+        y = y1;
     }
-    let (m, derived) = los_model(&req)?;
-    let (r0, r1) = artpop_core::dust_los::thin_rows(&m);
-    let (raw, backend) = integrate(ctx, &m, req.backend, r0, r1)?;
+    if backend.is_null() {
+        backend = json!({ "kind": "cpu", "precision": "f64", "threads": rayon::current_num_threads() });
+    }
+    derived["batches"] = json!({ "count": batches, "rows_per_batch": plan.batch_rows, "raw_row_bytes": plan.row_bytes, "output_bytes": plan.output_bytes });
     let t_los = t0.elapsed().as_secs_f64();
-    let out = artpop_core::dust_los::assemble(&m, r0, raw)?;
+    let out = acc.finish()?;
+    // Artifact contents must not depend on the machine: thread counts and adapter names stay in the response only.
+    let backend_meta = json!({ "kind": backend["kind"], "precision": backend["precision"] });
     let pc_per_as = derived["pc_per_arcsec"].as_f64().unwrap_or(1.0);
     let pix_area = m.pixel_scale * m.pixel_scale;
     let dust_in_frame = out.av_total.iter().sum::<f64>() * pix_area * pc_per_as * pc_per_as * req.dust_per_av_msun_pc2;
@@ -779,7 +914,7 @@ pub fn los_build(ctx: &Ctx, req: LosBuildRequest) -> Result<OpOutput> {
             vec![crate::codec::image_member_owned("image", img, "relative")],
             vec![],
         )?;
-        let mm = put_map(ctx, map, json!({ "component": label, "backend": backend, "los_build": request }), vec![])?;
+        let mm = put_map(ctx, map, json!({ "component": label, "backend": backend_meta, "los_build": request }), vec![])?;
         comps.push(json!({
             "label": label,
             "dust_map_artifact_id": mm.artifact_id,
